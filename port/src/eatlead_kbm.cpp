@@ -574,10 +574,26 @@ void DebugCamera(u8* base) {
 // one-frame write there persists, notes/kbm.md 4.3), so recoil, cover rotation and the game's
 // pitch clamp still apply on top.
 u32 g_last_camera_state = 0;
+TransitionCarry g_carry_heading;
+TransitionCarry g_carry_pitch;
+bool g_last_zoom = false;
+int64_t g_last_carry_log_ms = 0;
 
 void ApplyRawAim(u8* base, const Frame& frame) {
   const u32 state = CameraState(base);
+  const int64_t now = NowMs();
+  // Zoom in/out push and pop a camera state and then blend: open a transition window on either.
+  const bool zoom = ZoomHeld();
+  if (zoom != g_last_zoom) {
+    g_last_zoom = zoom;
+    g_carry_heading.Start(now);
+    g_carry_pitch.Start(now);
+  }
   if (state != g_last_camera_state) {
+    g_carry_heading.Start(now);
+    g_carry_pitch.Start(now);
+    g_carry_heading.Forget();  // last frame's write went to another state
+    g_carry_pitch.Forget();
     // The camera keeps a stack of states (zoom, cover and so on push one). The write always goes
     // to the current one, the same one the camera variables address.
     if (g_settings.debug_log.Get()) {
@@ -602,8 +618,8 @@ void ApplyRawAim(u8* base, const Frame& frame) {
                                 std::fabs(heading_now - w.heading_before) < 0.001f;
     const bool pitch_undone =
         w.pitch != w.pitch_before && std::fabs(pitch_now - w.pitch_before) < 0.001f;
-    const int64_t now = NowMs();
-    if ((heading_undone || pitch_undone) && now - g_last_undo_log_ms >= 200) {
+    if ((heading_undone || pitch_undone) && !g_carry_heading.Active(now) &&
+        now - g_last_undo_log_ms >= 200) {
       g_last_undo_log_ms = now;
       REXLOG_INFO("eatlead_kbm: raw turn undone by the game: heading {:.2f} -> wrote {:.2f} -> "
                   "{:.2f}, pitch {:.2f} -> wrote {:.2f} -> {:.2f}",
@@ -611,11 +627,23 @@ void ApplyRawAim(u8* base, const Frame& frame) {
     }
   }
   g_last_raw_write.valid = false;
-  const f32 pitch = static_cast<f32>(ApplyPitchTurn(pitch_now, turn.pitch));
-  if (turn.yaw == 0.0 && pitch == pitch_now) {
+  // During a camera transition, give back what the blend took from last frame's turn.
+  const f64 carry_yaw = g_carry_heading.Carry(heading_now, now, true);
+  const f64 carry_pitch = g_carry_pitch.Carry(pitch_now, now, false);
+  if ((carry_yaw != 0.0 || carry_pitch != 0.0) && g_settings.debug_log.Get() &&
+      now - g_last_carry_log_ms >= 100) {
+    g_last_carry_log_ms = now;
+    REXLOG_INFO("eatlead_kbm: transition carry heading {:+.3f} pitch {:+.3f}", carry_yaw,
+                carry_pitch);
+  }
+  const f64 yaw = turn.yaw + carry_yaw;
+  const f32 pitch = static_cast<f32>(ApplyPitchTurn(pitch_now, turn.pitch + carry_pitch));
+  if (yaw == 0.0 && pitch == pitch_now) {
+    g_carry_heading.Wrote(heading_now, 0.0);
+    g_carry_pitch.Wrote(pitch_now, 0.0);
     return;
   }
-  f64 heading = heading_now + turn.yaw;
+  f64 heading = heading_now + yaw;
   heading -= 360.0 * std::floor((heading + 180.0) / 360.0);  // keep it in [-180, 180)
   const f32 pitch_delta = pitch - pitch_now;
   StoreF32(base, state + kCamHeading, static_cast<f32>(heading));
@@ -625,6 +653,8 @@ void ApplyRawAim(u8* base, const Frame& frame) {
            wanted_heading + static_cast<f32>(heading - heading_now));
   StoreF32(base, state + kCamWantedPitch, LoadF32(base, state + kCamWantedPitch) + pitch_delta);
   g_last_raw_write = {true, heading_now, pitch_now, static_cast<f32>(heading), pitch};
+  g_carry_heading.Wrote(static_cast<f32>(heading), yaw);
+  g_carry_pitch.Wrote(pitch, pitch_delta);
 }
 
 void BuildFrame(u8* base, u32 ticks) {

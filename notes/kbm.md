@@ -241,6 +241,17 @@ so the script's clamps apply after the write; the only port-side stop is +/-89 d
 (not a capture problem). Debug aids kept: a log line whenever the game undoes a raw turn, camera-state switches, and F10
 (with debug_log) dumps the last 120 frames of deltas and angles.
 
+### 4.6 Zoom transitions (fixed by carrying the turn)
+
+F10 dumps of zoom in/out: the camera pushes a second state (+0x240) for about 11 frames, pops it, and then blends for
+about half a second toward a target of its own, pulling the view back roughly 60% of the way each frame. Raw turns made
+then were mostly eaten (the short "stick" going into and out of aim). `TransitionCarry` (eatlead_kbm_logic.h) opens a
+window on a camera-state switch or a zoom toggle and, each frame, adds back what the game took from the last write,
+capped at what was written; the window closes after three frames in which the game keeps the write (or 1.5 s). Outside
+these windows nothing is carried, so the game's pitch clamp (+/-50 deg normally, -86 in one context) still wins. Not
+found yet: where the blend keeps its target. Camera vars 0/1 (the camera object's orientation at cam+0x10/+0x14) are
+read much more often while zoomed and are the first candidate if the carry is not enough.
+
 ### 4.4 Tier C (alternative): script-function override
 
 Intercept the evaluation of the script functions `GetInputHeading/GetInputPitch` (return the mouse delta),

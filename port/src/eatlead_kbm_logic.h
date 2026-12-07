@@ -203,6 +203,63 @@ inline double ApplyPitchTurn(double pitch_now, double turn) {
   return target;
 }
 
+// Camera transitions (zoom in/out push and pop a camera state, then blend for about half a
+// second) pull the view back toward the blend's own target every frame, undoing most of a raw
+// turn. While a transition is on, whatever the game took back from last frame's write is added
+// again, so mouse movement is never lost. It is capped at what was written, so it can only hold
+// the player's own turn, never add to it. Outside transitions nothing is carried: there a pull-back
+// is the game's clamp (pitch limits), which must win. Angles are degrees; heading differences
+// wrap.
+class TransitionCarry {
+ public:
+  static constexpr int64_t kMaxMs = 1500;
+  static constexpr int kSettledFrames = 3;
+  static constexpr double kEpsilon = 0.002;
+
+  void Start(int64_t now_ms) {
+    until_ms_ = now_ms + kMaxMs;
+    settled_ = 0;
+  }
+  bool Active(int64_t now_ms) const { return now_ms < until_ms_; }
+
+  // before: this frame's angle before the write. Returns the amount to add on top of the turn.
+  double Carry(double before, int64_t now_ms, bool wrap) {
+    if (!have_prev_ || !Active(now_ms)) {
+      return 0.0;
+    }
+    double undone = prev_after_ - before;
+    if (wrap) {
+      undone -= 360.0 * std::floor((undone + 180.0) / 360.0);
+    }
+    if (std::fabs(undone) < kEpsilon) {
+      if (++settled_ >= kSettledFrames) {
+        until_ms_ = now_ms;  // the blend is over
+      }
+      return 0.0;
+    }
+    settled_ = 0;
+    if (prev_added_ == 0.0 || (undone > 0.0) != (prev_added_ > 0.0)) {
+      return 0.0;  // the game moved the other way (its own motion), not an undo of ours
+    }
+    return std::min(std::fabs(undone), std::fabs(prev_added_)) * (undone > 0.0 ? 1.0 : -1.0);
+  }
+
+  // What was written this frame and how much of it was ours (turn + carry).
+  void Wrote(double after, double added) {
+    have_prev_ = true;
+    prev_after_ = after;
+    prev_added_ = added;
+  }
+  void Forget() { have_prev_ = false; }
+
+ private:
+  int64_t until_ms_ = INT64_MIN / 2;
+  int settled_ = 0;
+  bool have_prev_ = false;
+  double prev_after_ = 0.0;
+  double prev_added_ = 0.0;
+};
+
 // The game's stick angle (0x8209E240): atan2(-x, y) in degrees, wrapped to (-180, 180].
 inline float StickAngle(float x, float y) {
   float degrees = std::atan2(-x, y) * 57.29578f;

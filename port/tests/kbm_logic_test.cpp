@@ -179,6 +179,76 @@ void TestPitchTurn() {
   Check(pitch > 30.0, "a script pull-back never pins the aim");
 }
 
+void TestTransitionCarry() {
+  // A blend that pulls 60% of the way back to a fixed target every frame (as logged on a zoom
+  // transition). The player turns 0.2 deg a frame for 30 frames: with the carry the view must end
+  // up within a frame's turn of target + 6 deg; without it, it stays near the target.
+  auto run = [](bool carry_on) {
+    TransitionCarry carry;
+    const double target = -96.0;
+    double view = target;
+    int64_t t = 0;
+    carry.Start(t);
+    for (int i = 0; i < 30; ++i, t += 16) {
+      const double extra = carry_on ? carry.Carry(view, t, true) : 0.0;
+      const double added = 0.2 + extra;
+      const double written = view + added;
+      carry.Wrote(written, added);
+      view = written + 0.6 * (target - written);  // the game's blend
+    }
+    return view;
+  };
+  const double with = run(true);
+  const double without = run(false);
+  Check(with > without + 0.5, "the carry keeps turning through a blend");
+  Check(std::fabs(without - (-96.0)) < 0.5, "without the carry the blend eats the turn");
+
+  // Never more than the player put in: a game that resets to the target each frame (100% pull).
+  TransitionCarry full;
+  full.Start(0);
+  double view = 0.0;
+  double total_added = 0.0;
+  for (int i = 0; i < 20; ++i) {
+    const double added = 0.1 + full.Carry(view, i * 16, false);
+    total_added += 0.1;
+    const double written = view + added;
+    full.Wrote(written, added);
+    Check(written - 0.0 <= total_added + 1e-9, "the carry never exceeds the player's own turn");
+    view = 0.0;
+  }
+
+  // The game pulls back further than our write (its own blend motion): only our part returns.
+  TransitionCarry big;
+  big.Start(0);
+  big.Wrote(10.0, 0.1);
+  Check(Near(big.Carry(9.0, 16, false), 0.1), "the carry is capped at what was written");
+
+  // Outside a transition nothing is carried (a pitch clamp must win).
+  TransitionCarry idle;
+  idle.Wrote(51.0, 1.0);
+  Check(idle.Carry(50.0, 0, false) == 0.0, "no carry without a transition");
+
+  // Game motion further the same way as our turn is not an undo, so nothing is added.
+  TransitionCarry along;
+  along.Start(0);
+  along.Wrote(10.0, -0.5);
+  Check(along.Carry(9.6, 16, false) == 0.0, "motion along our turn is not carried");
+
+  // Settles: three frames where the game keeps our write end the window early.
+  TransitionCarry settle;
+  settle.Start(0);
+  for (int i = 1; i <= 3; ++i) {
+    settle.Wrote(5.0, 0.1);
+    (void)settle.Carry(5.0, i * 16, false);
+  }
+  Check(!settle.Active(4 * 16), "the window ends once the blend stops pulling");
+  // Heading wrap: an undo across +/-180 is measured the short way.
+  TransitionCarry wrap;
+  wrap.Start(0);
+  wrap.Wrote(-179.9, 0.3);  // turned left from 179.8 across the seam
+  Check(Near(wrap.Carry(179.9, 16, true), 0.2), "wrap-around undo");
+}
+
 }  // namespace
 
 int main() {
@@ -189,6 +259,7 @@ int main() {
   TestMouseStick();
   TestRawTurn();
   TestPitchTurn();
+  TestTransitionCarry();
   if (g_failures == 0) {
     std::printf("kbm_logic_test: all passed\n");
   }
