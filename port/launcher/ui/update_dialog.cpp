@@ -75,7 +75,7 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
                         : "This copy is installed somewhere the game can't write to, so the download "
                           "page will open instead.");
       ImGui::Spacing();
-      if (Button(in_place_ ? "Update now" : "Open the download page")) choice_ = Choice::kUpdate;
+      if (Button(in_place_ ? "Update" : "Open the download page")) choice_ = Choice::kUpdate;
       ImGui::SameLine();
       if (Button("Later")) choice_ = Choice::kLater;
       ImGui::SameLine();
