@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <mutex>
 #include <string>
 
@@ -30,7 +31,10 @@ class UpdateDialog final : public LatchedDialog {
   void ShowFailed(std::string error);
   /** The player's answer, once; kNone until then. */
   Choice TakeChoice();
+  /** Asks the dialog to close itself on its next Draw; Gone() turns true once the UI dropped it. */
   void Close();
+  bool Gone() const { return gone_.load(); }
+  void OnClose() override { gone_ = true; }
 
  private:
   std::mutex mutex_;
@@ -40,6 +44,7 @@ class UpdateDialog final : public LatchedDialog {
   bool in_place_ = true;
   uint64_t done_ = 0, total_ = 0;
   bool closed_ = false;
+  std::atomic<bool> gone_{false};
 };
 
 }  // namespace eatlead::launcher

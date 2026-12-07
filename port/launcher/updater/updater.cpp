@@ -295,6 +295,13 @@ std::expected<void, std::string> DownloadAndStage(const UpdaterContext& context,
     if (sink.size != it->size || sink.sha.Final() != it->sha256) {
       return std::unexpected(std::format("'{}' in the package doesn't match the signed checksum", name));
     }
+#ifndef _WIN32
+    // Keep the execute bit a POSIX zip records (the upper half of the external attributes).
+    if (const auto mode = static_cast<unsigned>(stat.m_external_attr >> 16); mode & 0111) {
+      fs::permissions(out_path, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                      fs::perm_options::add, ec);
+    }
+#endif
   }
   for (size_t i = 0; i < seen.size(); ++i) {
     if (!seen[i]) return std::unexpected(std::format("'{}' is missing from the package", manifest.files[i].path));

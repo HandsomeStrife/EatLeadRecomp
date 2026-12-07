@@ -852,3 +852,35 @@ corner of the game, or an unusual setting combination. Options:
   `%LOCALAPPDATA%\EatLeadRecomp\cache` (unless portable), and nothing creates that folder on a
   player's machine yet. It probably needs generating at install time from the player's files, as
   the shader recipe does.
+
+### Milestone 2 log: updater (2026-12-07)
+- **End-to-end on Linux.** I built the real exe twice, as 0.0.1 and 0.0.2, from this branch, then
+  ran it under Xvfb.
+  - The local feed held a zip, `update.toml` (made by `eatlead-disc-tool make-update`) and a
+    signature from the official minisign 2.0.0.
+  - Run 1: no wizard (installed), the title started, and the background check found 0.0.2 and
+    cached it.
+  - Run 2: the offer showed the notes. Update now downloaded, verified and swapped, then
+    restarted. The new copy logged `version 0.0.2, pending state 1` and launched the title.
+  - The journal went `swapped` → `verifying` (boots 1) → `done` after 60 s of play. Staging was
+    cleaned up and the backup kept.
+  - `--updater.rollback_on_next_start=true` restored 0.0.1, exited cleanly and restarted as 0.0.1.
+- **Bugs found and fixed on the way:**
+  - A release ranked below its own betas (semver; a test caught it).
+  - On Linux the restart launched `.update/backup/eatlead`, because `/proc/self/exe` follows the
+    rename. The exe path is now captured before the swap.
+  - Zip extraction dropped the execute bit (Linux).
+  - The restart passed one-shot flags (`--updater.rollback_on_next_start`) to the new copy.
+- **SDK bug (Vulkan only, upstream it):** `VulkanImmediateDrawer::OnLeavePresenter`
+  (`src/gpu/xenos/host/vulkan/vulkan_immediate_drawer.cpp:475`) destroys and frees
+  `texture_upload_buffers_submitted_` but doesn't clear the vector, and the destructor frees them
+  again at shutdown.
+  - ASan confirmed the double free. It shows as a crash report when the app exits soon after a UI
+    texture upload: the old copy after an update, exit 134.
+  - The D3D12 drawer clears its list, so the Windows default is not affected.
+  - The fix is `texture_upload_buffers_submitted_.clear();` after the loop.
+- **minisign 2.x makes post-quantum (SLH-DSA) keys by default.** The release key must be made with
+  `minisign -G -E`; the release script checks the key type.
+- **Beta channel:** instead of parsing the GitHub API, a fixed prerelease named `beta-channel`
+  carries the current beta's `update.toml`, which the release script updates. Stable reads
+  `releases/latest/download/`. A beta-channel client checks both and takes the newer.

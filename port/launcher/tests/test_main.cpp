@@ -157,6 +157,7 @@ std::vector<uint8_t> BuildXiso(const std::map<std::string, std::vector<uint8_t>>
     }
   }
   for (const auto& [path, data] : files) {
+    if (data.empty()) continue;
     std::memcpy(image.data() + partition_offset + sector_of["file:" + path] * kSector, data.data(), data.size());
   }
   return image;

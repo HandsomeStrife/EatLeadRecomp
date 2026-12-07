@@ -7,12 +7,14 @@
 #include <format>
 #include <string>
 #include <thread>
+#include <algorithm>
 
 #include "core/disc_manifest.h"
 #include "core/install_job.h"
 #include "core/install_state.h"
 #include "core/probe.h"
 #include "updater/minisign.h"
+#include "updater/update_manifest.h"
 
 using namespace eatlead::launcher;
 
@@ -27,7 +29,9 @@ int Usage() {
       "  eatlead-disc-tool install <iso|folder> <target>          copy and verify (resumable)\n"
       "  eatlead-disc-tool verify <iso|folder>                    hash in place\n"
       "  eatlead-disc-tool check <install.toml>                   the startup check\n"
-      "  eatlead-disc-tool verify-sig <key.pub> <file> <file.minisig>  check a minisign signature\n",
+      "  eatlead-disc-tool verify-sig <key.pub> <file> <file.minisig>  check a minisign signature\n"
+      "  eatlead-disc-tool make-update <staged dir> <package.zip> <version> <min_from> <channel>\n"
+      "                    <notes.md> <out update.toml> [removed paths...]   write update.toml\n",
       stderr);
   return 2;
 }
@@ -177,6 +181,71 @@ int VerifySignature(const fs::path& key_path, const fs::path& file, const fs::pa
   return 0;
 }
 
+std::expected<Sha256Digest, std::string> FileSha256(const fs::path& path, uint64_t* size) {
+  auto data = ReadWholeFile(path, 1ull << 31);
+  if (!data) return std::unexpected(data.error());
+  *size = data->size();
+  return HashSha256(*data);
+}
+
+int MakeUpdate(char** argv, int argc) {
+  const fs::path staged = PathFromUtf8(argv[2]);
+  const fs::path zip = PathFromUtf8(argv[3]);
+  UpdateManifest manifest;
+  const auto version = Version::Parse(argv[4]);
+  const auto min_from = Version::Parse(argv[5]);
+  if (!version || !min_from) {
+    std::fprintf(stderr, "error: bad version\n");
+    return 1;
+  }
+  manifest.version = *version;
+  manifest.min_from = *min_from;
+  manifest.channel = argv[6];
+  manifest.released = NowUtc().substr(0, 10);
+  if (auto notes = ReadTextFile(PathFromUtf8(argv[7]), 1 << 20)) manifest.notes = *notes;
+  manifest.package_url = PathToUtf8(zip.filename());
+  auto package = FileSha256(zip, &manifest.package_size);
+  if (!package) {
+    std::fprintf(stderr, "error: %s\n", package.error().c_str());
+    return 1;
+  }
+  manifest.package_sha256 = *package;
+  std::vector<std::string> paths;
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(staged, ec); it != fs::recursive_directory_iterator(); ++it) {
+    if (!it->is_regular_file()) continue;
+    std::string path = PathToUtf8(it->path().lexically_relative(staged));
+    std::ranges::replace(path, '\\', '/');
+    if (path == "portable.txt") continue;  // Only for the portable zip.
+    paths.push_back(path);
+  }
+  std::ranges::sort(paths);
+  for (const std::string& path : paths) {
+    UpdateFile file{path, 0, {}};
+    auto hash = FileSha256(staged / PathFromUtf8(path), &file.size);
+    if (!hash) {
+      std::fprintf(stderr, "error: %s\n", hash.error().c_str());
+      return 1;
+    }
+    file.sha256 = *hash;
+    manifest.files.push_back(std::move(file));
+  }
+  for (int i = 9; i < argc; ++i) manifest.remove.emplace_back(argv[i]);
+  const std::string text = manifest.Serialize();
+  // Parse it back: anything the app would refuse fails the release here.
+  if (auto parsed = UpdateManifest::Parse(text); !parsed) {
+    std::fprintf(stderr, "error: %s\n", parsed.error().c_str());
+    return 1;
+  }
+  if (auto written = WriteFileAtomic(PathFromUtf8(argv[8]), text); !written) {
+    std::fprintf(stderr, "error: %s\n", written.error().c_str());
+    return 1;
+  }
+  std::fprintf(stderr, "%zu files, package %llu bytes\n", manifest.files.size(),
+               (unsigned long long)manifest.package_size);
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -192,6 +261,7 @@ int main(int argc, char** argv) {
   }
   if (command == "verify") return Install(path, nullptr);
   if (command == "check") return Check(path);
+  if (command == "make-update" && argc >= 9) return MakeUpdate(argv, argc);
   if (command == "verify-sig" && argc == 5) return VerifySignature(path, PathFromUtf8(argv[3]), PathFromUtf8(argv[4]));
   return Usage();
 }

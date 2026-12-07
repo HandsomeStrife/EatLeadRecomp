@@ -78,20 +78,39 @@ UpdateDialog::Choice Wait(rex::app::TitleApp& app, UpdateDialog& dialog, Done do
   return UpdateDialog::Choice::kLater;
 }
 
+/**
+ * The exe's own path, taken before any swap: on Linux /proc/self/exe follows a rename, so asking
+ * after the swap would name the old exe in .update/backup.
+ */
+fs::path ExePath() {
+  static const fs::path path = rex::platform::GetExecutablePath();
+  return path;
+}
+
+/** Starts the program again; the caller then shuts this copy down. */
 bool Restart(const rex::CLIArgList& args) {
-  const fs::path exe = rex::platform::GetExecutablePath();
-  std::vector<std::string> list(args.GetAll().begin(), args.GetAll().end());
-  if (!RestartProgram(exe, list)) {
-    REXLOG_ERROR("updater: couldn't restart {}", PathToUtf8(exe));
+  std::vector<std::string> list;
+  for (const std::string& arg : args.GetAll()) {
+    // One-shot requests were handled by this copy; passing them on would repeat them.
+    if (arg.starts_with("--updater.rollback_on_next_start") || arg.starts_with("--installer.run_wizard") ||
+        arg.starts_with("--installer.verify_on_next_start")) {
+      continue;
+    }
+    list.push_back(arg);
+  }
+  if (!RestartProgram(ExePath(), list)) {
+    REXLOG_ERROR("updater: couldn't restart {}", PathToUtf8(ExePath()));
     return false;
   }
-  rex::app::RequestShutdown(0);
   return true;
 }
 
 }  // namespace
 
-bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, const rex::CLIArgList& args) {
+static bool RunStartupUpdatesWith(rex::app::TitleApp& app, UpdateDialog& dialog,
+                                  std::optional<rex::ScopeGuard>& shown, const LauncherPaths& paths,
+                                  const rex::CLIArgList& args) {
+  (void)ExePath();  // Remember it before anything is swapped.
   std::unique_ptr<Transport> transport = MakeTransport();
   const UpdaterContext context = MakeContext(paths, transport.get());
   UpdaterSettings& settings = GetUpdaterSettings();
@@ -99,10 +118,7 @@ bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, cons
   REXLOG_INFO("updater: version {}, pending state {}", CurrentVersion().ToString(),
               static_cast<int>(report.state));
 
-  UpdateDialog dialog;
   rex::ui::IUISystem& ui = app.GetUI();
-  rex::ScopeGuard listening = ui.AddEventListener(dialog);
-  std::optional<rex::ScopeGuard> shown;
   const auto show = [&] {
     if (!shown) shown.emplace(ui.AddDialog(dialog));
   };
@@ -190,8 +206,21 @@ bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, cons
       Wait(app, dialog, never);
     }
   }
-  dialog.Close();
   return false;
+}
+
+bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, const rex::CLIArgList& args) {
+  UpdateDialog dialog;
+  rex::ScopeGuard listening = app.GetUI().AddEventListener(dialog);
+  std::optional<rex::ScopeGuard> shown;
+  const bool restarting = RunStartupUpdatesWith(app, dialog, shown, paths, args);
+  // Let the dialog close itself (Draw returns false) rather than pulling it out from under the UI;
+  // the guard then has nothing left to remove.
+  dialog.Close();
+  for (int frame = 0; shown && !dialog.Gone() && frame < 100 && app.RunFrame(); ++frame) {
+  }
+  shown.reset();
+  return restarting;
 }
 
 void StartBackgroundCheck(const LauncherPaths& paths) {
