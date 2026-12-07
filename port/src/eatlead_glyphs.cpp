@@ -116,8 +116,14 @@ std::filesystem::path FindFont() {
   }
   std::vector<std::filesystem::path> candidates;
 #ifdef _WIN32
-  const char* windir = std::getenv("WINDIR");
-  const std::filesystem::path fonts = std::filesystem::path(windir ? windir : "C:\\Windows") / "Fonts";
+  std::filesystem::path windows = "C:\\Windows";
+  char* windir = nullptr;
+  size_t length = 0;
+  if (_dupenv_s(&windir, &length, "WINDIR") == 0 && windir) {
+    windows = windir;
+  }
+  std::free(windir);
+  const std::filesystem::path fonts = windows / "Fonts";
   for (const char* name : {"segoeuib.ttf", "arialbd.ttf", "tahomabd.ttf", "verdanab.ttf"}) {
     candidates.push_back(fonts / name);
   }
