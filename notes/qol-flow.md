@@ -219,3 +219,7 @@ Building blocks (all found statically; nothing is implemented):
 - **Check with Dan first:** does Y already do anything in the pause menu? If it does, pick another free button (X or RB) and say so in the prompt.
 - Effort: about 1.5 days (pause latch + skip trigger + menu close half a day, overlay half a day, testing on the Sonny Tang scene half a day).
   Risk: medium. The menu-close injection is the fragile part; verify it doesn't select a menu item instead.
+- **Dan, 2026-12-07:** Y does nothing in the pause menu, so Y is free and the prompt is "Y  Skip cutscene". Still open: which button resumes
+  from the pause menu (START or B). That is the input the hook injects to close the menu before firing the skip.
+- **Dan, 2026-12-07:** both START and B resume from the pause menu. Inject **B**: it only ever closes the menu, whereas START toggles pause, so
+  a mistimed START could reopen the menu or pause again right after the skip. Design is settled; it is waiting for a go to implement in port/src.

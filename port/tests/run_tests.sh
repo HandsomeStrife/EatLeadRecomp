@@ -24,3 +24,11 @@ if [ -n "$font" ]; then
 else
   "$out/glyph_sheet_test"
 fi
+
+$cxx -std=c++20 -O1 -Wall -Wextra -I "$src" "$here/autoplay_script_test.cpp" \
+  "$src/eatlead_autoplay_script.cpp" -o "$out/autoplay_script_test"
+"$out/autoplay_script_test"
+
+$cxx -std=c++20 -O1 -Wall -Wextra -I "$src" "$here/frame_capture_test.cpp" \
+  "$src/eatlead_frame_capture.cpp" -o "$out/frame_capture_test"
+"$out/frame_capture_test" "$out/frame_capture_test.png"

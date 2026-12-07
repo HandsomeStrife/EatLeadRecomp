@@ -457,3 +457,24 @@ Phases 0-4 come to about 2.5-3.5 weeks. A playable MVP (phases 0-2) takes about 
 - **Two-player / user index.** KBM is user 0 only. The game polls all 4 pads. Leave users 1-3 untouched.
 - **SDK KBM driver.** Keep `hid.mnk_mode=false` in the shipped config. If someone enables it, the SDK will also feed the keyboard
   as a pad and double-apply. Detect it and warn in the log.
+
+## 12. Review fixes (notes/review-kbm.md, 2026-12-07)
+
+- **B1, raw aim only in gameplay:** the camera variable getter hook counts reads of the main camera's current heading
+  (var 26, camera source type 0/1); the camera script does that every gameplay frame. Raw aim writes only on a frame
+  after such a read (`GameplayCameraGate`, `ShouldWriteCamera`, tested), and a refused frame's motion is dropped (with
+  `debug_log`, a line says so). The state block is also checked committed and writable first. The pointer is locked
+  only within 0.5 s of gameplay, so menus, the pause screen and movies have a free pointer and send no motion at all.
+- **B2:** raw aim ignores the game's Invert Aim Pitch (it bypasses the stick input the option inverts); the
+  `invert_y` text now says so. Reading the game's option is open (its storage is not located).
+- **B3:** the zoom carry treats "the game held the angle exactly still while undoing the write" as a clamp and
+  carries nothing, so no turn banks against the pitch limit; tests for that and for the 1.5 s window under a
+  constant pull (K4).
+- **B4:** the aim-assist and Controller Layout op caches are valid only while the op's first 0x48 bytes are
+  unchanged, so a reused op is classified again.
+- **B5:** the first and last 4 KB of a sheet copy are re-checked right before the write; no scan while prompts stay on
+  the pad and nothing of ours is in memory.
+- **B6:** a stick moving more than a tenth between polls counts as pad use (gentle pad aim takes the game back).
+- **B7:** the stick aim text says faster movement is clipped; the pointer lock now follows §6 (gameplay only).
+- **Merge of feature/autoplay:** KBM's key injection is now a filter on the shared pad chain (`eatlead_pad.cpp`)
+  instead of its own hook on 0x82268C50; the autoplay filter runs first so scripted pad input counts as a pad.

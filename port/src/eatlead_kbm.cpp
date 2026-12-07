@@ -28,6 +28,9 @@
 #include <rex/hid/binding.h>
 #include <rex/hid/input_system.h>
 #include <rex/input_keys.h>
+#include <rex/kernel/guest_memory.h>
+#include <rex/kernel/memory_view.h>
+#include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/ppc/hook.h>
 #include <rex/settings_registry.h>
@@ -37,6 +40,7 @@
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_glyphs.h"
 #include "eatlead_kbm_logic.h"
+#include "eatlead_pad.h"
 
 namespace eatlead::kbm {
 
@@ -44,6 +48,7 @@ namespace {
 
 KbmSettings g_settings;
 rex::hid::IInputSystem* g_input = nullptr;
+std::optional<rex::kernel::MemoryView> g_view;
 rex::ui::IUISystem* g_ui = nullptr;
 
 // Guest addresses, see notes/kbm.md sections 2 and 3.
@@ -62,6 +67,7 @@ constexpr u32 kCamPitch = 0x104;
 constexpr u32 kCamWantedHeading = 0x110;
 constexpr u32 kCamWantedPitch = 0x114;
 constexpr u32 kCameraVarEnum = 0x44;  // gcValCameraVariable: variable enum
+constexpr u32 kCamVarHeading = 26;    // current heading, read by the camera script every gameplay frame
 
 u8* GuestPtr(u8* base, u32 addr) {
   return base + addr + (REX_PHYSICAL_OFFSET_IN_CODE && addr >= 0xE0000000u ? 0x1000u : 0u);
@@ -69,14 +75,8 @@ u8* GuestPtr(u8* base, u32 addr) {
 u32 Load32(u8* base, u32 addr) {
   return __builtin_bswap32(*reinterpret_cast<volatile u32*>(GuestPtr(base, addr)));
 }
-u16 Load16(u8* base, u32 addr) {
-  return __builtin_bswap16(*reinterpret_cast<volatile u16*>(GuestPtr(base, addr)));
-}
 void Store32(u8* base, u32 addr, u32 value) {
   *reinterpret_cast<volatile u32*>(GuestPtr(base, addr)) = __builtin_bswap32(value);
-}
-void Store16(u8* base, u32 addr, u16 value) {
-  *reinterpret_cast<volatile u16*>(GuestPtr(base, addr)) = __builtin_bswap16(value);
 }
 f32 LoadF32(u8* base, u32 addr) {
   const u32 bits = Load32(base, addr);
@@ -250,6 +250,9 @@ Frame g_frame;
 std::mutex g_switch_mutex;
 DeviceSwitch g_switch;
 std::atomic<bool> g_kbm_active{false};
+GameplayCameraGate g_camera_gate;
+int64_t g_last_gameplay_ms = INT64_MIN / 2;  // game thread
+int64_t g_last_gate_log_ms = 0;
 
 // Mouse wheel notches become button pulses: down for kPulseFrames, then up for kPulseFrames, so
 // the game sees one press per notch.
@@ -583,7 +586,15 @@ bool g_last_zoom = false;
 int64_t g_last_carry_log_ms = 0;
 
 void ApplyRawAim(u8* base, const Frame& frame) {
-  const u32 state = CameraState(base);
+  u32 state = CameraState(base);
+  // Only into a committed, writable state block (the camera manager pointer can outlive a level).
+  if (state && (!g_view ||
+                !g_view->TryTranslateVirtual<u8*>(state + kCamHeading,
+                                                  rex::kernel::kMemoryProtectWrite) ||
+                !g_view->TryTranslateVirtual<u8*>(state + kCamWantedPitch + 3,
+                                                  rex::kernel::kMemoryProtectWrite))) {
+    state = 0;
+  }
   const int64_t now = NowMs();
   // Zoom in/out push and pop a camera state and then blend: open a transition window on either.
   const bool zoom = ZoomHeld();
@@ -730,13 +741,16 @@ void BuildFrame(u8* base, u32 ticks) {
   }
   g_kbm_active.store(frame.kbm_active, std::memory_order_relaxed);
 
-  const rex::PointerMode pointer =
-      frame.kbm_active ? rex::PointerMode::kLocked : rex::PointerMode::kFree;
+  // Locked only in gameplay (the gameplay camera ran in the last half second); menus, the pause
+  // screen and movies get a free pointer, and their mouse motion never reaches raw aim.
+  const bool recent_gameplay = NowMs() - g_last_gameplay_ms < 500;
+  const rex::PointerMode pointer = frame.kbm_active && recent_gameplay ? rex::PointerMode::kLocked
+                                                                       : rex::PointerMode::kFree;
   if (pointer != g_pointer_mode) {
     g_pointer_mode = pointer;
     g_input->SetPointerMode(pointer);
     REXLOG_INFO("eatlead_kbm: {} (pointer {})", frame.kbm_active ? "keyboard+mouse" : "pad",
-                frame.kbm_active ? "locked" : "free");
+                pointer == rex::PointerMode::kLocked ? "locked" : "free");
   }
 
   const u32 record_state = CameraState(base);
@@ -752,8 +766,17 @@ void BuildFrame(u8* base, u32 ticks) {
     record.locked = g_pointer_mode == rex::PointerMode::kLocked;
     record.zoom = ZoomHeld();
   }
-  if (frame.kbm_active && RawAim()) {
+  const bool gameplay = g_camera_gate.TakeFrame();
+  if (gameplay) {
+    g_last_gameplay_ms = NowMs();
+  }
+  if (ShouldWriteCamera(frame.kbm_active, RawAim(), gameplay)) {
     ApplyRawAim(base, frame);
+  } else if (frame.kbm_active && RawAim() && (frame.dx != 0.0f || frame.dy != 0.0f) &&
+             g_settings.debug_log.Get() && NowMs() - g_last_gate_log_ms >= 1000) {
+    g_last_gate_log_ms = NowMs();
+    REXLOG_INFO("eatlead_kbm: raw aim held: no gameplay camera this frame (motion {:.0f},{:.0f} "
+                "dropped)", frame.dx, frame.dy);
   }
   if (record.ms != 0) {
     record.heading_after = LoadF32(base, record_state + kCamHeading);
@@ -797,60 +820,30 @@ Frame CurrentFrame() {
   return g_frame;
 }
 
-// XINPUT_STATE (guest, big endian): dwPacketNumber +0, wButtons +4, triggers +6/+7, thumbs +8..+E.
-Gamepad ReadPad(u8* base, u32 state) {
-  Gamepad pad;
-  pad.buttons = Load16(base, state + 4);
-  pad.left_trigger = *GuestPtr(base, state + 6);
-  pad.right_trigger = *GuestPtr(base, state + 7);
-  pad.lx = static_cast<int16_t>(Load16(base, state + 8));
-  pad.ly = static_cast<int16_t>(Load16(base, state + 0xA));
-  pad.rx = static_cast<int16_t>(Load16(base, state + 0xC));
-  pad.ry = static_cast<int16_t>(Load16(base, state + 0xE));
-  return pad;
-}
-
-void WritePad(u8* base, u32 state, const Gamepad& pad) {
-  Store16(base, state + 4, pad.buttons);
-  *GuestPtr(base, state + 6) = pad.left_trigger;
-  *GuestPtr(base, state + 7) = pad.right_trigger;
-  Store16(base, state + 8, static_cast<u16>(pad.lx));
-  Store16(base, state + 0xA, static_cast<u16>(pad.ly));
-  Store16(base, state + 0xC, static_cast<u16>(pad.rx));
-  Store16(base, state + 0xE, static_cast<u16>(pad.ry));
-}
-
-std::mutex g_pad_mutex;
-Gamepad g_last_merged;
-u32 g_packet_bump = 0;
 std::atomic<bool> g_zoom_held{false};
+Gamepad g_previous_pad;  // polling thread
 
-void OnPadState(u8* base, u32 state, bool connected) {
-  if (!connected) {
+// The pad filter (eatlead_pad.h) for every XInputGetState: user 0 gets the keys merged in, and the
+// real pad's use takes the game back from keyboard and mouse.
+void PadFilter(uint32_t user, Gamepad& pad, bool& connected) {
+  if (user < 4) {
+    g_pad_polls[user].fetch_add(1, std::memory_order_relaxed);
+  }
+  if (user != 0 || !connected) {
     return;
   }
-  const Gamepad pad = ReadPad(base, state);
-  if (IsPadActive(pad)) {
+  if (IsPadInUse(g_previous_pad, pad)) {
     std::lock_guard lock(g_switch_mutex);
     g_switch.OnPadInput(NowMs());
   }
+  g_previous_pad = pad;
   const Frame frame = CurrentFrame();
   if (!frame.inject) {
+    g_zoom_held.store(pad.left_trigger > 30, std::memory_order_relaxed);
     return;
   }
-  const Gamepad merged = MergePad(pad, frame.keys);
-  g_zoom_held.store(merged.left_trigger > 30, std::memory_order_relaxed);
-  std::lock_guard lock(g_pad_mutex);
-  // The packet number must move whenever the state the game sees changes.
-  if (!(merged == g_last_merged)) {
-    g_last_merged = merged;
-    ++g_packet_bump;
-  }
-  if (merged == pad) {
-    return;
-  }
-  WritePad(base, state, merged);
-  Store32(base, state, Load32(base, state) + g_packet_bump);
+  pad = MergePad(pad, frame.keys);
+  g_zoom_held.store(pad.left_trigger > 30, std::memory_order_relaxed);
 }
 
 // LT (zoom) on the pad or its key, as the game last saw it.
@@ -913,7 +906,21 @@ void LogElementEdges(u8* base) {
 
 enum class ConstantKind : u8 { kOther, kAimAssist };
 std::mutex g_constant_mutex;
-std::unordered_map<u32, ConstantKind> g_constant_kinds;
+// Keyed by op address, and valid only while the op's first 0x48 bytes (vtable and the reference to
+// its constant, which the name comes from) are unchanged, so an op freed and reused by a level load
+// is classified again.
+constexpr u32 kOpKeyBytes = 0x48;
+struct ConstantEntry {
+  std::array<u8, kOpKeyBytes> bytes;
+  ConstantKind kind;
+};
+std::unordered_map<u32, ConstantEntry> g_constant_kinds;
+
+std::array<u8, kOpKeyBytes> OpBytes(u8* base, u32 op) {
+  std::array<u8, kOpKeyBytes> bytes;
+  std::memcpy(bytes.data(), GuestPtr(base, op), bytes.size());
+  return bytes;
+}
 
 std::string PrintOp(PPCContext& ctx, u8* base, u32 op) {
   // Call the op's ToString (0x822157F0) on the guest stack: buffer 1 KB below the caller's
@@ -936,8 +943,9 @@ std::string PrintOp(PPCContext& ctx, u8* base, u32 op) {
 ConstantKind ClassifyConstant(PPCContext& ctx, u8* base, u32 op) {
   {
     std::lock_guard lock(g_constant_mutex);
-    if (const auto it = g_constant_kinds.find(op); it != g_constant_kinds.end()) {
-      return it->second;
+    if (const auto it = g_constant_kinds.find(op);
+        it != g_constant_kinds.end() && it->second.bytes == OpBytes(base, op)) {
+      return it->second.kind;
     }
   }
   const std::string name = PrintOp(ctx, base, op);
@@ -948,7 +956,7 @@ ConstantKind ClassifyConstant(PPCContext& ctx, u8* base, u32 op) {
                 kind == ConstantKind::kAimAssist ? " (aim assist)" : "");
   }
   std::lock_guard lock(g_constant_mutex);
-  g_constant_kinds.emplace(op, kind);
+  g_constant_kinds.insert_or_assign(op, ConstantEntry{OpBytes(base, op), kind});
   return kind;
 }
 
@@ -1117,6 +1125,10 @@ std::vector<std::pair<std::string, std::string>> ControlsList() {
   };
 }
 
+void OnTitleLaunch(rex::kernel::TitleRuntime& title) {
+  g_view.emplace(title.GetGuestMemory().GetView());
+}
+
 rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui) {
   g_input = &input;
   g_ui = &ui;
@@ -1125,6 +1137,7 @@ rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui) {
         "eatlead_kbm: hid.mnk_mode / hid.mnk_mouse are on, so the SDK also feeds the keyboard and "
         "mouse to the pad. Turn them off; eatlead_kbm handles keyboard and mouse itself.");
   }
+  pad::AddFilter(PadFilter);
   g_bindings = input.CreateBindingSet(kBindingConfigs, "eatlead_keys").release();
   REX_TRY_VOID(g_bindings->Register(REX_SETTINGS()));
   // Kept for the life of the process, like the binding set.
@@ -1143,19 +1156,6 @@ using namespace eatlead::kbm;
 REX_HOOK_RAW(sub_821116B0) {
   BuildFrame(base, ctx.r3.u32);
   __imp__sub_821116B0(ctx, base);
-}
-
-// The game's XInputGetState(user, state) wrapper: user 0 gets the keys merged in.
-REX_HOOK_RAW(sub_82268C50) {
-  const u32 user = ctx.r3.u32;
-  const u32 state = ctx.r4.u32;
-  __imp__sub_82268C50(ctx, base);
-  if (user < 4) {
-    g_pad_polls[user].fetch_add(1, std::memory_order_relaxed);
-  }
-  if (user == 0 && state != 0) {
-    OnPadState(base, state, ctx.r3.u32 == 0);
-  }
 }
 
 // InputUpdate(ticks, enable, r5): after the elements are built, the mouse takes the right stick.
@@ -1190,6 +1190,10 @@ REX_HOOK_RAW(sub_8224CC00) {
 // gcValCameraVariable get / set: counted for the camera investigation (debug_log only).
 REX_HOOK_RAW(sub_822597E0) {
   const u32 var = Load32(base, ctx.r3.u32 + kCameraVarEnum);
+  // The camera source at this+8 (type at +8 of it): 0 and 1 are the main camera (0x822505B8).
+  if (var == kCamVarHeading && Load32(base, ctx.r3.u32 + 8 + 8) <= 1) {
+    g_camera_gate.OnHeadingRead();
+  }
   __imp__sub_822597E0(ctx, base);
   if (g_settings.debug_log.Get() && var < g_camera_vars.size()) {
     g_camera_vars[var].gets.fetch_add(1, std::memory_order_relaxed);

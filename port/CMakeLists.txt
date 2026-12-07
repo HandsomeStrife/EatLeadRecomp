@@ -16,8 +16,9 @@ endif ()
 rexglue_project(eatlead OUTPUT_DIR generated/default)
 
 # Host sources. src/main.cpp stays on the executable.
-set(EATLEAD_HOST_SOURCES src/eatlead_glyph_sheet.cpp src/eatlead_glyphs.cpp src/eatlead_hooks.cpp
-    src/eatlead_kbm.cpp src/eatlead_quit.cpp)
+set(EATLEAD_HOST_SOURCES src/eatlead_autoplay.cpp src/eatlead_autoplay_script.cpp
+    src/eatlead_frame_capture.cpp src/eatlead_glyph_sheet.cpp src/eatlead_glyphs.cpp
+    src/eatlead_hooks.cpp src/eatlead_kbm.cpp src/eatlead_pad.cpp src/eatlead_quit.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(eatlead_common OBJECT ${EATLEAD_HOST_SOURCES})

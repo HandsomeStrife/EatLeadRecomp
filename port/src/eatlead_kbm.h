@@ -17,6 +17,9 @@ class IInputSystem;
 namespace rex::ui {
 class IUISystem;
 }
+namespace rex::kernel {
+class TitleRuntime;
+}
 
 namespace eatlead::kbm {
 
@@ -39,10 +42,11 @@ class KbmSettings final : public rex::SettingOwner {
               rex::Range{0.05, 2.0});
   REX_SETTING(f64, stick_turn_rate, 55.0,
               "Stick aim: the mouse turn speed (degrees per second) that maps to a fully pushed "
-              "right stick",
+              "right stick; faster mouse movement is clipped to it",
               rex::Range{5.0, 2000.0});
   REX_SETTING(bool, invert_y, false,
-              "Invert mouse up/down (applied on top of the game's Invert Aim Pitch option)");
+              "Invert mouse up/down. Raw aim ignores the game's Invert Aim Pitch option, so use this; "
+              "with stick aim it applies on top of the game's option");
   REX_SETTING(bool, aim_assist, false, "Keep the game's aim assist while aiming with the mouse");
   REX_SETTING(f64, walk_scale, 0.45, "How far the Walk key pushes the left stick (run is 1.0)",
               rex::Range{0.1, 1.0});
@@ -78,6 +82,8 @@ KbmSettings& Settings();
 // starts listening to window input.
 rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui);
 
+// TitleApp::OnTitleLaunch: guest memory for checking the camera before raw aim writes it.
+void OnTitleLaunch(rex::kernel::TitleRuntime& title);
 // Any thread. True while keyboard and mouse are the device in use (prompts show keys).
 bool PromptsWantKbm();
 // Any thread. What each button sprite shows for the current bindings.

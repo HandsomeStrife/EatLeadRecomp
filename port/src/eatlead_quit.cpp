@@ -173,6 +173,10 @@ REX_HOOK_RAW(sub_82268A50) {
   if (rel == kFrontEndMap && !g_front_end_seen.exchange(true)) {
     g_front_end_opened = std::chrono::steady_clock::now();
   }
+  if (rel.ends_with(".map")) {
+    // A map load, for logs and autoplay's wait_for (notes/autoplay.md).
+    REXLOG_INFO("eatlead: loading {}", rel);
+  }
   if (!rel.empty()) {
     if (auto it = g_redirects.find(rel); it != g_redirects.end()) {
       REXLOG_INFO("eatlead_quit: {} -> {}", path, ReadGuestString(base, it->second));

@@ -223,6 +223,37 @@ void TestTransitionCarry() {
   big.Wrote(10.0, 0.1);
   Check(Near(big.Carry(9.0, 16, false), 0.1), "the carry is capped at what was written");
 
+  // K4: the window ends after 1.5 s even while the game keeps pulling, so the carry stops.
+  TransitionCarry endless;
+  endless.Start(0);
+  double ev = 0.0;
+  double carried_late = 0.0;
+  for (int64_t t = 0; t < 3000; t += 16) {
+    const double extra = endless.Carry(ev, t, false);
+    if (t > TransitionCarry::kMaxMs) {
+      carried_late += std::fabs(extra);
+    }
+    const double written = ev + 0.2 + extra;
+    endless.Wrote(written, 0.2 + extra);
+    ev = written - 0.6 * written;  // keeps pulling 60% back toward 0
+  }
+  Check(carried_late == 0.0, "no carry after the 1.5 s window, however long the pull lasts");
+
+  // A clamp (the game holds the pitch at +50) inside a window: nothing banks against it, so
+  // turning back leaves the limit at once.
+  TransitionCarry clamp;
+  clamp.Start(0);
+  double cp = 48.0;
+  int64_t ct = 0;
+  for (int i = 0; i < 20; ++i, ct += 16) {
+    const double added = 1.0 + clamp.Carry(cp, ct, false);
+    clamp.Wrote(cp + added, added);
+    cp = std::min(cp + added, 50.0);
+  }
+  const double down = -1.0 + clamp.Carry(cp, ct, false);
+  Check(cp == 50.0 && Near(down, -1.0),
+        "after pushing into a clamp, turning back is the whole turn: nothing was banked");
+
   // Outside a transition nothing is carried (a pitch clamp must win).
   TransitionCarry idle;
   idle.Wrote(51.0, 1.0);
@@ -249,6 +280,49 @@ void TestTransitionCarry() {
   Check(Near(wrap.Carry(179.9, 16, true), 0.2), "wrap-around undo");
 }
 
+void TestGameplayGate() {
+  // Gameplay: the camera script reads the heading each frame, so raw aim writes.
+  GameplayCameraGate gate;
+  gate.OnHeadingRead();
+  Check(ShouldWriteCamera(true, true, gate.TakeFrame()), "gameplay frame: raw aim writes");
+  // Paused (or a movie, or a menu): no heading reads, so no writes, however much the mouse moves.
+  int writes_while_paused = 0;
+  for (int frame = 0; frame < 120; ++frame) {
+    writes_while_paused += ShouldWriteCamera(true, true, gate.TakeFrame());
+  }
+  Check(writes_while_paused == 0, "paused frames never write the camera");
+  // Resume: the first gameplay frame writes again.
+  gate.OnHeadingRead();
+  gate.OnHeadingRead();
+  Check(ShouldWriteCamera(true, true, gate.TakeFrame()), "writes again after resume");
+  Check(!gate.TakeFrame(), "a frame's reads are used once");
+  Check(!ShouldWriteCamera(false, true, true), "pad mode never writes");
+  Check(!ShouldWriteCamera(true, false, true), "stick aim never writes the camera");
+
+  // The motion of refused frames is dropped, not saved for later: a model of BuildFrame.
+  double heading = 0.0;
+  GameplayCameraGate g2;
+  for (int frame = 0; frame < 60; ++frame) {  // paused, mouse circling
+    const double motion = (frame % 2 ? 1.0 : -2.0);
+    if (ShouldWriteCamera(true, true, g2.TakeFrame())) {
+      heading += motion;
+    }
+  }
+  Check(heading == 0.0, "the view has not turned after a pause with the mouse moving");
+}
+
+void TestPadInUse() {
+  Gamepad rest;
+  Gamepad gentle;
+  gentle.rx = 32767 / 5;  // 20%: under the quarter that counts as "active"
+  Check(!IsPadActive(gentle), "gentle aim is not 'active'");
+  Check(IsPadInUse(rest, gentle), "but a move of more than a tenth is use");
+  Check(!IsPadInUse(gentle, gentle), "holding it still is not");
+  Gamepad noise = rest;
+  noise.lx = 1500;
+  Check(!IsPadInUse(rest, noise), "small jitter is not use");
+}
+
 }  // namespace
 
 int main() {
@@ -260,6 +334,8 @@ int main() {
   TestRawTurn();
   TestPitchTurn();
   TestTransitionCarry();
+  TestGameplayGate();
+  TestPadInUse();
   if (g_failures == 0) {
     std::printf("kbm_logic_test: all passed\n");
   }

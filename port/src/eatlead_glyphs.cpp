@@ -13,6 +13,7 @@
 #include "generated/default/eatlead_funcs.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -274,6 +275,21 @@ void ScanStep(const std::shared_ptr<const std::vector<uint8_t>>& kbm) {
   }
 }
 
+// Right before a write: the first and last 4 KB still hold what the full compare found.
+bool StillHolds(u32 address, Content content, const Copy& copy) {
+  const std::vector<uint8_t>* expected =
+      content == Content::kOriginal ? &g_original : copy.written.get();
+  if (!expected) {
+    return false;
+  }
+  constexpr u32 kEdge = 0x1000;
+  const std::span<const uint8_t> head = Readable(address, kEdge);
+  const std::span<const uint8_t> tail = Readable(address + kReplacedBytes - kEdge, kEdge);
+  return head.size() == kEdge && tail.size() == kEdge &&
+         std::memcmp(head.data(), expected->data(), kEdge) == 0 &&
+         std::memcmp(tail.data(), expected->data() + kReplacedBytes - kEdge, kEdge) == 0;
+}
+
 // Keeps every known copy holding `desired`, forgetting copies that no longer hold the sheet.
 void Apply(const std::shared_ptr<const std::vector<uint8_t>>& desired) {
   for (auto it = g_copies.begin(); it != g_copies.end();) {
@@ -285,6 +301,14 @@ void Apply(const std::shared_ptr<const std::vector<uint8_t>>& desired) {
                                                : std::span<const uint8_t>());
     if (content == Content::kOther) {
       REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} is gone, scanning again",
+                  it->address);
+      it = g_copies.erase(it);
+      g_scanning = true;
+      continue;
+    }
+    if (ShouldWrite(content, current, *desired) && !StillHolds(it->address, content, *it)) {
+      // Something started writing the memory between the compare and now: leave it.
+      REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} changed under us, scanning again",
                   it->address);
       it = g_copies.erase(it);
       g_scanning = true;
@@ -399,13 +423,27 @@ std::string PrintOp(PPCContext& ctx, u8* base, u32 op) {
 }
 
 std::mutex g_op_mutex;
-std::unordered_map<u32, bool> g_op_is_layout;
+// Keyed by op address, valid only while the op's first 0x48 bytes are unchanged (an op freed and
+// reused by a level load is looked at again).
+constexpr u32 kOpKeyBytes = 0x48;
+struct LayoutEntry {
+  std::array<u8, kOpKeyBytes> bytes;
+  bool layout;
+};
+std::unordered_map<u32, LayoutEntry> g_op_is_layout;
+
+std::array<u8, kOpKeyBytes> OpBytes(u8* base, u32 op) {
+  std::array<u8, kOpKeyBytes> bytes;
+  std::memcpy(bytes.data(), base + op, bytes.size());
+  return bytes;
+}
 
 bool IsLayoutOp(PPCContext& ctx, u8* base, u32 op, const char* what) {
   {
     std::lock_guard lock(g_op_mutex);
-    if (const auto it = g_op_is_layout.find(op); it != g_op_is_layout.end()) {
-      return it->second;
+    if (const auto it = g_op_is_layout.find(op);
+        it != g_op_is_layout.end() && it->second.bytes == OpBytes(base, op)) {
+      return it->second.layout;
     }
   }
   const std::string text = PrintOp(ctx, base, op);
@@ -414,7 +452,7 @@ bool IsLayoutOp(PPCContext& ctx, u8* base, u32 op, const char* what) {
     REXLOG_INFO("eatlead_glyphs: {} op {:08X} '{}'", what, op, text);
   }
   std::lock_guard lock(g_op_mutex);
-  g_op_is_layout.emplace(op, layout);
+  g_op_is_layout.insert_or_assign(op, LayoutEntry{OpBytes(base, op), layout});
   return layout;
 }
 
@@ -475,7 +513,9 @@ void Tick() {
   if (!g_scanning && ++g_frames_since_pass >= kRescanFrames) {
     g_scanning = true;
   }
-  if (g_scanning || g_copies.empty()) {
+  // Nothing to look for while prompts stay on the pad and nothing of ours is in memory.
+  const bool any_written = std::ranges::any_of(g_copies, [](const Copy& c) { return c.written != nullptr; });
+  if ((want || any_written) && (g_scanning || g_copies.empty())) {
     g_scanning = true;
     ScanStep(kbm_texture);
   }

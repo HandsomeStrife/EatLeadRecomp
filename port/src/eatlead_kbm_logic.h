@@ -4,10 +4,13 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string_view>
+
+#include "eatlead_pad.h"
 
 namespace eatlead::kbm {
 
@@ -27,18 +30,7 @@ inline constexpr uint16_t kButtonB = 0x2000;
 inline constexpr uint16_t kButtonX = 0x4000;
 inline constexpr uint16_t kButtonY = 0x8000;
 
-// XINPUT_GAMEPAD in host byte order.
-struct Gamepad {
-  uint16_t buttons = 0;
-  uint8_t left_trigger = 0;
-  uint8_t right_trigger = 0;
-  int16_t lx = 0;
-  int16_t ly = 0;
-  int16_t rx = 0;
-  int16_t ry = 0;
-
-  bool operator==(const Gamepad&) const = default;
-};
+using Gamepad = pad::Gamepad;
 
 enum class Mode { kAuto, kKbm, kPad };
 
@@ -91,6 +83,15 @@ inline bool IsPadActive(const Gamepad& pad) {
          deflected(pad.lx, pad.ly) || deflected(pad.rx, pad.ry);
 }
 
+// Pad "in use" for the device switch: active (above), or a stick moved more than a tenth since the
+// last poll, so gentle aiming under a quarter deflection still takes the game back from the mouse.
+inline bool IsPadInUse(const Gamepad& previous, const Gamepad& pad) {
+  constexpr int kChange = 32767 / 10;
+  auto moved = [](int a, int b) { return std::abs(a - b) > kChange; };
+  return IsPadActive(pad) || moved(previous.lx, pad.lx) || moved(previous.ly, pad.ly) ||
+         moved(previous.rx, pad.rx) || moved(previous.ry, pad.ry);
+}
+
 // The game's aim assist lives in camera script constants. With the mouse they must read 0, both
 // the "pull" (scales) and the "friction" (clamp).
 inline bool IsAimAssistConstant(std::string_view name) {
@@ -132,6 +133,26 @@ inline void MoveStick(bool forward, bool back, bool left, bool right, bool walk,
   const double scale = 32767.0 * (walk ? std::clamp(walk_scale, 0.0, 1.0) : 1.0) / length;
   out.lx = static_cast<int16_t>(std::lround(x * scale));
   out.ly = static_cast<int16_t>(std::lround(y * scale));
+}
+
+// Raw aim writes the camera only while the gameplay camera script runs. That script reads the main
+// camera's current heading (camera variable 26) every gameplay frame; in movies, menus and the pause
+// screen it does not. Without this, mouse motion in the pause menu turns the view the player comes
+// back to, and a cinematic camera on the main camera's stack could be written. The hook on the
+// camera variable getter calls OnHeadingRead; InputTick calls TakeFrame once per frame. A frame the
+// gate refuses drops its motion rather than saving it.
+class GameplayCameraGate {
+ public:
+  void OnHeadingRead() { reads_.fetch_add(1, std::memory_order_relaxed); }
+  // Whether the gameplay camera ran since the last call.
+  bool TakeFrame() { return reads_.exchange(0, std::memory_order_relaxed) > 0; }
+
+ private:
+  std::atomic<uint32_t> reads_{0};
+};
+
+inline bool ShouldWriteCamera(bool kbm_active, bool raw_aim, bool gameplay_camera_ran) {
+  return kbm_active && raw_aim && gameplay_camera_ran;
 }
 
 // The pad the game sees: the real pad with the keyboard ORed in. Movement keys replace the left
@@ -224,6 +245,9 @@ class TransitionCarry {
 
   // before: this frame's angle before the write. Returns the amount to add on top of the turn.
   double Carry(double before, int64_t now_ms, bool wrap) {
+    const bool held_still = have_before_ && std::fabs(before - prev_before_) < kEpsilon;
+    prev_before_ = before;
+    have_before_ = true;
     if (!have_prev_ || !Active(now_ms)) {
       return 0.0;
     }
@@ -238,6 +262,12 @@ class TransitionCarry {
       return 0.0;
     }
     settled_ = 0;
+    if (held_still) {
+      // The game put the angle back exactly where it was: a clamp (a pitch limit), not a blend.
+      // Carry nothing, so no turn banks up against the limit.
+      prev_added_ = 0.0;
+      return 0.0;
+    }
     if (prev_added_ == 0.0 || (undone > 0.0) != (prev_added_ > 0.0)) {
       return 0.0;  // the game moved the other way (its own motion), not an undo of ours
     }
@@ -258,6 +288,8 @@ class TransitionCarry {
   bool have_prev_ = false;
   double prev_after_ = 0.0;
   double prev_added_ = 0.0;
+  bool have_before_ = false;
+  double prev_before_ = 0.0;
 };
 
 // The game's stick angle (0x8209E240): atan2(-x, y) in degrees, wrapped to (-180, 180].
