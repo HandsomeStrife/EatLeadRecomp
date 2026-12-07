@@ -409,3 +409,24 @@ What headless runs showed (the debug pad script drives the menus; dialog names l
   spin-wait time. It's kept in the session scratchpad as `eatlead_probe.cpp`. Without it, the committed code still logs every patch and focus decision.
 - **One unexplained headless hang:** in about 30 boots, one stopped after the front end load screen, before `DG_Splash`, with
   `no_min_load_time=false` (so no scan was running). The rerun and 6 more boots were fine. Watch for it. It may predate these changes.
+
+### Flow after the rebase onto the reviewed skips (2026-12-07)
+- `game_state` no longer has its own pad hook or debug script. Presses (the focus START) go through `eatlead_pad_inject` (skips).
+- **Boot cost fixed.** The LoadingMapMinTime scan used to run on both front-end map opens during boot (0.6 s + 1.1 s on the
+  loader thread, which delayed the title screen by about 1.7 s). It now skips the front end map (its script has no minimum load time)
+  and the first-frame scan, and it scans 0xE0000000+ first, where both copies live, falling back to the full range only when nothing is
+  found. A scan now takes about 65 ms. Each level's map open still patches every copy before that load's wait: the new-game map
+  loads in 0.83 s, against 2.67 s with the setting off.
+- The save-hold measurement no longer needs the temporary probe. With `eatlead_debug.log_game_state`, a hook on the worker's
+  wait (0x821672B0) logs `save message held N s`.
+- **Tests are in the repo:** `port/tests/headless/flow_suite.sh` has 15 checks, all PASS (see port/tests/README.md). The skips suite (22) and the unit tests
+  also pass on this branch.
+- **Guard mutations against the in-repo suite:**
+  - KILLED:
+    - focus "in a level"
+    - focus "already paused"
+    - min-load setting
+    - save-hold setting
+    - the min-load value check
+  - SURVIVED: the focus setting *re-check* while a pause is pending. It only matters when the setting is turned off during a pending pause,
+    which a headless run can't do, because settings can't change mid-run. It is a defensive guard with no test.
