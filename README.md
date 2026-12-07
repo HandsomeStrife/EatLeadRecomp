@@ -93,7 +93,9 @@ a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/H
 
 1. **Get the SDK submodule:** clone with `git clone --recurse-submodules`, or run `git submodule update --init --recursive` in an
    existing clone. `third_party/rexglue-sdk` is our fork pinned to its `eatlead/main` branch (v0.13.1 plus our patches, for example the
-   decal depth-bias fix in notes/depthbias.md).
+   decal depth-bias fix in notes/depthbias.md). The submodule URL is https, so cloning needs no GitHub account.
+   Maintainers who push over SSH can keep https URLs everywhere with
+   `git config --global url."git@github.com:".pushInsteadOf https://github.com/`.
 2. **Extract your disc** to `game/disc/`, so that `game/disc/default.xex` exists. For example: `extract-xiso -x <your.iso> -d game/disc`.
 3. **Build and install the pinned SDK** to `third_party/rexglue-sdk/out/install/<preset>`:
    - Windows: `powershell -ExecutionPolicy Bypass -File scripts\build-sdk.ps1`. Needs Visual Studio 2026 (Build Tools are enough) with the
@@ -111,8 +113,14 @@ a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/H
    - The build runs `rexglue codegen` against your XEX first.
    - The port finds the SDK only at `third_party/rexglue-sdk/out/install/<preset>`, never through the CMake user package registry,
      so another SDK on the machine can't be picked up by accident.
-   - To use a different SDK build, pass `-DEATLEAD_REXGLUE_PREFIX=<installed prefix>` (or `-Drexglue_DIR=<prefix>/lib/cmake/rexglue`).
-     `-DREXSDK_DIR=<sdk source>` builds the SDK in-tree instead.
+   - To use a different SDK build, pass `-DEATLEAD_REXGLUE_PREFIX=<installed prefix>`. `-DREXSDK_DIR=<sdk source>` builds the SDK
+     in-tree instead.
+   - **A build folder from before the submodule** remembers the plain v0.13.1 SDK. CMake now refuses it with an explanation,
+     because that SDK would build an RTV port without the label-flicker fix. Run `cmake -U rexglue_DIR <your usual arguments>`
+     once, or delete `CMakeCache.txt`.
+   - A plain release SDK is refused too (version 0.13.1 rather than 0.13.1.N). Pass `-DEATLEAD_ALLOW_UNPATCHED_SDK=ON` to use one anyway.
+   - At startup the game checks that every built-in default below names a setting the SDK has. It logs an error (and a debug build
+     refuses to start) when one doesn't.
 
 | Path | What |
 |-|-|
@@ -127,6 +135,9 @@ They're all moving into the in-game PC Settings menu.
 - **Precedence:** command line, then environment, then the file, then the port's built-in defaults.
 - The graphics defaults below are built into the port (`port/src/main.cpp`), chosen by the A/B test in notes/depthbias.md. A saved config only
   stores values that differ from them.
+- **Known limit:** "reset to default" in the SDK's settings overlay goes to the SDK's own default (for example 1x and 8x anisotropic) for the rest
+  of the session, and the next start applies the built-in values again. The port can't change a setting's default yet. The PC Settings menu
+  will reset to the built-in values itself.
 
 | Setting | Default | Meaning |
 |-|-|-|
