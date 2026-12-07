@@ -10,12 +10,17 @@
 #include <rex/ui/ui_system.h>
 
 #include "core/install_state.h"
+#include "core/game_finder.h"
 #include "core/open_url.h"
+#include "core/preflight.h"
+#include "core/report.h"
 #include "core/paths.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
 #include "update_flow.h"
 #include "wizard_dialog.h"
+
+#include <format>
 
 namespace eatlead::launcher {
 
@@ -87,7 +92,13 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
                                        std::optional<InstallRecord> existing,
                                        const HealthReport& health, bool verify) {
   WizardModel model(BuiltinManifest(), paths, existing, health);
-  if (verify && existing) model.BeginVerify(*existing);
+  if (verify && existing) {
+    model.BeginVerify(*existing);
+  } else {
+    // First install: say up front if this PC needs something, and look for the game file.
+    if (!existing) model.SetPreflight(Preflight(CollectSystemInfo()));
+    if (health.health == InstallHealth::kNotInstalled) model.StartSearch(DefaultSearchFolders());
+  }
   WizardDialog dialog(model);
   rex::ui::IUISystem& ui = app.GetUI();
   rex::ScopeGuard listening = ui.AddEventListener(dialog);
@@ -100,10 +111,11 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
       if (model.Finished()) break;
     }
     const PickRequest request = dialog.TakePickRequest();
-    if (request == PickRequest::kOpenGuide) {
-      if (!OpenUrl(WizardDialog::kDumpingGuide)) {
-        REXLOG_WARN("launcher: couldn't open {}", WizardDialog::kDumpingGuide);
-      }
+    if (request == PickRequest::kOpenGuide || request == PickRequest::kOpenLink) {
+      const std::string url = request == PickRequest::kOpenGuide ? WizardDialog::kDumpingGuide : dialog.TakeLink();
+      if (!OpenUrl(url)) REXLOG_WARN("launcher: couldn't open {}", url);
+    } else if (request == PickRequest::kReport) {
+      dialog.SetReportResult(WriteProblemReportForPlayer(paths, health.detail));
     } else if (request != PickRequest::kNone) {
       const fs::path chosen = ShowPicker(ui, request, last_folder);
       if (!chosen.empty()) last_folder = chosen.parent_path();
@@ -120,6 +132,28 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
 }
 
 }  // namespace
+
+std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
+  ReportContext context;
+  context.paths = paths;
+  context.version = EATLEAD_VERSION;
+  std::optional<InstallRecord> record;
+  if (auto loaded = InstallRecord::Load(paths.InstallRecord())) record = std::move(*loaded);
+  const HealthReport health = CheckInstall(record, BuiltinManifest());
+  context.install_summary =
+      std::format("{}, health {}{}{}", record ? std::string(InstallKindName(record->kind)) : "not installed",
+                  static_cast<int>(health.health), health.detail.empty() ? "" : " (" + health.detail + ")",
+                  note.empty() || note == health.detail ? "" : "; " + note);
+  auto written = WriteProblemReport(context, CollectSystemInfo(), ReportFolder());
+  if (!written) {
+    REXLOG_ERROR("launcher: problem report failed: {}", written.error());
+    return "Sorry, the report couldn't be saved: " + written.error();
+  }
+  REXLOG_INFO("launcher: wrote a problem report");
+  return std::format("Saved \"{}\" on your Desktop. Please attach that file when you tell us what "
+                     "happened. It contains logs and settings, not your name or personal files.",
+                     PathToUtf8(written->filename()));
+}
 
 rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& settings) {
   REX_TRY_VOID(settings.Register(GetInstallerSettings()));

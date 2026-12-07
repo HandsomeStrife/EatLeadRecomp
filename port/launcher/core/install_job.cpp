@@ -223,8 +223,12 @@ bool InstallJob::CopyOrVerify(const SourceFile& file, const ManifestFile* expect
     if (!plan_.source->Read(file, pos, buffer_.data(), chunk)) {
       writer.Close();
       if (copy) fs::remove(partial_path, ec);
-      Fail(std::format("Couldn't read '{}' from the {}. It may be damaged or was moved.",
-                       file.path, plan_.source->IsImage() ? "disc image" : "folder"));
+      Fail(plan_.source->IsImage()
+               ? std::string("Part of your game file couldn't be read. If it's on a USB drive, check "
+                             "it's still connected. Otherwise the file may be damaged: copy it "
+                             "again from where you made it.")
+               : std::string("Some game files couldn't be read. Check the folder is still there, "
+                             "then press Try again."));
       return false;
     }
     hasher.Update(buffer_.data(), chunk);
@@ -232,7 +236,15 @@ bool InstallJob::CopyOrVerify(const SourceFile& file, const ManifestFile* expect
       const std::string why = LastErrorText();
       writer.Close();
       fs::remove(partial_path, ec);
-      Fail(std::format("Couldn't write '{}': {}", PathToUtf8(final_path), why));
+      const fs::space_info space = fs::space(plan_.target, ec);
+      if (!ec && space.available < (64u << 20)) {
+        Fail("The drive ran out of free space. Free up some space (or choose another place to "
+             "install), then press Try again. What's already copied is kept.");
+      } else {
+        Fail(std::format("The game files couldn't be saved to {} ({}). Check that the drive is "
+                         "connected, then press Try again.",
+                         PathToUtf8(plan_.target), why));
+      }
       return false;
     }
     pos += chunk;
@@ -320,7 +332,8 @@ void InstallJob::Run() {
     }
     const fs::space_info space = fs::space(plan_.target, ec);
     if (!ec && space.available < needed + kSpaceHeadroom) {
-      Fail(std::format("Not enough free space: {:.1f} GB needed, {:.1f} GB free.",
+      Fail(std::format("There isn't enough free space. The game needs {:.1f} GB and the drive has "
+                       "{:.1f} GB free. Free up some space, or choose another place to install.",
                        (needed + kSpaceHeadroom) / 1e9, space.available / 1e9));
       return;
     }

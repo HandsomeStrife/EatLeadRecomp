@@ -33,7 +33,7 @@ ProbeResult Reject(ProbeVerdict verdict, std::string headline, std::string detai
 }
 
 constexpr std::string_view kHowToDump =
-    "See \"How do I get these files?\" for how to make a full copy of your disc.";
+    "See \"How do I get my game file?\" for the ways to make a full copy of your disc.";
 
 std::string TitleText(uint32_t id) { return std::format("{:08X}", id); }
 
@@ -45,20 +45,21 @@ ProbeResult ClassifyNonXbox(FileReader& reader, const fs::path& path) {
   const std::span<const uint8_t> bytes(head.data(), head_size);
   if (StartsWith(bytes, "PK\x03\x04") || StartsWith(bytes, "7z\xBC\xAF\x27\x1C") ||
       StartsWith(bytes, "Rar!\x1A\x07")) {
-    return Reject(ProbeVerdict::kArchive, "This is a compressed archive.",
-                  "Extract the archive first, then choose the .iso file inside it.");
+    return Reject(ProbeVerdict::kArchive, "This is a compressed (zipped) file.",
+                  "Right-click it and choose \"Extract All\" (or use 7-Zip), then choose the .iso "
+                  "file that comes out of it.");
   }
   if (StartsWith(bytes, "\x7FPKG")) {
-    return Reject(ProbeVerdict::kPs3, "This is a PlayStation 3 package.",
-                  "This port needs the Xbox 360 disc of Eat Lead: The Return of Matt Hazard.");
+    return Reject(ProbeVerdict::kPs3, "This is from the PlayStation 3 version.",
+                  "This only works with the Xbox 360 version of Eat Lead: The Return of Matt Hazard.");
   }
   if (StartsWith(bytes, "CON ") || StartsWith(bytes, "LIVE") || StartsWith(bytes, "PIRS")) {
-    return Reject(ProbeVerdict::kStfsPackage, "This is an Xbox 360 download package.",
-                  "This port needs the disc version of the game, as an .iso file or a folder.");
+    return Reject(ProbeVerdict::kStfsPackage, "This is an Xbox 360 download, not the disc.",
+                  "This needs a copy of the Xbox 360 disc, as an .iso file.");
   }
   if (StartsWith(bytes, "XEX2")) {
-    return Reject(ProbeVerdict::kNotDiscImage, "This is a single game executable, not the disc.",
-                  "Choose the whole extracted folder (the one containing default.xex), or the .iso.");
+    return Reject(ProbeVerdict::kNotDiscImage, "This is just one file from the game.",
+                  "Choose the .iso file of the whole disc instead (or the whole folder it came from).");
   }
   // ISO 9660: "CD001" at sector 16. The PS3 disc's volume id is PS3VOLUME. An Xbox 360 disc read
   // in a PC drive only shows its small ISO 9660 video partition.
@@ -77,17 +78,17 @@ ProbeResult ClassifyNonXbox(FileReader& reader, const fs::path& path) {
     }
     if (ps3) {
       return Reject(ProbeVerdict::kPs3, "This is the PlayStation 3 version of Eat Lead.",
-                    "This port needs the Xbox 360 disc. The PS3 version can't be used.");
+                    "This only works with the Xbox 360 version. The PS3 version can't be used.");
     }
     return Reject(ProbeVerdict::kVideoPartitionOnly,
-                  "This only contains the disc's video partition.",
-                  std::format("A normal PC DVD drive can't read Xbox 360 games; it only sees the "
-                              "\"play this disc on Xbox 360\" part. {}",
+                  "This copy only has the \"play this disc on Xbox 360\" message, not the game.",
+                  std::format("That happens when a 360 disc is copied in a normal PC DVD drive: PC "
+                              "drives can't read the game part. {}",
                               kHowToDump));
   }
   (void)path;
-  return Reject(ProbeVerdict::kNotDiscImage, "This isn't an Xbox 360 disc image.",
-                "Choose the .iso of your Eat Lead disc, or a folder with its extracted files.");
+  return Reject(ProbeVerdict::kNotDiscImage, "This isn't a copy of an Xbox 360 disc.",
+                "Choose the .iso file you made from your Eat Lead disc.");
 }
 
 /** Checks the executable of an opened source against the manifest. */
@@ -98,37 +99,39 @@ ProbeResult CheckExecutable(std::unique_ptr<GameSource> source, const DiscManife
   if (!xex) {
     if (source->Find("default.xbe")) {
       return Reject(ProbeVerdict::kOriginalXbox, "This is an original Xbox game, not Xbox 360.",
-                    "This port needs the Xbox 360 disc of Eat Lead: The Return of Matt Hazard.");
+                    "This only works with the Xbox 360 disc of Eat Lead: The Return of Matt Hazard.");
     }
     if (source->Find("PS3_DISC.SFB") || source->Find("PS3_GAME/PARAM.SFO") ||
         source->Find("USRDIR/EBOOT.BIN")) {
       return Reject(ProbeVerdict::kPs3, "This is the PlayStation 3 version of Eat Lead.",
-                    "This port needs the Xbox 360 disc. The PS3 version can't be used.");
+                    "This only works with the Xbox 360 version. The PS3 version can't be used.");
     }
     return Reject(ProbeVerdict::kNoExecutable,
-                  is_image ? "This disc image has no default.xex."
-                           : "This folder has no default.xex.",
-                  is_image ? "It doesn't look like an Xbox 360 game disc."
-                           : "Choose the folder that directly contains default.xex.");
+                  is_image ? "This doesn't look like an Xbox 360 game."
+                           : "This folder doesn't have the game in it.",
+                  is_image ? "Choose the .iso file you made from your Eat Lead disc."
+                           : "Choose the folder that has the game's files directly inside it, or "
+                             "the .iso file.");
   }
   if (auto* image = dynamic_cast<DiscImageSource*>(source.get());
       image && image->ExtentEnd() > image->ImageSize()) {
-    return Reject(ProbeVerdict::kTruncated, "The disc image is incomplete.",
-                  std::format("It is {:.2f} GB but needs at least {:.2f} GB. Copy or download it "
-                              "again, or make a new dump.",
+    return Reject(ProbeVerdict::kTruncated, "This game file is incomplete.",
+                  std::format("It's {:.1f} GB but should be at least {:.1f} GB, so the copy probably "
+                              "didn't finish. Copy it again from where you made it.",
                               image->ImageSize() / 1e9, image->ExtentEnd() / 1e9));
   }
   std::vector<uint8_t> header(static_cast<size_t>(std::min<uint64_t>(xex->size, kMaxXexHeader)));
   if (header.empty() || !source->Read(*xex, 0, header.data(), header.size())) {
-    return Reject(ProbeVerdict::kUnreadable, "default.xex can't be read.",
-                  is_image ? "The image may be damaged or incomplete." : "Check the folder.");
+    return Reject(ProbeVerdict::kUnreadable, "The game file couldn't be read.",
+                  is_image ? "It may be damaged or still copying. Copy it again from where you made it."
+                           : "Check the folder is still there and try again.");
   }
   const std::optional<XexInfo> info = ParseXexHeader(header);
   if (info && info->title_id != manifest.TitleId()) {
     ProbeResult result = Reject(
         ProbeVerdict::kWrongGame,
-        std::format("This is a different Xbox 360 game (title ID {}).", TitleText(info->title_id)),
-        std::format("You need {} (title ID {}).", manifest.Name(), TitleText(manifest.TitleId())));
+        "This is a different Xbox 360 game.",
+        std::format("This only works with {}. (Game code {}.)", manifest.Name(), TitleText(info->title_id)));
     result.xex = info;
     return result;
   }
@@ -138,8 +141,8 @@ ProbeResult CheckExecutable(std::unique_ptr<GameSource> source, const DiscManife
   for (uint64_t pos = 0; pos < xex->size;) {
     const size_t chunk = static_cast<size_t>(std::min<uint64_t>(buffer.size(), xex->size - pos));
     if (!source->Read(*xex, pos, buffer.data(), chunk)) {
-      return Reject(ProbeVerdict::kUnreadable, "default.xex can't be read.",
-                    "The image or folder may be damaged.");
+      return Reject(ProbeVerdict::kUnreadable, "The game file couldn't be read.",
+                    "It may be damaged. Copy it again from where you made it.");
     }
     hasher.Update(buffer.data(), chunk);
     pos += chunk;
@@ -147,16 +150,16 @@ ProbeResult CheckExecutable(std::unique_ptr<GameSource> source, const DiscManife
   if (!expected || xex->size != expected->size || !expected->Accepts(hasher.Final())) {
     ProbeResult result = Reject(
         ProbeVerdict::kUnknownExecutable,
-        "This is Eat Lead, but a version this release doesn't support.",
-        "It may be another region or a modified copy. The port is built from one exact version of "
-        "the game, so it can't run this one. Please report it on GitHub with the hash report.");
+        "This is Eat Lead, but a different version of it.",
+        "It may be from another country, or the copy was changed. This build only works with the "
+        "USA/Europe disc. Press \"Report a problem\" to send us the details so we can look at it.");
     result.xex = info;
     return result;
   }
   ProbeResult result;
   result.verdict = ProbeVerdict::kOk;
   result.is_image = is_image;
-  result.headline = std::format("{} found.", manifest.Name());
+  result.headline = std::format("We found your game: {}.", manifest.Name());
   result.xex = info;
   result.source = std::move(source);
   return result;
@@ -183,7 +186,7 @@ ProbeResult ProbeSource(const fs::path& path, const DiscManifest& manifest) {
   std::error_code ec;
   const fs::file_status status = fs::status(path, ec);
   if (ec || !fs::exists(status)) {
-    return Reject(ProbeVerdict::kNotFound, "That file or folder can't be found.", "");
+    return Reject(ProbeVerdict::kNotFound, "That file can't be found.", "It may have been moved or deleted.");
   }
   if (fs::is_directory(status)) {
     auto folder = FolderSource::Open(path);

@@ -69,6 +69,9 @@ add_library(eatlead_launcher_core STATIC
   core/install_state.cpp
   core/paths.cpp
   core/open_url.cpp
+  core/preflight.cpp
+  core/report.cpp
+  core/game_finder.cpp
   core/wizard_model.cpp
   updater/semver.cpp
   updater/minisign.cpp
@@ -109,7 +112,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_xdvdfs.cpp
     tests/test_install.cpp
     tests/test_wizard.cpp
-    tests/test_updater.cpp)
+    tests/test_updater.cpp
+    tests/test_playtest.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)

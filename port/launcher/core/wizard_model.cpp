@@ -2,7 +2,10 @@
 
 #include "wizard_model.h"
 
+#include "game_finder.h"
+
 #include <chrono>
+#include <algorithm>
 #include <format>
 
 namespace eatlead::launcher {
@@ -72,6 +75,36 @@ WizardModel::WizardModel(const DiscManifest& manifest, LauncherPaths paths,
 
 WizardModel::~WizardModel() {
   if (job_) job_->Cancel();
+  stop_search_ = true;
+}
+
+void WizardModel::SetPreflight(std::vector<PreflightIssue> issues) {
+  preflight_ = std::move(issues);
+  if (!preflight_.empty() && page_ == WizardPage::kWelcome) page_ = WizardPage::kPreflight;
+}
+
+bool WizardModel::PreflightBlocks() const {
+  return std::ranges::any_of(preflight_, [](const PreflightIssue& i) { return i.severity == Severity::kBlocking; });
+}
+
+void WizardModel::ContinueAfterPreflight() {
+  if (page_ == WizardPage::kPreflight) page_ = WizardPage::kWelcome;
+}
+
+void WizardModel::StartSearch(std::vector<fs::path> folders) {
+  const DiscManifest* manifest = &manifest_;
+  std::atomic<bool>* stop = &stop_search_;
+  searching_ = std::async(std::launch::async, [folders = std::move(folders), manifest, stop] {
+    return FindGame(FindDiscImages(folders), *manifest, stop);
+  });
+}
+
+bool WizardModel::Searching() const {
+  return searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+}
+
+void WizardModel::UseFound() {
+  if (found_) PickSource(*found_);
 }
 
 void WizardModel::Reject(std::string headline, std::string detail) {
@@ -102,6 +135,9 @@ void WizardModel::PickSource(const fs::path& path) {
 }
 
 void WizardModel::Tick() {
+  if (searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    found_ = searching_.get();
+  }
   if (page_ == WizardPage::kChecking && probing_.valid() &&
       probing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     ProbeResult result = probing_.get();

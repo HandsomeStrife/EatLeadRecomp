@@ -10,10 +10,18 @@
 #include <rex/result.h>
 #include <rex/settings_registry.h>
 
+#include "core/paths.h"
+
 namespace eatlead::launcher {
 
 /** Registers the installer and updater settings and points the app's folders at AppData. */
 rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& settings);
+
+/**
+ * Writes a problem report zip to the Desktop and returns a sentence for the player saying where it
+ * is (or why it failed). For the wizard and the in-game PC menu.
+ */
+std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note = {});
 
 /** Init, the wizard if the game isn't installed, then LaunchTitle, Run and Shutdown. */
 int Main(rex::app::TitleApp& app, const rex::CLIArgList& args);

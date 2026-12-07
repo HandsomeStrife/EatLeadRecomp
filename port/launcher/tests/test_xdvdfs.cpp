@@ -118,7 +118,8 @@ TEST(probe_messages_name_the_problem) {
   auto other = files;
   other["default.xex"] = test::FakeXex(0x4D5307E6, 64 * 1024);
   const auto wrong = ProbeSource(WriteImage("msg_wrong", test::BuildXiso(other)), manifest);
-  CHECK(wrong.headline.find("4D5307E6") != std::string::npos);
+  CHECK(wrong.detail.find("4D5307E6") != std::string::npos);
+  CHECK(wrong.headline.find("different Xbox 360 game") != std::string::npos);
 }
 
 TEST(xex_header_parse) {

@@ -1,0 +1,207 @@
+// eatlead launcher - problem reports
+
+#include "report.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <format>
+
+#include "miniz.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shlobj.h>
+#else
+#include <pwd.h>
+#include <unistd.h>
+#endif
+
+namespace eatlead::launcher {
+
+namespace {
+
+constexpr uint64_t kMaxLogBytes = 4u << 20;  // The end of each log, which holds the crash.
+constexpr size_t kMaxLogs = 3;
+
+std::string Lower(std::string_view text) { return ToLowerAscii(text); }
+
+void AddPersonal(std::vector<std::pair<std::string, std::string>>& out, std::string value,
+                 std::string placeholder) {
+  if (value.size() < 2) return;  // Never scrub single letters.
+  out.emplace_back(std::move(value), std::move(placeholder));
+}
+
+/** Replaces the name after a "Users\" or "/home/" segment, which catches other profiles too. */
+std::string ScrubProfileSegments(std::string text) {
+  for (std::string_view marker : {"users\\", "users/", "/home/"}) {
+    std::string lower = Lower(text);
+    size_t pos = 0;
+    while ((pos = lower.find(marker, pos)) != std::string::npos) {
+      const size_t start = pos + marker.size();
+      size_t end = start;
+      while (end < text.size() && text[end] != '\\' && text[end] != '/' && text[end] != '\n' &&
+             text[end] != '\'' && text[end] != '"' && text[end] != ' ') {
+        ++end;
+      }
+      const std::string_view name(text.data() + start, end - start);
+      if (!name.empty() && name != "<user>" && !EqualsNoCase(name, "Public") &&
+          !EqualsNoCase(name, "Default")) {
+        text.replace(start, end - start, "<user>");
+        lower = Lower(text);
+      }
+      pos = start;
+    }
+  }
+  return text;
+}
+
+std::string ReadTail(const fs::path& path, uint64_t max_bytes) {
+  FileReader reader;
+  if (!reader.Open(path)) return {};
+  const uint64_t start = reader.Size() > max_bytes ? reader.Size() - max_bytes : 0;
+  std::string text(static_cast<size_t>(reader.Size() - start), '\0');
+  if (!text.empty() && !reader.ReadAt(start, text.data(), text.size())) return {};
+  if (start) text = "[... earlier part of the log left out ...]\n" + text;
+  return text;
+}
+
+std::string Gib(uint64_t bytes) { return std::format("{:.1f} GB", bytes / double(1ull << 30)); }
+
+}  // namespace
+
+std::vector<std::pair<std::string, std::string>> PersonalStrings() {
+  std::vector<std::pair<std::string, std::string>> out;
+#ifdef _WIN32
+  wchar_t buffer[1024];
+  const auto narrow = [](const wchar_t* text) { return PathToUtf8(fs::path(text)); };
+  if (GetEnvironmentVariableW(L"USERPROFILE", buffer, 1024)) {
+    const std::string home = narrow(buffer);
+    AddPersonal(out, home, "<home>");
+    std::string forward = home;
+    std::ranges::replace(forward, '\\', '/');
+    AddPersonal(out, forward, "<home>");
+  }
+  if (GetEnvironmentVariableW(L"USERNAME", buffer, 1024)) AddPersonal(out, narrow(buffer), "<user>");
+  if (GetEnvironmentVariableW(L"COMPUTERNAME", buffer, 1024)) AddPersonal(out, narrow(buffer), "<pc>");
+  if (GetEnvironmentVariableW(L"USERDOMAIN", buffer, 1024)) AddPersonal(out, narrow(buffer), "<pc>");
+#else
+  if (const char* home = std::getenv("HOME")) AddPersonal(out, home, "<home>");
+  if (const char* user = std::getenv("USER")) AddPersonal(out, user, "<user>");
+  if (const passwd* pw = getpwuid(getuid())) AddPersonal(out, pw->pw_name, "<user>");
+  char host[256] = {};
+  if (gethostname(host, sizeof(host) - 1) == 0) AddPersonal(out, host, "<pc>");
+#endif
+  std::ranges::sort(out, [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+  return out;
+}
+
+std::string ScrubPersonal(std::string_view input,
+                          const std::vector<std::pair<std::string, std::string>>& personal) {
+  std::string text(input);
+  for (const auto& [value, placeholder] : personal) {
+    const std::string needle = Lower(value);
+    std::string lower = Lower(text);
+    size_t pos = 0;
+    while ((pos = lower.find(needle, pos)) != std::string::npos) {
+      text.replace(pos, value.size(), placeholder);
+      lower.replace(pos, value.size(), placeholder);
+      pos += placeholder.size();
+    }
+  }
+  return ScrubProfileSegments(std::move(text));
+}
+
+fs::path ReportFolder() {
+#ifdef _WIN32
+  PWSTR raw = nullptr;
+  fs::path desktop;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, KF_FLAG_DEFAULT, nullptr, &raw))) desktop = raw;
+  CoTaskMemFree(raw);
+  if (!desktop.empty()) return desktop;
+  return fs::temp_directory_path();
+#else
+  const char* home = std::getenv("HOME");
+  const fs::path base = home ? fs::path(home) : fs::temp_directory_path();
+  std::error_code ec;
+  if (fs::is_directory(base / "Desktop", ec)) return base / "Desktop";
+  return base;
+#endif
+}
+
+std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& context,
+                                                        const SystemInfo& system,
+                                                        const fs::path& folder) {
+  const auto personal = PersonalStrings();
+  const auto scrub = [&](std::string_view text) { return ScrubPersonal(text, personal); };
+
+  std::string summary;
+  summary += std::format("EatLeadRecomp problem report\nVersion: {}\nCreated: {}\n\n", context.version,
+                         std::format("{:%Y-%m-%d %H:%M:%S} UTC",
+                                     std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now())));
+  if (!context.user_note.empty()) summary += "What happened (from the tester):\n" + context.user_note + "\n\n";
+  summary += std::format("System: {}\nProcessor: {}\nMemory: {}\n", system.os, system.cpu, Gib(system.memory));
+  for (const GpuInfo& gpu : system.gpus) {
+    summary += std::format("Graphics: {} (vendor {:04X}, driver {}, {} video memory{}{})\n", gpu.name,
+                           gpu.vendor_id, gpu.DriverText(), Gib(gpu.video_memory),
+                           gpu.d3d12 ? ", DirectX 12" : "", gpu.software ? ", software" : "");
+  }
+  for (const PreflightIssue& issue : Preflight(system)) summary += "Preflight: " + issue.headline + "\n";
+  summary += "\nInstall: " + context.install_summary + "\n";
+  summary += std::format("Portable: {}\n", context.paths.portable ? "yes" : "no");
+  std::error_code ec;
+  const fs::space_info space = fs::space(context.paths.local_root, ec);
+  if (!ec) summary += "Free space (app data drive): " + Gib(space.available) + "\n";
+
+  struct Entry {
+    std::string name;
+    std::string text;
+  };
+  std::vector<Entry> entries = {{"system.txt", scrub(summary)}};
+  const auto add_file = [&](const fs::path& path, const std::string& name) {
+    if (!fs::is_regular_file(path, ec)) return;
+    entries.push_back({name, scrub(ReadTail(path, kMaxLogBytes))});
+  };
+  add_file(context.paths.config_root / "eatlead.toml", "eatlead.toml");
+  add_file(context.paths.InstallRecord(), "install.toml");
+  add_file(context.paths.exe_dir / ".update" / "journal.toml", "updater-journal.toml");
+  add_file(context.paths.exe_dir / ".update" / "check.toml", "updater-check.toml");
+  // The newest logs.
+  std::vector<fs::directory_entry> logs;
+  for (auto it = fs::directory_iterator(context.paths.LogRoot(), ec); !ec && it != fs::directory_iterator();
+       it.increment(ec)) {
+    if (it->is_regular_file(ec) && it->path().extension() == ".log") logs.push_back(*it);
+  }
+  std::ranges::sort(logs, [](const auto& a, const auto& b) {
+    std::error_code e;
+    return a.last_write_time(e) > b.last_write_time(e);
+  });
+  for (size_t i = 0; i < logs.size() && i < kMaxLogs; ++i) {
+    add_file(logs[i].path(), "logs/" + PathToUtf8(logs[i].path().filename()));
+  }
+
+  const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+  const fs::path zip_path = folder / std::format("EatLead-problem-report-{:%Y%m%d-%H%M%S}.zip", now);
+  fs::create_directories(folder, ec);
+  mz_zip_archive zip{};
+  const std::string zip_utf8 = PathToUtf8(zip_path);
+  if (!mz_zip_writer_init_file(&zip, zip_utf8.c_str(), 0)) {
+    return std::unexpected(std::format("Couldn't create {}", PathToUtf8(zip_path.filename())));
+  }
+  bool ok = true;
+  for (const Entry& entry : entries) {
+    ok = ok && mz_zip_writer_add_mem(&zip, entry.name.c_str(), entry.text.data(), entry.text.size(),
+                                     MZ_DEFAULT_COMPRESSION);
+  }
+  ok = mz_zip_writer_finalize_archive(&zip) && ok;
+  mz_zip_writer_end(&zip);
+  if (!ok) {
+    fs::remove(zip_path, ec);
+    return std::unexpected(std::string("Couldn't write the report"));
+  }
+  return zip_path;
+}
+
+}  // namespace eatlead::launcher

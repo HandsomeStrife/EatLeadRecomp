@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -15,11 +16,13 @@
 #include "install_job.h"
 #include "install_state.h"
 #include "paths.h"
+#include "preflight.h"
 #include "probe.h"
 
 namespace eatlead::launcher {
 
 enum class WizardPage {
+  kPreflight,   ///< Something about this PC needs attention first (old Windows, driver, GPU).
   kWelcome,     ///< Choose an ISO or a folder. Shows the last rejection, if any.
   kChecking,    ///< Identifying the pick (async, about a second).
   kOptions,     ///< Where to install, how, and the space check.
@@ -52,6 +55,18 @@ class WizardModel {
    */
   WizardModel(const DiscManifest& manifest, LauncherPaths paths,
               std::optional<InstallRecord> existing, HealthReport health);
+
+  /** Shows these first, on the Preflight page. Call before the first Tick. */
+  void SetPreflight(std::vector<PreflightIssue> issues);
+  const std::vector<PreflightIssue>& PreflightIssues() const { return preflight_; }
+  bool PreflightBlocks() const;
+  void ContinueAfterPreflight();
+
+  /** Looks for the game's disc image in these folders in the background. */
+  void StartSearch(std::vector<fs::path> folders);
+  bool Searching() const;
+  const std::optional<fs::path>& Found() const { return found_; }
+  void UseFound();
   ~WizardModel();
 
   /** Advances background work. Call every frame. */
@@ -147,6 +162,11 @@ class WizardModel {
   bool finished_ = false;
   std::optional<InstallRecord> record_;
   std::optional<InstallRecord> existing_;
+
+  std::vector<PreflightIssue> preflight_;
+  std::atomic<bool> stop_search_{false};
+  std::future<std::optional<fs::path>> searching_;
+  std::optional<fs::path> found_;
 };
 
 }  // namespace eatlead::launcher
