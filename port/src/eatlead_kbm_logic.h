@@ -1,0 +1,185 @@
+// eatlead - keyboard and mouse: the decisions, kept free of guest memory and SDK types so
+// port/tests/kbm_logic_test.cpp can check them. See notes/kbm.md.
+
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <string_view>
+
+namespace eatlead::kbm {
+
+// XInput wButtons bits.
+inline constexpr uint16_t kDpadUp = 0x0001;
+inline constexpr uint16_t kDpadDown = 0x0002;
+inline constexpr uint16_t kDpadLeft = 0x0004;
+inline constexpr uint16_t kDpadRight = 0x0008;
+inline constexpr uint16_t kStart = 0x0010;
+inline constexpr uint16_t kBack = 0x0020;
+inline constexpr uint16_t kLeftThumb = 0x0040;
+inline constexpr uint16_t kRightThumb = 0x0080;
+inline constexpr uint16_t kLeftShoulder = 0x0100;
+inline constexpr uint16_t kRightShoulder = 0x0200;
+inline constexpr uint16_t kButtonA = 0x1000;
+inline constexpr uint16_t kButtonB = 0x2000;
+inline constexpr uint16_t kButtonX = 0x4000;
+inline constexpr uint16_t kButtonY = 0x8000;
+
+// XINPUT_GAMEPAD in host byte order.
+struct Gamepad {
+  uint16_t buttons = 0;
+  uint8_t left_trigger = 0;
+  uint8_t right_trigger = 0;
+  int16_t lx = 0;
+  int16_t ly = 0;
+  int16_t rx = 0;
+  int16_t ry = 0;
+
+  bool operator==(const Gamepad&) const = default;
+};
+
+enum class Mode { kAuto, kKbm, kPad };
+
+// Which device the player is using. Times are milliseconds on any monotonic clock. A switch needs
+// input from the other device at least kHysteresisMs after the last input from the active one, so
+// a pad that is touched while typing (or a key bumped while holding the pad) does not flicker.
+class DeviceSwitch {
+ public:
+  static constexpr int64_t kHysteresisMs = 250;
+
+  void OnKbmInput(int64_t now_ms) {
+    last_kbm_ms_ = now_ms;
+    if (!kbm_ && now_ms - last_pad_ms_ >= kHysteresisMs) {
+      kbm_ = true;
+    }
+  }
+  void OnPadInput(int64_t now_ms) {
+    last_pad_ms_ = now_ms;
+    if (kbm_ && now_ms - last_kbm_ms_ >= kHysteresisMs) {
+      kbm_ = false;
+    }
+  }
+  // True when keyboard and mouse own the game: always in kbm mode, never in pad mode, and in auto
+  // mode when they were used last. Starts on the pad until a key or the mouse is used.
+  bool IsKbm(Mode mode) const {
+    switch (mode) {
+      case Mode::kKbm:
+        return true;
+      case Mode::kPad:
+        return false;
+      case Mode::kAuto:
+        break;
+    }
+    return kbm_;
+  }
+
+ private:
+  bool kbm_ = false;
+  int64_t last_kbm_ms_ = INT64_MIN / 2;
+  int64_t last_pad_ms_ = INT64_MIN / 2;
+};
+
+// Pad "in use": any button, a trigger past the XInput threshold, or a stick past a quarter. A
+// resting stick's noise must not count, or a pad on the desk would keep stealing KBM back.
+inline bool IsPadActive(const Gamepad& pad) {
+  constexpr int kStick = 32767 / 4;
+  constexpr int kTrigger = 30;
+  auto deflected = [](int x, int y) { return x * x + y * y > kStick * kStick; };
+  return pad.buttons != 0 || pad.left_trigger > kTrigger || pad.right_trigger > kTrigger ||
+         deflected(pad.lx, pad.ly) || deflected(pad.rx, pad.ry);
+}
+
+// The game's aim assist lives in camera script constants. With the mouse they must read 0, both
+// the "pull" (scales) and the "friction" (clamp).
+inline bool IsAimAssistConstant(std::string_view name) {
+  for (std::string_view key : {"AimAssistHeadingScale", "AimAssistPitchScale", "AimAssistClamp"}) {
+    if (name.find(key) != std::string_view::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Aim assist is removed only while the mouse aims and the player has not asked to keep it. Pad
+// players always keep the retail value.
+inline bool SuppressAimAssist(bool kbm_active, bool keep_aim_assist) {
+  return kbm_active && !keep_aim_assist;
+}
+
+// What the keyboard and mouse ask of the pad this frame.
+struct KbmFrame {
+  uint16_t buttons = 0;
+  bool left_trigger = false;
+  bool right_trigger = false;
+  bool move = false;  // a movement key is down, lx/ly replace the pad's left stick
+  int16_t lx = 0;
+  int16_t ly = 0;
+};
+
+// Movement keys to a left stick: unit length (diagonals normalised), scaled down while walking.
+inline void MoveStick(bool forward, bool back, bool left, bool right, bool walk, double walk_scale,
+                      KbmFrame& out) {
+  const int x = (right ? 1 : 0) - (left ? 1 : 0);
+  const int y = (forward ? 1 : 0) - (back ? 1 : 0);
+  out.move = forward || back || left || right;
+  if (x == 0 && y == 0) {
+    out.lx = out.ly = 0;
+    return;
+  }
+  const double length = std::sqrt(static_cast<double>(x * x + y * y));
+  const double scale = 32767.0 * (walk ? std::clamp(walk_scale, 0.0, 1.0) : 1.0) / length;
+  out.lx = static_cast<int16_t>(std::lround(x * scale));
+  out.ly = static_cast<int16_t>(std::lround(y * scale));
+}
+
+// The pad the game sees: the real pad with the keyboard ORed in. Movement keys replace the left
+// stick only while held, so the pad's stick still works when they are up.
+inline Gamepad MergePad(const Gamepad& pad, const KbmFrame& kbm) {
+  Gamepad out = pad;
+  out.buttons = static_cast<uint16_t>(out.buttons | kbm.buttons);
+  if (kbm.left_trigger) {
+    out.left_trigger = 255;
+  }
+  if (kbm.right_trigger) {
+    out.right_trigger = 255;
+  }
+  if (kbm.move) {
+    out.lx = kbm.lx;
+    out.ly = kbm.ly;
+  }
+  return out;
+}
+
+// Mouse motion to a right-stick reading (stick aim). A mouse count is a displacement: dx counts
+// turn the view dx * sensitivity * 0.022 degrees. The stick is a rate, so that turn is spread over
+// the frame's duration (ticks at 600 per second) against the turn rate full deflection stands for.
+// That keeps the result the same at 30 and 60 fps. Stick y is up-positive, mouse y down-positive.
+struct Stick {
+  float x = 0.0f;
+  float y = 0.0f;
+};
+inline constexpr double kDegreesPerCount = 0.022;
+inline Stick MouseToStick(double dx, double dy, double sensitivity, double full_turn_deg_per_s,
+                          uint32_t ticks, bool invert_y) {
+  if (ticks == 0 || full_turn_deg_per_s <= 0.0) {
+    return {};
+  }
+  const double seconds = ticks / 600.0;
+  const double per_count = sensitivity * kDegreesPerCount / (full_turn_deg_per_s * seconds);
+  const double x = std::clamp(dx * per_count, -1.0, 1.0);
+  const double y = std::clamp(-dy * per_count * (invert_y ? -1.0 : 1.0), -1.0, 1.0);
+  return {static_cast<float>(x), static_cast<float>(y)};
+}
+
+// The game's stick angle (0x8209E240): atan2(-x, y) in degrees, wrapped to (-180, 180].
+inline float StickAngle(float x, float y) {
+  float degrees = std::atan2(-x, y) * 57.29578f;
+  if (degrees <= -180.0f) {
+    degrees += 360.0f;
+  }
+  return degrees;
+}
+
+}  // namespace eatlead::kbm

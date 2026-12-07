@@ -1,0 +1,792 @@
+// eatlead - keyboard and mouse mode. See notes/kbm.md.
+//
+// Keys reach the game as pad buttons and sticks, merged into user 0's state at the game's own
+// XInputGetState wrapper, so menus, holds and repeats work as on a pad. The mouse aims either as
+// an exact float right stick (written after the game builds its input elements) or by turning the
+// camera directly. Decisions live in eatlead_kbm_logic.h.
+
+#include "eatlead_kbm.h"
+
+#include "generated/default/eatlead_funcs.h"
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <rex/hid/binding.h>
+#include <rex/hid/input_system.h>
+#include <rex/input_keys.h>
+#include <rex/logging/log_category.h>
+#include <rex/ppc/hook.h>
+#include <rex/settings_registry.h>
+#include <rex/ui/ui_event.h>
+#include <rex/ui/ui_system.h>
+
+#include "eatlead_kbm_logic.h"
+
+namespace eatlead::kbm {
+
+namespace {
+
+KbmSettings g_settings;
+rex::hid::IInputSystem* g_input = nullptr;
+rex::ui::IUISystem* g_ui = nullptr;
+
+// Guest addresses, see notes/kbm.md sections 2 and 3.
+constexpr u32 kElementTable = 0x824BACD0;  // pad 0's input elements, 0x18 bytes each
+constexpr u32 kElementSize = 0x18;
+constexpr u32 kElemRX = 1;
+constexpr u32 kElemRY = 3;
+constexpr u32 kElemRMagnitude = 27;
+constexpr u32 kElemRAngle = 29;
+constexpr u32 kCameraManager = 0x824FA410;  // [ ]+0x10 = main camera
+constexpr u32 kCameraStateSize = 0x240;
+constexpr u32 kCamHeading = 0x70;  // state offsets of camera variables 3 / 4 / 5
+constexpr u32 kCamPitch = 0x74;
+constexpr u32 kCamRoll = 0x78;
+constexpr u32 kCameraVarEnum = 0x44;  // gcValCameraVariable: variable enum
+
+u8* GuestPtr(u8* base, u32 addr) {
+  return base + addr + (REX_PHYSICAL_OFFSET_IN_CODE && addr >= 0xE0000000u ? 0x1000u : 0u);
+}
+u32 Load32(u8* base, u32 addr) {
+  return __builtin_bswap32(*reinterpret_cast<volatile u32*>(GuestPtr(base, addr)));
+}
+u16 Load16(u8* base, u32 addr) {
+  return __builtin_bswap16(*reinterpret_cast<volatile u16*>(GuestPtr(base, addr)));
+}
+void Store32(u8* base, u32 addr, u32 value) {
+  *reinterpret_cast<volatile u32*>(GuestPtr(base, addr)) = __builtin_bswap32(value);
+}
+void Store16(u8* base, u32 addr, u16 value) {
+  *reinterpret_cast<volatile u16*>(GuestPtr(base, addr)) = __builtin_bswap16(value);
+}
+f32 LoadF32(u8* base, u32 addr) {
+  const u32 bits = Load32(base, addr);
+  f32 value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+void StoreF32(u8* base, u32 addr, f32 value) {
+  u32 bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  Store32(base, addr, bits);
+}
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+Mode CurrentMode() {
+  const std::string mode = g_settings.mode.Get();
+  if (mode == "kbm") {
+    return Mode::kKbm;
+  }
+  if (mode == "pad") {
+    return Mode::kPad;
+  }
+  return Mode::kAuto;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bindings: one per pad input, so every game action that pad input performs follows the key.
+// The setting names are eatlead_keys.<name>.
+
+enum Binding : size_t {
+  kBindA,
+  kBindB,
+  kBindX,
+  kBindY,
+  kBindLB,
+  kBindRB,
+  kBindLT,
+  kBindRT,
+  kBindL3,
+  kBindR3,
+  kBindStart,
+  kBindBack,
+  kBindDpadUp,
+  kBindDpadDown,
+  kBindDpadLeft,
+  kBindDpadRight,
+  kBindForward,
+  kBindBackward,
+  kBindLeft,
+  kBindRight,
+  kBindWalk,
+  kBindCount,
+};
+
+// Pad bits of the button bindings, in Binding order up to kBindDpadRight. Triggers are 0.
+constexpr std::array<u16, kBindDpadRight + 1> kBindingButtons = {
+    kButtonA,   kButtonB,  kButtonX,       kButtonY,         kLeftShoulder,
+    kRightShoulder, 0,      0,             kLeftThumb,       kRightThumb,
+    kStart,     kBack,     kDpadUp,        kDpadDown,        kDpadLeft,
+    kDpadRight,
+};
+
+constexpr rex::hid::BindingConfig kBindingConfigs[kBindCount] = {
+    {.name = "a", .defaults = "Space,Return",
+     .description = "Pad A: take or leave cover, vault, menu accept"},
+    {.name = "b", .defaults = "V,MMB", .description = "Pad B: melee, menu back"},
+    {.name = "x", .defaults = "R", .description = "Pad X: reload"},
+    {.name = "y", .defaults = "Q,WheelUp,WheelDown", .description = "Pad Y: change weapon"},
+    {.name = "lb", .defaults = "G", .description = "Pad LB"},
+    {.name = "rb", .defaults = "F", .description = "Pad RB"},
+    {.name = "lt", .defaults = "RMB", .description = "Pad LT: zoom (hold)"},
+    {.name = "rt", .defaults = "LMB", .description = "Pad RT: fire"},
+    {.name = "l3", .defaults = "C", .description = "Pad L3 (left stick click): crouch"},
+    {.name = "r3", .defaults = "Tab", .description = "Pad R3 (right stick click): camera side"},
+    {.name = "start", .defaults = "Escape", .description = "Pad START: pause"},
+    {.name = "back", .defaults = "Backspace", .description = "Pad BACK: menu back, objectives"},
+    {.name = "dpad_up", .defaults = "Up,1", .description = "Pad d-pad up, menu up"},
+    {.name = "dpad_down", .defaults = "Down,2", .description = "Pad d-pad down, menu down"},
+    {.name = "dpad_left", .defaults = "Left,3", .description = "Pad d-pad left, menu left"},
+    {.name = "dpad_right", .defaults = "Right,4", .description = "Pad d-pad right, menu right"},
+    {.name = "move_forward", .defaults = "W", .description = "Move forward (left stick up)"},
+    {.name = "move_back", .defaults = "S", .description = "Move back (left stick down)"},
+    {.name = "move_left", .defaults = "A", .description = "Move left (left stick left)"},
+    {.name = "move_right", .defaults = "D", .description = "Move right (left stick right)"},
+    {.name = "walk", .defaults = "Z",
+     .description = "Walk while held (pushes the left stick only part way)"},
+};
+
+// Never freed: the set must not outlive the input system, and static destruction runs after it.
+rex::hid::IBindingSet* g_bindings = nullptr;
+std::array<std::vector<rex::InputSource>, kBindCount> g_sources;  // game thread
+u32 g_sources_generation = ~0u;
+
+// Keys and mouse buttons pressed since the last frame, so a tap shorter than a frame still lands.
+// Index = VirtualKey.
+std::array<std::atomic<u64>, 4> g_latched{};
+
+void Latch(u16 key) {
+  if (key < 256) {
+    g_latched[key >> 6].fetch_or(u64{1} << (key & 63), std::memory_order_relaxed);
+  }
+}
+
+std::optional<rex::MouseButton> MouseButtonOf(rex::VirtualKey key) {
+  switch (key) {
+    case rex::VirtualKey::kLButton:
+      return rex::MouseButton::kLeft;
+    case rex::VirtualKey::kRButton:
+      return rex::MouseButton::kRight;
+    case rex::VirtualKey::kMButton:
+      return rex::MouseButton::kMiddle;
+    case rex::VirtualKey::kXButton1:
+      return rex::MouseButton::kX1;
+    case rex::VirtualKey::kXButton2:
+      return rex::MouseButton::kX2;
+    default:
+      return std::nullopt;
+  }
+}
+
+rex::VirtualKey KeyOfMouseButton(rex::MouseButton button) {
+  switch (button) {
+    case rex::MouseButton::kLeft:
+      return rex::VirtualKey::kLButton;
+    case rex::MouseButton::kRight:
+      return rex::VirtualKey::kRButton;
+    case rex::MouseButton::kMiddle:
+      return rex::VirtualKey::kMButton;
+    case rex::MouseButton::kX1:
+      return rex::VirtualKey::kXButton1;
+    case rex::MouseButton::kX2:
+      return rex::VirtualKey::kXButton2;
+    default:
+      return rex::VirtualKey::kNone;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-frame state, built at the start of InputTick and read by the pad and element hooks.
+
+struct Frame {
+  bool inject = false;      // keys are merged into user 0's pad
+  bool kbm_active = false;  // the mouse aims and aim assist follows eatlead_kbm.aim_assist
+  KbmFrame keys;
+  f32 dx = 0.0f;
+  f32 dy = 0.0f;
+  u32 ticks = 0;
+};
+
+std::mutex g_frame_mutex;
+Frame g_frame;
+std::mutex g_switch_mutex;
+DeviceSwitch g_switch;
+std::atomic<bool> g_kbm_active{false};
+
+// Mouse wheel notches become button pulses: down for kPulseFrames, then up for kPulseFrames, so
+// the game sees one press per notch.
+constexpr int kPulseFrames = 2;
+struct WheelPulse {
+  int pending = 0;
+  int phase = 0;  // >0 down frames left, <0 up frames left
+  bool Step() {
+    if (phase > 0) {
+      if (--phase == 0) {
+        phase = -kPulseFrames;
+      }
+      return true;
+    }
+    if (phase < 0) {
+      ++phase;
+      return false;
+    }
+    if (pending > 0) {
+      --pending;
+      phase = kPulseFrames - 1;
+      return true;
+    }
+    return false;
+  }
+};
+WheelPulse g_wheel_up;
+WheelPulse g_wheel_down;
+
+rex::PointerMode g_pointer_mode = rex::PointerMode::kFree;
+
+// Debug state.
+std::atomic<int> g_debug_nudge_heading{0};
+std::atomic<int> g_debug_nudge_pitch{0};
+int g_debug_trace_frames = 0;
+std::atomic<u32> g_pad_polls[4] = {};
+std::atomic<u32> g_assist_zeroed{0};
+struct CameraVarStats {
+  std::atomic<u32> gets{0};
+  std::atomic<u32> sets{0};
+  std::atomic<f32> last_get{0.0f};
+  std::atomic<f32> last_set{0.0f};
+};
+std::array<CameraVarStats, 33> g_camera_vars;
+int64_t g_last_debug_log_ms = 0;
+
+bool UiAllowsInput() {
+  return g_ui && g_ui->IsFocused() && !g_ui->IsExclusiveInputActive();
+}
+
+void NoteKbmInput() {
+  std::lock_guard lock(g_switch_mutex);
+  g_switch.OnKbmInput(NowMs());
+}
+
+class Listener final : public rex::ui::IUIEventListener {
+ public:
+  void OnUIEvent(const rex::ui::UIEvent&) override {}
+
+  void OnInputEvent(rex::InputEvent& event) override {
+    using Type = rex::InputEvent::Type;
+    if (!UiAllowsInput()) {
+      return;
+    }
+    switch (event.type) {
+      case Type::kKeyDown:
+        if (!event.repeat) {
+          Latch(static_cast<u16>(event.key));
+          if (g_settings.debug_keys.Get()) {
+            if (event.key == rex::VirtualKey::kF8) {
+              g_debug_nudge_heading.fetch_add(1);
+            } else if (event.key == rex::VirtualKey::kF9) {
+              g_debug_nudge_pitch.fetch_add(1);
+            }
+          }
+        }
+        NoteKbmInput();
+        break;
+      case Type::kButtonDown:
+        Latch(static_cast<u16>(KeyOfMouseButton(event.button)));
+        NoteKbmInput();
+        break;
+      case Type::kWheel:
+        NoteKbmInput();
+        break;
+      case Type::kMotion: {
+        // Locked: relative deltas. Free: positions, so measure the jump ourselves. A few pixels
+        // of travel are needed, so a desk bump does not take the game from the pad.
+        f32 dx = event.dx;
+        f32 dy = event.dy;
+        if (dx == 0.0f && dy == 0.0f) {
+          // The first position only sets the origin (the window can open under the pointer).
+          dx = has_last_ ? event.x - last_x_ : 0.0f;
+          dy = has_last_ ? event.y - last_y_ : 0.0f;
+          last_x_ = event.x;
+          last_y_ = event.y;
+          has_last_ = true;
+        }
+        if (std::fabs(dx) + std::fabs(dy) >= 4.0f) {
+          NoteKbmInput();
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+ private:
+  f32 last_x_ = 0.0f;
+  f32 last_y_ = 0.0f;
+  bool has_last_ = false;
+};
+
+Listener g_listener;
+
+void RefreshSources() {
+  if (!g_bindings) {
+    return;
+  }
+  const u32 generation = g_bindings->GetGeneration();
+  if (generation == g_sources_generation) {
+    return;
+  }
+  g_sources_generation = generation;
+  for (size_t i = 0; i < kBindCount; ++i) {
+    g_sources[i] = g_bindings->GetSources(i);
+  }
+  for (std::string& error : g_bindings->TakeParseErrors()) {
+    REXLOG_WARN("eatlead_kbm: binding: {}", error);
+  }
+}
+
+// The binding text cannot name a bare Shift, Ctrl or Alt, so eatlead_kbm.shift/ctrl/alt name the
+// binding each one also triggers.
+std::optional<size_t> BindingByName(const std::string& name) {
+  for (size_t i = 0; i < kBindCount; ++i) {
+    if (kBindingConfigs[i].name == name) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+bool SourceDown(const rex::InputSource& source, const std::array<u64, 4>& latched,
+                bool wheel_up, bool wheel_down, rex::KeyModifiers held) {
+  switch (source.type) {
+    case rex::InputSourceType::kMouseWheel:
+      return source.sign > 0 ? wheel_up : wheel_down;
+    case rex::InputSourceType::kKey: {
+      if (!rex::HasFlags(held, source.modifiers)) {
+        return false;
+      }
+      const u16 code = source.code;
+      if (code < 256 && ((latched[code >> 6] >> (code & 63)) & 1)) {
+        return true;
+      }
+      const auto key = static_cast<rex::VirtualKey>(code);
+      if (const auto button = MouseButtonOf(key)) {
+        return g_input->IsButtonDown(*button);
+      }
+      return g_input->IsKeyDown(key);
+    }
+    default:
+      return false;  // pad inputs reach the game through the pad itself
+  }
+}
+
+// Main camera's current state block, or 0 before the camera exists.
+u32 CameraState(u8* base) {
+  const u32 manager = Load32(base, kCameraManager);
+  if (manager == 0) {
+    return 0;
+  }
+  const u32 camera = manager + 0x10;
+  const u32 index = Load32(base, camera + 0x20);
+  if (index == 0 || index > 16) {
+    return 0;
+  }
+  return camera + index * kCameraStateSize - 0x210;
+}
+
+void LogDebug(u8* base, const Frame& frame) {
+  const int64_t now = NowMs();
+  if (now - g_last_debug_log_ms < 1000) {
+    return;
+  }
+  g_last_debug_log_ms = now;
+  const u32 state = CameraState(base);
+  REXLOG_INFO(
+      "eatlead_kbm: kbm {} inject {} keys {:04X} lt {} rt {} move {} ({},{}) motion ({:.1f},{:.1f}) "
+      "ticks {} polls {}/{}/{}/{} assist_zeroed {} cam {:08X} h {:.2f} p {:.2f} r {:.2f}",
+      frame.kbm_active, frame.inject, frame.keys.buttons, frame.keys.left_trigger,
+      frame.keys.right_trigger, frame.keys.move, frame.keys.lx, frame.keys.ly, frame.dx, frame.dy,
+      frame.ticks, g_pad_polls[0].exchange(0), g_pad_polls[1].exchange(0),
+      g_pad_polls[2].exchange(0), g_pad_polls[3].exchange(0), g_assist_zeroed.exchange(0), state,
+      state ? LoadF32(base, state + kCamHeading) : 0.0f,
+      state ? LoadF32(base, state + kCamPitch) : 0.0f,
+      state ? LoadF32(base, state + kCamRoll) : 0.0f);
+  std::string vars;
+  for (size_t i = 0; i < g_camera_vars.size(); ++i) {
+    CameraVarStats& stats = g_camera_vars[i];
+    const u32 gets = stats.gets.exchange(0);
+    const u32 sets = stats.sets.exchange(0);
+    if (gets || sets) {
+      vars += std::format(" [{}] get {} ({:.2f}) set {} ({:.2f})", i, gets, stats.last_get.load(),
+                          sets, stats.last_set.load());
+    }
+  }
+  if (!vars.empty()) {
+    REXLOG_INFO("eatlead_kbm: camera vars/s{}", vars);
+  }
+}
+
+// Debug: one-frame camera nudges (notes/kbm.md 4.3) and a per-frame trace after them.
+void DebugCamera(u8* base) {
+  const u32 state = CameraState(base);
+  if (state == 0) {
+    return;
+  }
+  if (g_debug_nudge_heading.exchange(0) > 0) {
+    StoreF32(base, state + kCamHeading, LoadF32(base, state + kCamHeading) + 5.0f);
+    REXLOG_INFO("eatlead_kbm: debug heading +5 -> {:.2f}", LoadF32(base, state + kCamHeading));
+    g_debug_trace_frames = 20;
+  }
+  if (g_debug_nudge_pitch.exchange(0) > 0) {
+    StoreF32(base, state + kCamPitch, LoadF32(base, state + kCamPitch) + 5.0f);
+    REXLOG_INFO("eatlead_kbm: debug pitch +5 -> {:.2f}", LoadF32(base, state + kCamPitch));
+    g_debug_trace_frames = 20;
+  }
+  if (g_debug_trace_frames > 0) {
+    --g_debug_trace_frames;
+    REXLOG_INFO("eatlead_kbm: trace h {:.3f} p {:.3f}", LoadF32(base, state + kCamHeading),
+                LoadF32(base, state + kCamPitch));
+  }
+}
+
+// Raw aim (Tier B, experimental): mouse counts straight into the camera's heading and pitch.
+void ApplyRawAim(u8* base, const Frame& frame) {
+  const u32 state = CameraState(base);
+  if (state == 0 || (frame.dx == 0.0f && frame.dy == 0.0f)) {
+    return;
+  }
+  const f64 scale = g_settings.sensitivity.Get() * kDegreesPerCount;
+  const f32 yaw = static_cast<f32>(-frame.dx * scale);  // heading grows to the left
+  const f32 pitch =
+      static_cast<f32>(-frame.dy * scale * (g_settings.invert_y.Get() ? -1.0 : 1.0));
+  StoreF32(base, state + kCamHeading, LoadF32(base, state + kCamHeading) + yaw);
+  StoreF32(base, state + kCamPitch, LoadF32(base, state + kCamPitch) + pitch);
+}
+
+void BuildFrame(u8* base, u32 ticks) {
+  Frame frame;
+  frame.ticks = ticks;
+  if (!g_input) {
+    return;
+  }
+  const bool usable = UiAllowsInput();
+  const rex::PointerDelta motion = g_input->TakeMotion();
+  const i32 wheel = g_input->TakeWheel();
+  std::array<u64, 4> latched{};
+  for (size_t i = 0; i < latched.size(); ++i) {
+    latched[i] = g_latched[i].exchange(0, std::memory_order_relaxed);
+  }
+  const Mode mode = CurrentMode();
+  RefreshSources();
+
+  if (usable && mode != Mode::kPad) {
+    g_wheel_up.pending += wheel > 0 ? wheel : 0;
+    g_wheel_down.pending += wheel < 0 ? -wheel : 0;
+    const bool wheel_up = g_wheel_up.Step();
+    const bool wheel_down = g_wheel_down.Step();
+    const rex::KeyModifiers held = g_input->GetModifiers();
+    std::array<bool, kBindCount> down{};
+    for (size_t i = 0; i < kBindCount; ++i) {
+      for (const rex::InputSource& source : g_sources[i]) {
+        if (SourceDown(source, latched, wheel_up, wheel_down, held)) {
+          down[i] = true;
+          break;
+        }
+      }
+    }
+    const std::pair<rex::VirtualKey, std::string> modifier_binds[] = {
+        {rex::VirtualKey::kShift, g_settings.shift.Get()},
+        {rex::VirtualKey::kControl, g_settings.ctrl.Get()},
+        {rex::VirtualKey::kMenu, g_settings.alt.Get()},
+    };
+    for (const auto& [key, name] : modifier_binds) {
+      const auto binding = BindingByName(name);
+      const u16 code = static_cast<u16>(key);
+      if (binding && (g_input->IsKeyDown(key) || ((latched[code >> 6] >> (code & 63)) & 1))) {
+        down[*binding] = true;
+      }
+    }
+    for (size_t i = 0; i < kBindingButtons.size(); ++i) {
+      if (down[i]) {
+        frame.keys.buttons = static_cast<u16>(frame.keys.buttons | kBindingButtons[i]);
+      }
+    }
+    frame.keys.left_trigger = down[kBindLT];
+    frame.keys.right_trigger = down[kBindRT];
+    MoveStick(down[kBindForward], down[kBindBackward], down[kBindLeft], down[kBindRight],
+              down[kBindWalk], g_settings.walk_scale.Get(), frame.keys);
+    // Held keys count as use too, so a pad touched mid-strafe does not take over.
+    if (frame.keys.buttons || frame.keys.left_trigger || frame.keys.right_trigger ||
+        frame.keys.move) {
+      NoteKbmInput();
+    }
+    frame.inject = true;
+    frame.dx = motion.dx;
+    frame.dy = motion.dy;
+  } else {
+    g_wheel_up = {};
+    g_wheel_down = {};
+  }
+  {
+    std::lock_guard lock(g_switch_mutex);
+    frame.kbm_active = usable && g_switch.IsKbm(mode);
+  }
+  g_kbm_active.store(frame.kbm_active, std::memory_order_relaxed);
+
+  const rex::PointerMode pointer =
+      frame.kbm_active ? rex::PointerMode::kLocked : rex::PointerMode::kFree;
+  if (pointer != g_pointer_mode) {
+    g_pointer_mode = pointer;
+    g_input->SetPointerMode(pointer);
+    REXLOG_INFO("eatlead_kbm: {} (pointer {})", frame.kbm_active ? "keyboard+mouse" : "pad",
+                frame.kbm_active ? "locked" : "free");
+  }
+
+  if (frame.kbm_active && g_settings.aim.Get() == "raw") {
+    ApplyRawAim(base, frame);
+  }
+  if (g_settings.debug_keys.Get()) {
+    DebugCamera(base);
+  }
+  if (g_settings.debug_log.Get()) {
+    LogDebug(base, frame);
+  }
+  std::lock_guard lock(g_frame_mutex);
+  g_frame = frame;
+}
+
+Frame CurrentFrame() {
+  std::lock_guard lock(g_frame_mutex);
+  return g_frame;
+}
+
+// XINPUT_STATE (guest, big endian): dwPacketNumber +0, wButtons +4, triggers +6/+7, thumbs +8..+E.
+Gamepad ReadPad(u8* base, u32 state) {
+  Gamepad pad;
+  pad.buttons = Load16(base, state + 4);
+  pad.left_trigger = *GuestPtr(base, state + 6);
+  pad.right_trigger = *GuestPtr(base, state + 7);
+  pad.lx = static_cast<int16_t>(Load16(base, state + 8));
+  pad.ly = static_cast<int16_t>(Load16(base, state + 0xA));
+  pad.rx = static_cast<int16_t>(Load16(base, state + 0xC));
+  pad.ry = static_cast<int16_t>(Load16(base, state + 0xE));
+  return pad;
+}
+
+void WritePad(u8* base, u32 state, const Gamepad& pad) {
+  Store16(base, state + 4, pad.buttons);
+  *GuestPtr(base, state + 6) = pad.left_trigger;
+  *GuestPtr(base, state + 7) = pad.right_trigger;
+  Store16(base, state + 8, static_cast<u16>(pad.lx));
+  Store16(base, state + 0xA, static_cast<u16>(pad.ly));
+  Store16(base, state + 0xC, static_cast<u16>(pad.rx));
+  Store16(base, state + 0xE, static_cast<u16>(pad.ry));
+}
+
+std::mutex g_pad_mutex;
+Gamepad g_last_merged;
+u32 g_packet_bump = 0;
+
+void OnPadState(u8* base, u32 state, bool connected) {
+  if (!connected) {
+    return;
+  }
+  const Gamepad pad = ReadPad(base, state);
+  if (IsPadActive(pad)) {
+    std::lock_guard lock(g_switch_mutex);
+    g_switch.OnPadInput(NowMs());
+  }
+  const Frame frame = CurrentFrame();
+  if (!frame.inject) {
+    return;
+  }
+  const Gamepad merged = MergePad(pad, frame.keys);
+  std::lock_guard lock(g_pad_mutex);
+  // The packet number must move whenever the state the game sees changes.
+  if (!(merged == g_last_merged)) {
+    g_last_merged = merged;
+    ++g_packet_bump;
+  }
+  if (merged == pad) {
+    return;
+  }
+  WritePad(base, state, merged);
+  Store32(base, state, Load32(base, state) + g_packet_bump);
+}
+
+// Stick aim (Tier A): pad 0's right-stick elements from the mouse, as floats so slow mouse
+// movement is not lost to the pad's 8-bit steps.
+void ApplyStickAim(u8* base) {
+  const Frame frame = CurrentFrame();
+  if (!frame.kbm_active || g_settings.aim.Get() != "stick") {
+    return;
+  }
+  const Stick stick =
+      MouseToStick(frame.dx, frame.dy, g_settings.sensitivity.Get(),
+                   g_settings.stick_turn_rate.Get(), frame.ticks, g_settings.invert_y.Get());
+  auto element = [](u32 index) { return kElementTable + index * kElementSize; };
+  auto raw = [](f32 v) { return static_cast<u8>(std::lround(128.0f + v * 127.0f)); };
+  StoreF32(base, element(kElemRX), stick.x);
+  StoreF32(base, element(kElemRY), stick.y);
+  *GuestPtr(base, element(kElemRX) + 4) = raw(stick.x);
+  *GuestPtr(base, element(kElemRY) + 4) = raw(stick.y);
+  StoreF32(base, element(kElemRMagnitude),
+           std::min(1.0f, std::sqrt(stick.x * stick.x + stick.y * stick.y)));
+  StoreF32(base, element(kElemRAngle), StickAngle(stick.x, stick.y));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Script constants (gcValEntityConstant). Each read op names its constant; the name comes from
+// the game's own debug printer, once per op, and is cached by op address.
+
+enum class ConstantKind : u8 { kOther, kAimAssist };
+std::mutex g_constant_mutex;
+std::unordered_map<u32, ConstantKind> g_constant_kinds;
+
+std::string PrintOp(PPCContext& ctx, u8* base, u32 op) {
+  // Call the op's ToString (0x822157F0) on the guest stack: buffer 1 KB below the caller's
+  // frame, callee frames below that.
+  const PPCContext saved = ctx;
+  const u32 sp = ctx.r1.u32;
+  const u32 buffer = (sp - 0x500) & ~0xFu;
+  constexpr u32 kBufferSize = 0x300;
+  std::memset(GuestPtr(base, buffer), 0, kBufferSize);
+  ctx.r1.u32 = sp - 0xA00;
+  ctx.r3.u32 = op;
+  ctx.r4.u32 = buffer;
+  sub_822157F0(ctx, base);
+  const char* text = reinterpret_cast<const char*>(GuestPtr(base, buffer));
+  std::string name(text, strnlen(text, kBufferSize - 1));
+  ctx = saved;
+  return name;
+}
+
+ConstantKind ClassifyConstant(PPCContext& ctx, u8* base, u32 op) {
+  {
+    std::lock_guard lock(g_constant_mutex);
+    if (const auto it = g_constant_kinds.find(op); it != g_constant_kinds.end()) {
+      return it->second;
+    }
+  }
+  const std::string name = PrintOp(ctx, base, op);
+  const ConstantKind kind = IsAimAssistConstant(name) ? ConstantKind::kAimAssist
+                                                      : ConstantKind::kOther;
+  if (g_settings.debug_log.Get() || kind == ConstantKind::kAimAssist) {
+    REXLOG_INFO("eatlead_kbm: constant op {:08X} '{}'{}", op, name,
+                kind == ConstantKind::kAimAssist ? " (aim assist)" : "");
+  }
+  std::lock_guard lock(g_constant_mutex);
+  g_constant_kinds.emplace(op, kind);
+  return kind;
+}
+
+}  // namespace
+
+KbmSettings& Settings() {
+  return g_settings;
+}
+
+rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui) {
+  g_input = &input;
+  g_ui = &ui;
+  if (input.GetSettings().mnk_mode.Get() || input.GetSettings().mnk_mouse.Get()) {
+    REXLOG_WARN(
+        "eatlead_kbm: hid.mnk_mode / hid.mnk_mouse are on, so the SDK also feeds the keyboard and "
+        "mouse to the pad. Turn them off; eatlead_kbm handles keyboard and mouse itself.");
+  }
+  g_bindings = input.CreateBindingSet(kBindingConfigs, "eatlead_keys").release();
+  REX_TRY_VOID(g_bindings->Register(REX_SETTINGS()));
+  // Kept for the life of the process, like the binding set.
+  new rex::ScopeGuard(ui.AddEventListener(g_listener));
+  REXLOG_INFO("eatlead_kbm: mode {}, aim {}, {} bindings", g_settings.mode.Get(),
+              g_settings.aim.Get(), g_bindings->GetCount());
+  return {};
+}
+
+}  // namespace eatlead::kbm
+
+using namespace eatlead::kbm;
+
+// InputTick(ticks, enable, r5), once per game frame before the pads are polled: sample the mouse
+// and keys for this frame.
+REX_HOOK_RAW(sub_821116B0) {
+  BuildFrame(base, ctx.r3.u32);
+  __imp__sub_821116B0(ctx, base);
+}
+
+// The game's XInputGetState(user, state) wrapper: user 0 gets the keys merged in.
+REX_HOOK_RAW(sub_82268C50) {
+  const u32 user = ctx.r3.u32;
+  const u32 state = ctx.r4.u32;
+  __imp__sub_82268C50(ctx, base);
+  if (user < 4) {
+    g_pad_polls[user].fetch_add(1, std::memory_order_relaxed);
+  }
+  if (user == 0 && state != 0) {
+    OnPadState(base, state, ctx.r3.u32 == 0);
+  }
+}
+
+// InputUpdate(ticks, enable, r5): after the elements are built, the mouse takes the right stick.
+REX_HOOK_RAW(sub_820EEE20) {
+  const bool enabled = (ctx.r4.u32 & 0xFF) != 0;
+  __imp__sub_820EEE20(ctx, base);
+  if (enabled) {
+    ApplyStickAim(base);
+  }
+}
+
+// gcValEntityConstant::GetFloat: aim-assist constants read 0 while the mouse aims.
+REX_HOOK_RAW(sub_8224CC00) {
+  const bool suppress =
+      SuppressAimAssist(g_kbm_active.load(std::memory_order_relaxed), g_settings.aim_assist.Get());
+  if (!suppress && !g_settings.debug_log.Get()) {
+    __imp__sub_8224CC00(ctx, base);
+    return;
+  }
+  const ConstantKind kind = ClassifyConstant(ctx, base, ctx.r3.u32);
+  if (suppress && kind == ConstantKind::kAimAssist) {
+    ctx.f1.f64 = 0.0;
+    g_assist_zeroed.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  __imp__sub_8224CC00(ctx, base);
+}
+
+// gcValCameraVariable get / set: counted for the camera investigation (debug_log only).
+REX_HOOK_RAW(sub_822597E0) {
+  const u32 var = Load32(base, ctx.r3.u32 + kCameraVarEnum);
+  __imp__sub_822597E0(ctx, base);
+  if (g_settings.debug_log.Get() && var < g_camera_vars.size()) {
+    g_camera_vars[var].gets.fetch_add(1, std::memory_order_relaxed);
+    g_camera_vars[var].last_get.store(static_cast<f32>(ctx.f1.f64), std::memory_order_relaxed);
+  }
+}
+
+REX_HOOK_RAW(sub_822599C8) {
+  const u32 var = Load32(base, ctx.r3.u32 + kCameraVarEnum);
+  const f64 value = ctx.f1.f64;
+  __imp__sub_822599C8(ctx, base);
+  if (g_settings.debug_log.Get() && var < g_camera_vars.size()) {
+    g_camera_vars[var].sets.fetch_add(1, std::memory_order_relaxed);
+    g_camera_vars[var].last_set.store(static_cast<f32>(value), std::memory_order_relaxed);
+  }
+}
