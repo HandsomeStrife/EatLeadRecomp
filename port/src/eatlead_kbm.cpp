@@ -93,6 +93,10 @@ int64_t NowMs() {
       .count();
 }
 
+bool RawAim() {
+  return g_settings.aim.Get() == "raw";
+}
+
 Mode CurrentMode() {
   const std::string mode = g_settings.mode.Get();
   if (mode == "kbm") {
@@ -148,7 +152,8 @@ constexpr rex::hid::BindingConfig kBindingConfigs[kBindCount] = {
      .description = "Pad A: enter/exit cover, move around cover, menu accept"},
     {.name = "b", .defaults = "E",
      .description = "Pad B: change cover, move to adjacent cover, vault over cover"},
-    {.name = "x", .defaults = "F", .description = "Pad X: interact"},
+    {.name = "x", .defaults = "F,V,Mouse4",
+     .description = "Pad X: interact, pick up / swap guns, melee (face the enemy)"},
     {.name = "y", .defaults = "Q", .description = "Pad Y: point to cover"},
     {.name = "lb", .defaults = "", .description = "Pad LB: sprint (also Shift, eatlead_kbm.shift)"},
     {.name = "rb", .defaults = "R", .description = "Pad RB: reload"},
@@ -287,11 +292,16 @@ struct CameraVarStats {
 };
 std::array<CameraVarStats, 33> g_camera_vars;
 int64_t g_last_debug_log_ms = 0;
+PitchLimiter g_pitch_limiter;  // raw aim, game thread
+bool ZoomHeld();
 int64_t g_last_auto_nudge_ms = 0;
 // Heading change per second against mouse x counts, for the sign and gain of the camera.
 f64 g_turn_deg = 0.0;
 f64 g_turn_counts = 0.0;
+f64 g_pitch_deg = 0.0;
+f64 g_pitch_counts = 0.0;
 f32 g_last_heading = 0.0f;
+f32 g_last_pitch = 0.0f;
 bool g_have_last_heading = false;
 
 bool UiAllowsInput() {
@@ -440,7 +450,8 @@ void LogDebug(u8* base, const Frame& frame) {
   REXLOG_INFO(
       "eatlead_kbm: kbm {} inject {} keys {:04X} lt {} rt {} move {} ({},{}) motion ({:.1f},{:.1f}) "
       "ticks {} polls {}/{}/{}/{} assist_zeroed {} cam {:08X} h {:.2f} p {:.2f} want {:.2f} {:.2f} "
-      "turned {:.2f} deg for {:.0f} counts",
+      "turned {:.2f} deg for {:.0f} counts, pitch {:.2f} for {:.0f} counts, limits {:.1f}..{:.1f} "
+      "zoom {}",
       frame.kbm_active, frame.inject, frame.keys.buttons, frame.keys.left_trigger,
       frame.keys.right_trigger, frame.keys.move, frame.keys.lx, frame.keys.ly, frame.dx, frame.dy,
       frame.ticks, g_pad_polls[0].exchange(0), g_pad_polls[1].exchange(0),
@@ -448,9 +459,10 @@ void LogDebug(u8* base, const Frame& frame) {
       state ? LoadF32(base, state + kCamHeading) : 0.0f,
       state ? LoadF32(base, state + kCamPitch) : 0.0f,
       state ? LoadF32(base, state + kCamWantedHeading) : 0.0f,
-      state ? LoadF32(base, state + kCamWantedPitch) : 0.0f, g_turn_deg, g_turn_counts);
-  g_turn_deg = 0.0;
-  g_turn_counts = 0.0;
+      state ? LoadF32(base, state + kCamWantedPitch) : 0.0f, g_turn_deg, g_turn_counts,
+      g_pitch_deg, g_pitch_counts, g_pitch_limiter.Lower(now), g_pitch_limiter.Upper(now),
+      ZoomHeld());
+  g_turn_deg = g_turn_counts = g_pitch_deg = g_pitch_counts = 0.0;
   std::string vars;
   for (size_t i = 0; i < g_camera_vars.size(); ++i) {
     CameraVarStats& stats = g_camera_vars[i];
@@ -502,20 +514,34 @@ void DebugCamera(u8* base) {
   }
 }
 
-// Raw aim (Tier B, experimental): mouse counts straight into the camera's heading and pitch.
+// Raw aim (Tier B): mouse counts straight into the camera's heading and pitch, before the camera
+// script runs. The script takes the current heading/pitch as its starting point (phase 0: a
+// one-frame write there persists, notes/kbm.md 4.3), so recoil, cover rotation and the game's
+// pitch clamp still apply on top.
 void ApplyRawAim(u8* base, const Frame& frame) {
   const u32 state = CameraState(base);
-  if (state == 0 || (frame.dx == 0.0f && frame.dy == 0.0f)) {
+  if (state == 0) {
     return;
   }
-  const f64 scale = g_settings.sensitivity.Get() * kDegreesPerCount;
-  const f32 yaw = static_cast<f32>(-frame.dx * scale);  // heading grows to the left
-  const f32 pitch =
-      static_cast<f32>(-frame.dy * scale * (g_settings.invert_y.Get() ? -1.0 : 1.0));
-  StoreF32(base, state + kCamHeading, LoadF32(base, state + kCamHeading) + yaw);
-  StoreF32(base, state + kCamPitch, LoadF32(base, state + kCamPitch) + pitch);
-  StoreF32(base, state + kCamWantedHeading, LoadF32(base, state + kCamWantedHeading) + yaw);
-  StoreF32(base, state + kCamWantedPitch, LoadF32(base, state + kCamWantedPitch) + pitch);
+  const Turn turn =
+      MouseToTurn(frame.dx, frame.dy, g_settings.sensitivity.Get(), ZoomHeld(),
+                  g_settings.zoom_sensitivity.Get(), g_settings.invert_y.Get());
+  const f32 heading_now = LoadF32(base, state + kCamHeading);
+  const f32 pitch_now = LoadF32(base, state + kCamPitch);
+  // The limiter sees every frame, also still ones, so it knows when a push has ended.
+  const f32 pitch = static_cast<f32>(g_pitch_limiter.Apply(pitch_now, turn.pitch, NowMs()));
+  if (turn.yaw == 0.0 && pitch == pitch_now) {
+    return;
+  }
+  f64 heading = heading_now + turn.yaw;
+  heading -= 360.0 * std::floor((heading + 180.0) / 360.0);  // keep it in [-180, 180)
+  const f32 pitch_delta = pitch - pitch_now;
+  StoreF32(base, state + kCamHeading, static_cast<f32>(heading));
+  StoreF32(base, state + kCamPitch, pitch);
+  const f32 wanted_heading = LoadF32(base, state + kCamWantedHeading);
+  StoreF32(base, state + kCamWantedHeading,
+           wanted_heading + static_cast<f32>(heading - heading_now));
+  StoreF32(base, state + kCamWantedPitch, LoadF32(base, state + kCamWantedPitch) + pitch_delta);
 }
 
 void BuildFrame(u8* base, u32 ticks) {
@@ -597,7 +623,7 @@ void BuildFrame(u8* base, u32 ticks) {
                 frame.kbm_active ? "locked" : "free");
   }
 
-  if (frame.kbm_active && g_settings.aim.Get() == "raw") {
+  if (frame.kbm_active && RawAim()) {
     ApplyRawAim(base, frame);
   }
   if (g_settings.debug_keys.Get() || g_settings.debug_auto_nudge.Get()) {
@@ -611,8 +637,11 @@ void BuildFrame(u8* base, u32 ticks) {
         turn -= 360.0 * std::round(turn / 360.0);
         g_turn_deg += turn;
         g_turn_counts += frame.dx;
+        g_pitch_deg += LoadF32(base, state + kCamPitch) - g_last_pitch;
+        g_pitch_counts += frame.dy;
       }
       g_last_heading = heading;
+      g_last_pitch = LoadF32(base, state + kCamPitch);
       g_have_last_heading = true;
     }
   }
@@ -654,6 +683,7 @@ void WritePad(u8* base, u32 state, const Gamepad& pad) {
 std::mutex g_pad_mutex;
 Gamepad g_last_merged;
 u32 g_packet_bump = 0;
+std::atomic<bool> g_zoom_held{false};
 
 void OnPadState(u8* base, u32 state, bool connected) {
   if (!connected) {
@@ -669,6 +699,7 @@ void OnPadState(u8* base, u32 state, bool connected) {
     return;
   }
   const Gamepad merged = MergePad(pad, frame.keys);
+  g_zoom_held.store(merged.left_trigger > 30, std::memory_order_relaxed);
   std::lock_guard lock(g_pad_mutex);
   // The packet number must move whenever the state the game sees changes.
   if (!(merged == g_last_merged)) {
@@ -682,16 +713,26 @@ void OnPadState(u8* base, u32 state, bool connected) {
   Store32(base, state, Load32(base, state) + g_packet_bump);
 }
 
+// LT (zoom) on the pad or its key, as the game last saw it.
+bool ZoomHeld() {
+  return g_zoom_held.load(std::memory_order_relaxed);
+}
+
 // Stick aim (Tier A): pad 0's right-stick elements from the mouse, as floats so slow mouse
 // movement is not lost to the pad's 8-bit steps.
 void ApplyStickAim(u8* base) {
   const Frame frame = CurrentFrame();
-  if (!frame.kbm_active || g_settings.aim.Get() != "stick") {
+  if (!frame.kbm_active) {
     return;
   }
+  // Raw aim turns the camera itself, so the right stick is held at rest: a pad lying on the desk
+  // must not drift the view, and the game's stick curve, acceleration and stick-driven aim assist
+  // then have nothing to work on.
   const Stick stick =
-      MouseToStick(frame.dx, frame.dy, g_settings.sensitivity.Get(),
-                   g_settings.stick_turn_rate.Get(), frame.ticks, g_settings.invert_y.Get());
+      RawAim() ? Stick{}
+               : MouseToStick(frame.dx, frame.dy, g_settings.sensitivity.Get(),
+                              g_settings.stick_turn_rate.Get(), frame.ticks,
+                              g_settings.invert_y.Get());
   auto element = [](u32 index) { return kElementTable + index * kElementSize; };
   auto raw = [](f32 v) { return static_cast<u8>(std::lround(128.0f + v * 127.0f)); };
   StoreF32(base, element(kElemRX), stick.x);
@@ -701,6 +742,29 @@ void ApplyStickAim(u8* base) {
   StoreF32(base, element(kElemRMagnitude),
            std::min(1.0f, std::sqrt(stick.x * stick.x + stick.y * stick.y)));
   StoreF32(base, element(kElemRAngle), StickAngle(stick.x, stick.y));
+}
+
+// Debug: every pad-0 button element the game sees go down or up, with how long it was held, so
+// a key can be checked against the element it reaches (notes/kbm.md 2.1).
+constexpr const char* kButtonElementNames[] = {
+    "L3", "R3", "dpad_up", "dpad_down", "dpad_left", "dpad_right", "LB", "LT", "RB", "RT",
+    "A",  "B",  "X",       "Y",         "-",         "-",          "START", "BACK"};
+std::array<bool, 22> g_element_down{};
+std::array<int64_t, 22> g_element_down_ms{};
+
+void LogElementEdges(u8* base) {
+  for (u32 index = 4; index < 22; ++index) {
+    const u32 element = kElementTable + index * kElementSize;
+    const bool down = LoadF32(base, element) > 0.5f;
+    if (down != g_element_down[index]) {
+      g_element_down[index] = down;
+      const int64_t now = NowMs();
+      REXLOG_INFO("eatlead_kbm: element {} ({}) {}{}", index, kButtonElementNames[index - 4],
+                  down ? "down" : "up",
+                  down ? "" : std::format(" after {} ms", now - g_element_down_ms[index]));
+      g_element_down_ms[index] = now;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -801,6 +865,9 @@ REX_HOOK_RAW(sub_820EEE20) {
   __imp__sub_820EEE20(ctx, base);
   if (enabled) {
     ApplyStickAim(base);
+    if (g_settings.debug_log.Get()) {
+      LogElementEdges(base);
+    }
   }
 }
 

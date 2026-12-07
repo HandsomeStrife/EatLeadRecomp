@@ -23,17 +23,20 @@ class KbmSettings final : public rex::SettingOwner {
   REX_SETTING(std::string, mode, "auto",
               "Keyboard and mouse: auto (follow the device used last), kbm (always) or pad (off)",
               rex::Allowed("auto", "kbm", "pad"));
-  REX_SETTING(std::string, aim, "stick",
-              "Mouse aim: stick (the mouse drives the right stick through the game's own camera "
-              "curve) or raw (the mouse turns the camera directly, experimental)",
+  REX_SETTING(std::string, aim, "raw",
+              "Mouse aim: raw (the mouse turns the camera directly, like a PC shooter) or stick "
+              "(the mouse drives the right stick through the game's own camera curve)",
               rex::Allowed("stick", "raw"));
-  REX_SETTING(f64, sensitivity, 3.0,
-              "Mouse sensitivity: degrees turned per mouse count, in units of 0.022 degrees",
-              rex::Range{0.05, 20.0});
-  REX_SETTING(f64, stick_turn_rate, 240.0,
+  REX_SETTING(f64, sensitivity, 0.012,
+              "Mouse sensitivity: degrees the view turns per mouse count",
+              rex::Range{0.0005, 0.5});
+  REX_SETTING(f64, zoom_sensitivity, 0.5,
+              "Raw aim: sensitivity multiplier while zoomed (LT / right mouse held)",
+              rex::Range{0.05, 2.0});
+  REX_SETTING(f64, stick_turn_rate, 55.0,
               "Stick aim: the mouse turn speed (degrees per second) that maps to a fully pushed "
               "right stick",
-              rex::Range{30.0, 2000.0});
+              rex::Range{5.0, 2000.0});
   REX_SETTING(bool, invert_y, false,
               "Invert mouse up/down (applied on top of the game's Invert Aim Pitch option)");
   REX_SETTING(bool, aim_assist, false, "Keep the game's aim assist while aiming with the mouse");

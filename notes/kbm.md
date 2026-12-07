@@ -160,8 +160,28 @@ The player camera "brain" script (around string offset 455440 of `strings Games/
 (main) or `+0x49F0`, through 0x822505B8. The current state is `cam + cam->[+0x20]*0x240 - 0x210`, a stack of 0x240-byte states.
 Variable enum to state offset (read/write): 3→+0x70, 4→+0x74, 5→+0x78, 6→+0x190, 7→+0x194, 9→+0x110, 10→+0x114,
 11→+0xB0, 12→+0xDC, 16→+0xE4, 17→+0x98, 18→+0x138, ... Read-only: 0-2 = camera position vector, 13-15 = +0x60/+0x64/+0x68.
-**[P] 3/4/5 = Heading/Pitch/Roll (degrees) at state+0x70/+0x74/+0x78.** The enum names live in data, not the exe, so this
-needs one runtime check.
+~~[P] 3/4/5 = Heading/Pitch/Roll at state+0x70/+0x74/+0x78~~ **Wrong, see 3.2.** Writing +0x70 moves the camera
+*around* Matt (an orbit/position angle), not the aim.
+
+### 3.2 Phase 0 result (2026-12-07, runtime, Dan's PC) [V]
+
+- Every gameplay frame the camera script **reads** camera vars **26 / 27** (state **+0x100 / +0x104**, current heading /
+  pitch in degrees) and **writes** vars **9 / 10** (state **+0x110 / +0x114**, wanted heading / pitch). Both pairs hold the
+  same values after the frame. Vars 3/4/5 (+0x70..) are never touched by the player camera.
+- **Heading grows to the left** (mouse right lowers it) and wraps at ±180. Pitch grows upward.
+- One-frame write test (F8/F9 add 5° to +0x100/+0x110 or +0x104/+0x114 at InputTick): the view turns exactly as if the
+  stick had turned it, **and it stays**. So the script takes its baseline from the camera state: **Tier B works by writing
+  the camera state before the script runs** (at InputTick 0x821116B0). Recoil, cover rotation and the script's pitch clamp
+  still run on top, because the script still runs `CalcHeading` with zero stick input.
+- Stick aim (Tier A) measured gain at sensitivity 3 × 0.022 / turn rate 240: about 0.01°/count after the script's curve.
+- Aim assist: in the first sessions no `ConstCamera.AimAssist*` constant was read through `gcValEntityConstant` at all
+  (other ConstCamera constants were: HeadingSpeedScale, PitchSpeedScale, ZoomScale, Zoomed*SpeedScale). Either no target
+  came into the assist window or the shipped `UpdateAimAssist` takes its early return. The zeroing hook stays in place;
+  `assist_zeroed` in the debug log counts any hits.
+- Controller Layout (screenshot `notes/screens/kbm-controller-layout.png`): LS move, L3 crouch in cover, LB sprint, LT zoom,
+  RT fire, RB reload, Y point to cover, B change cover / adjacent cover / vault, A enter/exit cover / move around cover,
+  X interact (also picks up / swaps guns, and melee: melee kills are smart objects used through `Input_UseSO`),
+  START pause, R3 aim/camera side, d-pad cycle weapon (two directions) and fire / ice upgrades.
 
 ## 4. Mouse aim design
 
