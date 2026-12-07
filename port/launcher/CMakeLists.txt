@@ -1,0 +1,98 @@
+# eatlead launcher: install wizard, updater and their tools.
+#
+# Two ways in:
+#   - From port/CMakeLists.txt (add_subdirectory), building eatlead_launcher_core and the UI
+#     layer for the game.
+#   - Standalone, for the SDK-free core, its tests and tools, with no XEX or SDK needed:
+#       cmake -S port/launcher -B out/launcher -G Ninja -DCMAKE_CXX_COMPILER=clang++-20
+#       cmake --build out/launcher && ctest --test-dir out/launcher
+
+cmake_minimum_required(VERSION 3.25)
+if (NOT DEFINED PROJECT_NAME)
+  project(eatlead_launcher LANGUAGES C CXX)
+  set(CMAKE_CXX_STANDARD 23)
+  set(CMAKE_CXX_STANDARD_REQUIRED ON)
+  set(EATLEAD_LAUNCHER_STANDALONE ON)
+else ()
+  enable_language(C)
+endif ()
+
+set(EATLEAD_THIRDPARTY "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty")
+set(EATLEAD_DATA "${CMAKE_CURRENT_SOURCE_DIR}/../data")
+
+# Monocypher (BSD-2/CC0), C.
+add_library(eatlead_monocypher STATIC
+  ${EATLEAD_THIRDPARTY}/monocypher/monocypher.c
+  ${EATLEAD_THIRDPARTY}/monocypher/monocypher-ed25519.c)
+target_include_directories(eatlead_monocypher PUBLIC ${EATLEAD_THIRDPARTY}/monocypher)
+set_target_properties(eatlead_monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The disc manifest, compiled in as bytes (hashes and names only, never game data).
+set(EATLEAD_MANIFEST "${EATLEAD_DATA}/disc_445007EB.txt")
+set(EATLEAD_MANIFEST_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest_data.inc")
+add_custom_command(
+  OUTPUT ${EATLEAD_MANIFEST_INC}
+  COMMAND ${CMAKE_COMMAND} -DINPUT=${EATLEAD_MANIFEST} -DOUTPUT=${EATLEAD_MANIFEST_INC}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bytes.cmake
+  DEPENDS ${EATLEAD_MANIFEST} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bytes.cmake
+  COMMENT "Embedding the disc manifest")
+
+add_library(eatlead_launcher_core STATIC
+  core/hash.cpp
+  core/file_io.cpp
+  core/disc_manifest.cpp
+  core/builtin_manifest.cpp
+  core/game_source.cpp
+  core/probe.cpp
+  core/install_job.cpp
+  core/install_state.cpp
+  core/paths.cpp
+  core/open_url.cpp
+  core/wizard_model.cpp
+  ${EATLEAD_MANIFEST_INC})
+target_include_directories(eatlead_launcher_core
+  PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_BINARY_DIR}/generated)
+target_include_directories(eatlead_launcher_core SYSTEM PRIVATE ${EATLEAD_THIRDPARTY}/xxhash
+                           ${EATLEAD_THIRDPARTY}/tomlplusplus)
+target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher)
+set_target_properties(eatlead_launcher_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if (WIN32)
+  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32)
+  target_compile_definitions(eatlead_launcher_core PRIVATE _CRT_SECURE_NO_WARNINGS)
+endif ()
+find_package(Threads REQUIRED)
+target_link_libraries(eatlead_launcher_core PUBLIC Threads::Threads)
+
+# Version, injected by the release script (-DEATLEAD_VERSION=0.3.0).
+if (NOT EATLEAD_VERSION)
+  set(EATLEAD_VERSION "0.0.0-dev")
+endif ()
+target_compile_definitions(eatlead_launcher_core PUBLIC EATLEAD_VERSION="${EATLEAD_VERSION}")
+
+# Command line tool: manifest, probe, extract, verify, update feed checks.
+add_executable(eatlead-disc-tool cli/disc_tool.cpp)
+target_link_libraries(eatlead-disc-tool PRIVATE eatlead_launcher_core)
+
+if (EATLEAD_LAUNCHER_STANDALONE)
+  enable_testing()
+  add_executable(eatlead-launcher-tests
+    tests/test_main.cpp
+    tests/test_hash.cpp
+    tests/test_xdvdfs.cpp
+    tests/test_install.cpp
+    tests/test_wizard.cpp)
+  target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
+                             ${EATLEAD_THIRDPARTY}/monocypher)
+  target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher)
+  add_test(NAME launcher COMMAND eatlead-launcher-tests)
+else ()
+  # The UI layer needs the ReXGlue SDK; it is an OBJECT library like the port's host code.
+  add_library(eatlead_launcher_ui OBJECT
+    ui/launcher.cpp
+    ui/launcher_settings.cpp
+    ui/wizard_dialog.cpp)
+  target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  rexglue_setup_host_library(eatlead_launcher_ui)
+  target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)
+endif ()

@@ -1,0 +1,172 @@
+// eatlead-disc-tool: build the disc manifest, identify sources, install or verify from the
+// command line. Prints names, sizes and hashes only, never game data.
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <format>
+#include <string>
+#include <thread>
+
+#include "core/disc_manifest.h"
+#include "core/install_job.h"
+#include "core/install_state.h"
+#include "core/probe.h"
+
+using namespace eatlead::launcher;
+
+namespace {
+
+int Usage() {
+  std::fputs(
+      "usage:\n"
+      "  eatlead-disc-tool manifest <iso|folder> <id> <out.txt>   hash every file into a manifest\n"
+      "  eatlead-disc-tool hash-report <iso|folder>               the same, to stdout, for bug reports\n"
+      "  eatlead-disc-tool probe <iso|folder>                     identify against the built-in manifest\n"
+      "  eatlead-disc-tool install <iso|folder> <target>          copy and verify (resumable)\n"
+      "  eatlead-disc-tool verify <iso|folder>                    hash in place\n"
+      "  eatlead-disc-tool check <install.toml>                   the startup check\n",
+      stderr);
+  return 2;
+}
+
+std::unique_ptr<GameSource> OpenSource(const fs::path& path) {
+  std::error_code ec;
+  if (fs::is_directory(path, ec)) {
+    auto folder = FolderSource::Open(path);
+    if (!folder) {
+      std::fprintf(stderr, "error: %s\n", folder.error().c_str());
+      return nullptr;
+    }
+    return std::move(*folder);
+  }
+  auto image = DiscImageSource::Open(path);
+  if (!image) {
+    std::fprintf(stderr, "error: %s\n", image.error().c_str());
+    return nullptr;
+  }
+  return std::move(*image);
+}
+
+int BuildManifest(const fs::path& path, const std::string& id, const char* out_path) {
+  auto source = OpenSource(path);
+  if (!source) return 1;
+  DiscManifest manifest;
+  uint32_t title = 0;
+  if (const SourceFile* xex = source->Find("default.xex")) {
+    std::vector<uint8_t> header(static_cast<size_t>(std::min<uint64_t>(xex->size, 1 << 20)));
+    if (source->Read(*xex, 0, header.data(), header.size())) {
+      if (auto info = ParseXexHeader(header)) title = info->title_id;
+    }
+  }
+  manifest.SetHeader(id, title, "Eat Lead: The Return of Matt Hazard", "default.xex");
+  manifest.AddSkip("$SystemUpdate/");
+  std::vector<uint8_t> buffer(4 << 20);
+  uint64_t done = 0;
+  for (const SourceFile& file : source->Files()) {
+    if (manifest.IsSkipped(file.path)) continue;
+    Xxh3Hasher hasher;
+    for (uint64_t pos = 0; pos < file.size;) {
+      const size_t chunk = static_cast<size_t>(std::min<uint64_t>(buffer.size(), file.size - pos));
+      if (!source->Read(file, pos, buffer.data(), chunk)) {
+        std::fprintf(stderr, "error: can't read %s\n", file.path.c_str());
+        return 1;
+      }
+      hasher.Update(buffer.data(), chunk);
+      pos += chunk;
+    }
+    manifest.AddFile({file.path, file.size, {hasher.Final()}});
+    if (++done % 1000 == 0) std::fprintf(stderr, "  %llu files\n", (unsigned long long)done);
+  }
+  const std::string text = manifest.Serialize();
+  if (!out_path) {
+    std::fwrite(text.data(), 1, text.size(), stdout);
+    return 0;
+  }
+  if (auto written = WriteFileAtomic(out_path, text); !written) {
+    std::fprintf(stderr, "error: %s\n", written.error().c_str());
+    return 1;
+  }
+  std::fprintf(stderr, "%zu files, %llu bytes, title %08X\n", manifest.Files().size(),
+               (unsigned long long)manifest.TotalBytes(), title);
+  return 0;
+}
+
+int Probe(const fs::path& path) {
+  const ProbeResult result = ProbeSource(path, BuiltinManifest());
+  std::printf("verdict %d\n%s\n%s\n", static_cast<int>(result.verdict), result.headline.c_str(),
+              result.detail.c_str());
+  if (result.xex) std::printf("title %08X media %08X\n", result.xex->title_id, result.xex->media_id);
+  if (result.Ok()) std::printf("files %zu\n", result.source->Files().size());
+  return result.Ok() ? 0 : 1;
+}
+
+int Install(const fs::path& path, const fs::path* target) {
+  ProbeResult probe = ProbeSource(path, BuiltinManifest());
+  if (!probe.Ok()) {
+    std::fprintf(stderr, "%s\n%s\n", probe.headline.c_str(), probe.detail.c_str());
+    return 1;
+  }
+  InstallPlan plan;
+  plan.source = probe.source.get();
+  plan.manifest = &BuiltinManifest();
+  plan.mode = target ? InstallMode::kCopy : InstallMode::kVerify;
+  if (target) plan.target = *target;
+  if (auto* image = dynamic_cast<DiscImageSource*>(probe.source.get())) {
+    plan.source_stamp = std::format("image:{}:{}", image->ImageSize(), image->RootStamp());
+  } else {
+    plan.source_stamp = "folder";
+  }
+  InstallJob job(plan);
+  const auto start = std::chrono::steady_clock::now();
+  job.Start();
+  while (!job.Finished() && job.State() != JobState::kNeedsDecision) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::fprintf(stderr, "\r  %llu/%llu files, %.2f/%.2f GB   ",
+                 (unsigned long long)job.FilesDone(), (unsigned long long)job.FilesTotal(),
+                 job.BytesDone() / 1e9, job.BytesTotal() / 1e9);
+  }
+  const double seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  const InstallReport report = job.Report();
+  std::fprintf(stderr, "\nstate %d after %.1f s (%.0f MB/s)%s\n", static_cast<int>(report.state),
+               seconds, job.BytesDone() / 1e6 / seconds, report.resumed ? ", resumed" : "");
+  for (const auto& file : report.mismatched) std::fprintf(stderr, "  mismatch %s\n", file.c_str());
+  for (const auto& file : report.missing) std::fprintf(stderr, "  missing %s\n", file.c_str());
+  if (!report.error.empty()) std::fprintf(stderr, "  error: %s\n", report.error.c_str());
+  return report.state == JobState::kDone ? 0 : 1;
+}
+
+int Check(const fs::path& record_path) {
+  std::optional<InstallRecord> record;
+  if (auto loaded = InstallRecord::Load(record_path)) {
+    record = std::move(*loaded);
+  } else {
+    std::fprintf(stderr, "%s\n", loaded.error().c_str());
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const HealthReport health = CheckInstall(record, BuiltinManifest());
+  const double ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  std::printf("health %d (%.1f ms) %s\n", static_cast<int>(health.health), ms,
+              health.detail.c_str());
+  return health.health == InstallHealth::kOk ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 3) return Usage();
+  const std::string command = argv[1];
+  const fs::path path = PathFromUtf8(argv[2]);
+  if (command == "manifest" && argc == 5) return BuildManifest(path, argv[3], argv[4]);
+  if (command == "hash-report") return BuildManifest(path, "report", nullptr);
+  if (command == "probe") return Probe(path);
+  if (command == "install" && argc == 4) {
+    const fs::path target = PathFromUtf8(argv[3]);
+    return Install(path, &target);
+  }
+  if (command == "verify") return Install(path, nullptr);
+  if (command == "check") return Check(path);
+  return Usage();
+}
