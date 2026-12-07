@@ -15,3 +15,7 @@
 - KBM mode requested (raw mouse aim, rebinding, KB glyphs). Design in notes/kbm.md (matt-hazard-kbm).
 - QoL features requested: list to be agreed with Dan.
 - Dan couldn't skip the in-engine Sonny Tang cutscene: find the skip button and gating, and make skipping always available (QoL).
+- First-run pop-in: lazy pipeline compilation (744 pipelines). Fix: precompile in the install wizard / at boot from a shipped pipeline list (matt-hazard-installer).
+- Jagged edges at 1x (no AA): test resolution scale 2x (SSAA). Screenshot notes/screens/aniso16-jaggies.png (local only).
+- aniso 16x + ROV: Dan confirms textures look much better, no flicker.
+- KBM raw mouse aim: accepted by Dan (2026-12-07). Fixed: pitch-limiter false ceiling (a guard worse than the hole), and zoom-transition easing eating mouse deltas.

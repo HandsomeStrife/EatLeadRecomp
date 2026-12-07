@@ -1,0 +1,778 @@
+# Installer, updater and release design (2026-12-07)
+
+Status: **DESIGN ONLY. Nothing is implemented yet.** Implementation waits for Dan's go-ahead.
+The open decisions for Dan are listed at the end.
+
+## Dan's decisions (fixed inputs)
+1. Players download a **pre-built exe from GitHub Releases**, as with Unleashed Recompiled.
+2. It must be very easy to use. The player runs the exe and points it at their own ISO.
+   The game checks the ISO and installs the files like an install wizard.
+3. Updating for patches and fixes must be easy.
+
+## Summary
+- **One exe** with three stages before the game starts: finish any pending update, the
+  **install wizard** (only when there is no valid install), and the **update prompt** (only when
+  an update was found). After those the title launches. A normal start shows no launcher screen
+  and goes straight into the game.
+- The ReXGlue SDK already supports this. `REX_TITLE_APP_MAIN` with `RunFrame()` is its documented
+  way to run an installer before `LaunchTitle()` (`include/rex/app/title_app.h`,
+  `docs/site/pages/app/app-lifecycle.md`). The wizard uses the SDK's ImGui dialogs
+  (`IUISystem::AddDialog`) and its native file and folder pickers (`ShowFileDialog`, SDL3-backed,
+  with `kOpenFile` and `kOpenFolder`).
+- **ReXGlue can already mount an ISO directly.** `title.game_root` accepts "Game files folder or
+  disc image". `FileSystem::ConfigureStandardMounts` mounts a regular file as a read-only
+  `kDiscImage` provider. That provider is `gdfx.cpp`, derived from Xenia's disc_image_device and
+  BSD-3 licensed. It memory-maps the image and probes the XGD1, XGD2 and XGD3 partition offsets.
+  So "play from the ISO, no copy" is close to free. It still needs a Windows test with a
+  full-size ISO.
+- Distribution: a **per-user Inno Setup `Setup.exe`** is the recommended download, with a
+  **portable zip** of the same files next to it. Neither needs admin rights, which lets the
+  updater write to the program folder.
+- The updater fetches a small **minisign-signed `update.json`** from the latest release. It
+  verifies the signature and SHA-256 hashes, swaps the exe and DLLs by **renaming in place**
+  (Windows allows renaming a running exe), restarts, and keeps the previous version for
+  **rollback**. It never touches game data.
+- Releases are built on Dan's PC (or this box, see open decision 5) by one script. The script
+  builds, audits, packages, signs, and creates a **draft** GitHub release with `gh`. Dan then
+  publishes it by hand. CI never sees the XEX.
+- **No shader pop-in on first play (section 10).**
+  - Each release ships the **pipeline description list** (`.xpso`). It holds render state and
+    shader hashes, no game bytes.
+  - It also ships a **shader recipe**: where each shader's microcode sits in the player's own game
+    files, plus an XOR delta for the vertex-fetch words that Xbox D3D patches.
+  - The installer rebuilds the shader cache (`.xsh`) from the player's disc. A progress screen
+    ("Optimising shaders") covers the driver compile on first launch, after updates, and after
+    GPU, driver or graphics-setting changes.
+
+## What Unleashed Recompiled does (studied at hedge-dev/UnleashedRecomp, shallow clone, read only)
+UR is **GPL-3.0**, so none of its code is copied. These are design references only.
+- **Wizard** (`ui/installer_wizard.cpp`, custom ImGui): language, introduction, game + title update,
+  DLC, space check, installing, then succeeded or failed. Sources are "Add Files" (ISO, STFS)
+  or "Add Folder" (extracted). It uses nativefiledialog-extended. It has no disc-drive option and
+  sends users to dumping guides instead.
+- **Validation:** XXH3-64 per file. Several accepted hashes per file (for regions). Generated C++
+  tables made by `tools/fshasher` (public domain). A mismatch shows "File X did not match any of
+  the known hashes" and returns to the source page. No separate title-ID check.
+- **Extraction:** its own XDVDFS and STFS readers, derived from Xenia. Reads straight from the
+  memory-mapped ISO, hashes each file in memory, then writes it.
+- **Progress, cancel, crash safety:** byte-based progress and an atomic cancel flag. Cancel or
+  failure **rolls back** (deletes everything). There is **no resume**. Validation files
+  (`default.xex`) are written last, so a crash leaves a detectably incomplete install.
+  Free space is checked with `std::filesystem::space`.
+- **Install detection:** at startup it checks that the key files exist. No marker file and no
+  startup hash. `--install-check` hashes everything on request.
+- **Paths:** game data next to the exe. Saves and config in `%APPDATA%\UnleashedRecomp`.
+  `portable.txt` next to the exe puts everything in the exe folder.
+- **Updates: notify only.** It calls `GET api.github.com/repos/.../releases/latest` with curl
+  (at most every 6 hours), compares `tag_name`, shows a prompt at the title screen, and opens the
+  releases page. No download, no signatures. Users copy the new zip over the old one.
+- **Distribution:** a loose folder or zip with the exe plus `D3D12Core.dll`, `dxcompiler.dll` and
+  `dxil.dll`. Nothing about VC++ redist, SmartScreen or signing.
+
+We take the same overall model. We improve on it with resume, a clearer wrong-disc diagnosis,
+no-copy ISO mode, and a real in-app updater with signatures and rollback.
+
+## 1. Files and folders
+
+| What | Setup.exe install | Portable zip (`portable.txt` next to the exe) |
+|-|-|-|
+| Program (exe, DLLs, `fixes/`) | `%LOCALAPPDATA%\Programs\EatLeadRecomp\` | wherever it was unzipped |
+| Game data (extracted disc) | default `<program>\game\`, chosen in the wizard | default `<exe dir>\game\` |
+| Settings `eatlead.toml`, install record `install.toml` | `%APPDATA%\EatLeadRecomp\` | `<exe dir>\` |
+| Saves and profile (`app.user_root`) | `%APPDATA%\EatLeadRecomp\user\` | `<exe dir>\user\` |
+| Shader cache, logs, crash dumps | `%LOCALAPPDATA%\EatLeadRecomp\{cache,logs}\` | `<exe dir>\{cache,logs}\` |
+| Update staging and rollback copy | `%LOCALAPPDATA%\EatLeadRecomp\updates\` | `<exe dir>\updates\` |
+| User mods | `%APPDATA%\EatLeadRecomp\mods\` | `<exe dir>\mods\` |
+
+- **Pitfall in the SDK default:** `platform::GetAppRoot` returns the **exe folder whenever it is
+  writable**, and only otherwise `%APPDATA%\<name>`. A per-user install is writable, so by default
+  saves and config would land in the program folder. An update or uninstall could then delete
+  them. `OnConfigure` must set `app.root`, `app.user_root`, `app.cache_root` and `app.log_root`
+  to the paths above unless `portable.txt` exists. App.cpp sets `app.root` at the title layer
+  before `OnConfigure`, so overriding it there works.
+- **Saves survive updates:** the updater only writes files listed in the signed manifest under the
+  program folder, and never under `game\`, `user\`, `mods\` or AppData. Roaming AppData also
+  survives an uninstall unless the player ticks "also delete saves".
+- `install.toml` is written only by the wizard. It records the game path, the mode (`folder` or
+  `iso`), the manifest ID, the installed file count and bytes, and the date. The wizard then sets
+  `title.game_root` from it. **A `--title.game_root=` on the command line wins and skips the wizard
+  entirely.** This keeps the current dev and Windows-PC launch commands working unchanged.
+- Config and save schema carry a `version` key, so a later release can migrate them
+  (`updater.min_from` in the manifest covers the rare release that can't).
+- Path limits are no concern. The longest game path is 39 characters, and the largest file is
+  166 MB, so FAT32 and exFAT targets work. Network drives get a warning (slow and unreliable).
+
+## 2. Startup sequence
+```
+main (REX_TITLE_APP_MAIN)
+  Init()                               settings, window, D3D12, UI
+  FinishPendingUpdate()                journal in updates\ -> complete or roll back (section 5)
+  if --title.game_root given           -> launch (dev mode, nothing else runs)
+  CheckInstall()                       install.toml + marker + default.xex quick check
+     ok        -> skip
+     missing   -> wizard
+     broken    -> wizard on the "Repair / Locate" page
+  if a cached update result is newer and not skipped -> update prompt
+  start a background update check for next time (opt-out)
+  LaunchTitle(); Run()
+```
+- `CheckInstall` is fast, a few milliseconds on an SSD:
+  - `install.toml` exists, and the game path exists.
+  - The completion marker `<game>\.eatlead-installed` names the current manifest ID.
+  - `default.xex` has the expected size and XXH3 hash (4.7 MB).
+  - In ISO mode, the ISO still exists with the same size and mtime.
+- Full verification runs on request, from a "Verify game files" button in the PC settings overlay
+  and from `--verify`. It also runs when the title exits with `TitleExitReason::kTitleDataError`:
+  the existing "could not read its data" prompt gets a **Verify game files** button.
+
+## 3. The install wizard
+
+### 3.1 Pages
+Built from ImGui dialogs, using the SDK's style. Controller, keyboard and mouse all work, though the
+native file picker needs a mouse. English only in v1.
+
+1. **Welcome.** "Eat Lead needs the files from your own Xbox 360 disc."
+   - Buttons: **Choose ISO file…**, **Choose extracted folder…**, and **How do I get these files?**
+     (opens `docs/dumping.md` on GitHub).
+   - Drag and drop of an `.iso` onto the window is a cheap extra if SDL3 exposes it.
+2. **Checking** (1-3 s). Identifies the source (section 3.3). On failure it shows a specific
+   message and stays on Welcome.
+3. **Options.**
+   - Install location: default plus **Change…**.
+   - Space needed and free space. **Next** stays disabled while space is short, with a
+     "Choose another location" hint.
+   - For ISO sources, an advanced tick box: **Play directly from the ISO (no copy, the ISO must
+     stay where it is)**. Off by default (section 4).
+   - For folder sources: **Use this folder where it is** (default) or **Copy into the install
+     location**.
+4. **Installing.**
+   - Shows a byte-based progress bar, files done of the total, the current file, MB/s, an ETA,
+     and **Cancel**.
+   - Cancel asks for confirmation. It keeps the finished files, and the next start offers
+     **Resume** or **Start over / delete partial files**.
+   - Closing the window mid-install is treated as Cancel.
+5. **Done.**
+   - Shows "Installed and verified", a tick box "Check for updates when the game starts"
+     (default on, section 5.1), and **Play**.
+
+### 3.2 Sources
+- **ISO file.** Supported layouts:
+  - A full Redump-style XGD2 image (Dan's is 7,835,492,352 bytes).
+  - A trimmed game-partition XISO from extract-xiso, or a GDFX image at any of the five standard
+    offsets. Detection is shared with ReXGlue's `gdfx.cpp`.
+- **Extracted folder:** any folder containing `default.xex`.
+- **Disc drive:** **not offered as its own option.** A standard PC DVD drive cannot read the 360
+  game partition. It only sees the small video partition that says "This disc must be played on
+  Xbox 360". Anyone with a flashed or Kreon drive can still choose the drive letter as a folder.
+  The wizard recognises the video-only case and explains it (section 3.3).
+- **Not supported in v1:** Games on Demand / STFS packages, title updates and archives. If Eat
+  Lead has a title update, it changes the XEX, and our exe is compiled from the base XEX, so a
+  TU can't apply anyway.
+
+### 3.3 Identification and validation
+**Known-good manifest.** For title `445007EB` the manifest lists every installed file's
+relative path, size and **XXH3-128** hash, with several accepted hashes per file if more dumps
+turn up.
+- It is generated by a small tool, `tools/scripts/disc_manifest.py` (folder or ISO in, TOML out).
+- It is committed as `port/data/disc_445007EB.toml`. Hashes, names and sizes only, **never game
+  bytes**.
+- At build time it is compiled into the exe as a generated header.
+- XXH3 is already vendored in the SDK (`thirdparty/xxHash`) and is many times faster than
+  SHA-256, which matters for verify and no-copy mode. These hashes protect against corruption,
+  not attackers. Release artifacts use SHA-256 (section 5).
+- Dan's disc gives 11,266 files and 5,885,225,735 bytes. `$SystemUpdate/` (7 MB, Microsoft
+  console firmware) is **not installed** and not in the manifest.
+- New good dumps are added from a hash-only report (`--hash-report` writes paths, sizes and hashes
+  to a text file). Players can attach that to a GitHub issue.
+
+**Checks, in order, and the message for each failure.**
+
+| Condition | How it's detected | Message (short form) |
+|-|-|-|
+| Compressed archive (.zip/.7z/.rar) | extension or magic | "Extract the archive first, then choose the .iso inside." |
+| PS3 version (ISO) | ISO9660 `CD001` at 0x8000, volume ID `PS3VOLUME`, or `PS3_DISC.SFB` / `PS3_GAME/` in the root | "This is the **PlayStation 3** version of Eat Lead. This port needs the **Xbox 360** disc." |
+| PS3 version (folder or PSN) | `PS3_GAME\PARAM.SFO`, `USRDIR\EBOOT.BIN`, `.pkg` | the same |
+| 360 video partition only (ripped in a PC drive) | ISO9660/UDF, no XDVDFS magic at any offset, small size | "This only contains the disc's video partition. A normal PC drive can't read Xbox 360 games. See How do I get these files?" |
+| Not a disc image at all | no XDVDFS magic, no ISO9660 | "This isn't an Xbox 360 disc image." |
+| Original Xbox disc | XDVDFS with `default.xbe`, no `default.xex` | "This is an original Xbox disc, not Xbox 360." |
+| STFS package | `CON ` / `LIVE` / `PIRS` magic | "This is an Xbox 360 download package. This port needs the disc version." |
+| Different 360 game | `default.xex` title ID (XEX2 execution-info header) ≠ `445007EB` | "This is a different Xbox 360 game (title ID XXXXXXXX). You need Eat Lead: The Return of Matt Hazard." |
+| Eat Lead, unknown XEX | title ID matches, `default.xex` hash unknown | "This is Eat Lead, but a version this release doesn't support (another region or a modified copy). Please report it with the hash report." |
+| Truncated ISO | file extents past the end of the image | "The ISO is incomplete (got X GB, expected at least Y GB). Re-download or re-dump it." |
+| Data file mismatch or missing | per-file hash during install or verify | the list of bad files, plus **Retry** and **Install anyway (unsupported)** |
+
+- **An unknown `default.xex` is a hard stop.** The exe is recompiled from exactly that XEX, so a
+  different one cannot work. **Data file mismatches are a warning with an override** (see open
+  decision 3). A hard stop there would block players with a slightly different but working
+  pressing. The override is logged and recorded in `install.toml`, so bug reports show it.
+- The title-ID and hash checks run against `default.xex` read from the source **before** any copy.
+  A wrong disc is rejected in about a second, not after 5 GB.
+
+### 3.4 Extraction (XDVDFS straight from the ISO)
+- **Reader:** we write our own small XDVDFS reader of about 250 lines in the port. It covers the
+  volume descriptor at sector 32 of the game partition and the binary-tree directory entries.
+  - It is written from the public format description and checked against ReXGlue's `gdfx.cpp`.
+    That file is BSD-3 (SDK copyright, Xenia-derived), so copying parts of it with attribution is
+    also allowed. Its parser is in `src/filesystem`, which is not public API, so we can't simply
+    call it.
+  - **extract-xiso** (`tools/extract-xiso`) has a modified BSD licence. Redistribution must keep
+    the in@fishtank.com notice. It is permissive but not needed.
+  - **UR's readers** are inside a GPL-3 repo. Do not copy them.
+- **Order:** collect all file extents, then **sort by start sector** and read the ISO sequentially.
+  This is fastest on HDDs and USB drives.
+- **I/O:** 4 MB chunks on a worker thread. Each chunk is hashed (XXH3 streaming) and written to
+  `<file>.partial`. At the end of a file the hash is compared, and only then is the file renamed
+  to its real name. The UI thread polls atomic counters.
+- **Cancel:** an atomic flag is checked between chunks, so it takes effect in under 100 ms. The
+  current `.partial` is deleted.
+- **Resume:** a journal `<game>\.eatlead-install.json` holds the manifest ID, the source
+  identity (path, size, mtime, and a hash of the root directory sector) and the completed files.
+  It is rewritten atomically (temp file plus rename) every 50 files and on cancel.
+  - On resume, completed files are skipped after a size check. Stray `.partial` files are deleted.
+  - A changed source (different ISO) means starting over.
+  - **`default.xex` is written last**, and the completion marker `.eatlead-installed` after it.
+    The install counts as valid only once the marker exists. UR uses the same trick.
+- **Disk space:** required = manifest bytes − bytes already done + 1 GiB headroom for the shader
+  cache and saves. Free space comes from `GetDiskFreeSpaceExW` on the target volume, and is
+  checked again just before starting.
+- **Error handling:**
+  - Write failures (disk full, permissions, AV lock) stop with the path and the OS message.
+    **Retry** resumes.
+  - Install locations under `Program Files`, or anywhere not writable, are refused up front with
+    a suggestion.
+- A folder source is handled the same way, as a copy or as verify-only when used in place.
+
+## 4. No-copy mode (mount the ISO directly)
+- It works today. `title.game_root=<path to .iso>` mounts the image read-only through the SDK's
+  `kDiscImage` provider (memory-mapped).
+- **Pros:**
+  - 0 extra bytes on disk. The extracted game is 5.5 GiB, the ISO 7.3 GiB.
+  - Setup is instant after verification.
+- **Cons:**
+  - The ISO must stay where it is. If it moves or the drive is missing, `CheckInstall` opens the
+    wizard on **Locate ISO…**.
+  - It needs the future mods/fixes overlay to work over a container mount too.
+  - It is untested on Windows with a full-size image.
+- Verification in this mode hashes the files through the same reader, about a minute on an SSD.
+  It also runs on the first launch.
+- **Spike before committing (section 9):**
+  - Boot Dan's 7.8 GB ISO via `game_root` on Windows.
+  - Compare load times with the extracted folder.
+  - Check memory and commit charge from mapping the whole image.
+  - Play through one level transition.
+- Recommendation: offer it as the advanced tick box, with extraction as the default. Extraction
+  is the well-trodden path and is what all our testing uses.
+
+## 5. The updater
+
+### 5.1 Check
+- **Setting:** `updater.check_on_startup = true`.
+  - It is shown on the wizard's Done page and in the PC settings overlay.
+  - Other settings: `updater.channel = "stable" | "beta"` and `updater.skipped_version`.
+  - The only request goes to GitHub. There is no telemetry.
+- **Stable channel:**
+  `GET https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest/download/update.json`
+  and `.../update.json.minisig`. GitHub redirects this to the asset of the newest non-prerelease
+  release.
+  - **No API call**, so no 60-requests-per-hour limit and no JSON from GitHub to parse.
+- **Beta channel:** `GET api.github.com/repos/HandsomeStrife/EatLeadRecomp/releases?per_page=10`
+  with a `User-Agent` header and an ETag cache. It picks the newest release, including
+  prereleases, that has a signed `update.json`.
+- **HTTP:** WinHTTP. It is built into Windows, uses system TLS and system proxy settings, and adds
+  no dependency.
+- **When:**
+  - On a background thread at startup, with a 5 s timeout. At most once every 6 hours.
+  - The result is cached in `%LOCALAPPDATA%\...\updates\check.json`.
+  - It **never blocks startup or interrupts play**. If the result arrives while the game is
+    running, a small toast reads "Update 0.4.0 available. You'll be asked next time you start."
+  - The **next launch shows the prompt** before the title starts:
+    **What's new** (release notes), **Update now**, **Later**, **Skip this version**.
+
+### 5.2 Verify
+- **`update.json`** (schema 1) carries:
+  - `version`, `channel`, `released` and `min_from`
+  - `package`: the URL, size and SHA-256 of the zip
+  - `files`: path, size and SHA-256 for every file in the zip
+  - `remove`: files to delete
+  - `notes`: short release notes
+- **Signature:** minisign (Ed25519, prehashed `ED` mode with BLAKE2b-512).
+  - Both the file signature and the trusted-comment signature are checked.
+  - The public key is compiled into the exe and printed in the README.
+  - Verification uses **Monocypher** (BSD-2 or CC0, two .c files: BLAKE2b, plus Ed25519 from
+    `optional/monocypher-ed25519`). No libsodium.
+- **Checks before anything is downloaded:**
+  - The signature is valid.
+  - `version` > the current version (semver compare). This blocks replay of an old signed
+    manifest.
+  - `min_from` ≤ the current version.
+  - The package URL is https on `github.com` / `objects.githubusercontent.com`.
+  - Every `files`/`remove` path is relative, has no `..`, no drive or UNC prefix, and is **not
+    under `game\`, `user\`, `mods\`, `cache\`, `logs\` or `updates\`**. Anything else rejects
+    the whole update.
+- **Download:** the zip goes to `updates\<version>\package.zip`, with resume via HTTP Range. Its
+  SHA-256 is checked with BCrypt, then it is extracted to `updates\<version>\staged\` and every
+  file's SHA-256 is checked against the manifest.
+- **Note on SmartScreen:** files our updater downloads get **no Mark-of-the-Web**, so updated exes
+  never trigger SmartScreen. That makes this signature check the **only** gate on what runs.
+  It must be mutation-tested: break the check and a test must go red.
+
+### 5.3 Apply (atomic swap, no separate helper)
+Windows lets a process **rename** its own running exe and loaded DLLs on the same volume. It
+can't delete or overwrite them. So:
+1. Write `updates\journal.json` with the version, the file list and `state: swapping`.
+2. For each file: move the current `X` to `updates\backup\<oldversion>\X`. This is a same-volume
+   rename, which works while running. Then move `staged\X` to `X`. `remove` entries are moved to
+   backup only.
+3. If any step fails, undo the completed steps in reverse order, set the journal to
+   `rolled_back`, and show the error. The old version keeps running.
+4. Set the journal to `swapped`, start the new exe with `--updated-from=<old>`, and exit.
+5. On startup the new exe sees `swapped` and:
+   - writes `state: verifying`
+   - deletes the staging folder
+   - keeps **one** backup version
+- If the program folder isn't writable (an admin or Program Files install), it falls back.
+  It downloads the signed `Setup.exe`, verifies it the same way, runs it with UAC, and exits.
+- Inno Setup's uninstall registry entry (`HKCU\...\Uninstall\{AppId}_is1`, `DisplayVersion`) is
+  updated so Apps & Features shows the right version.
+
+### 5.4 Rollback
+- **Health marker:** `state: verifying` changes to `state: done` after the title has run for 60
+  seconds, or after the first level loads.
+- **Crash detection:** if the new version starts twice and dies before reaching `done`, the next
+  launch asks: **"Version X didn't start properly. Go back to version Y?"**
+- **Manual rollback:** a **Roll back to previous version** button in the settings overlay runs
+  the same swap from `updates\backup\`.
+- **Rollback is local only.** The server never offers older versions.
+
+### 5.5 Mods and fixes folder
+- **`<program>\fixes\`**: official data fixes, owned and replaced by the updater.
+- **`mods\<name>\`**: in user AppData, enabled by a list in `eatlead.toml`.
+- Order: user mods, then official fixes, then game data. The first file found wins.
+- **Mechanism:** the SDK mounts `game:` from one provider and has no union/overlay provider.
+  Either we add a layered provider upstream in ReXGlue, or we redirect at the guest file-open
+  path in a hook. Decide when the first real data fix exists. The folder layout is reserved now,
+  so updates and uninstall already handle it.
+- Fixes that change an existing game file ship as small binary patches. They are applied at
+  install or update time to the hash-verified original, and the output goes into `fixes\`. The
+  original game folder is never modified, and no game bytes are shipped.
+
+## 6. Distribution
+
+### 6.1 Release assets (per version)
+| Asset | Purpose |
+|-|-|
+| `EatLeadRecomp-0.3.0-Setup.exe` | The recommended download. Per-user Inno Setup installer |
+| `EatLeadRecomp-0.3.0-win-x64.zip` | Portable. Contains `portable.txt`. Also the updater's package |
+| `update.json`, `update.json.minisig` | The signed update manifest |
+| `SHA256SUMS`, `SHA256SUMS.minisig` | For people verifying by hand |
+
+### 6.2 Setup.exe (Inno Setup 6)
+- **Why Inno Setup:** it is free (permissive Inno Setup licence), widely used, scriptable from the
+  command line (`ISCC.exe`), and per-user installs are simple. MSIX needs signing and sandboxes
+  file access. WiX is heavier for no gain here.
+- **Install settings:**
+  - Per user: `PrivilegesRequired=lowest`, `DefaultDirName={localappdata}\Programs\EatLeadRecomp`.
+  - **No UAC prompt, ever**, so the updater can write to the folder.
+  - Start Menu shortcut, optional desktop shortcut, "Launch Eat Lead" on the last page.
+  - A fixed `AppId`, so installing a newer Setup over the old one upgrades in place.
+- **Setup does not do the disc install.** The game exe does that on first run (Dan's decision).
+  Setup is only about 40-60 MB of program files.
+- **Uninstaller:** a custom page with two tick boxes:
+  - "Also delete the installed game files (5.5 GB)". It reads the path from `install.toml` and
+    only removes folders that contain our marker.
+  - "Also delete saves and settings" (default **off**).
+
+### 6.3 Runtime prerequisites
+- **VC++ runtime:** the SDK builds the DLL modules (`rexbase`, `rexgpu`, `rexapp`, …) with the
+  dynamic CRT, so the exe needs `vcruntime140.dll`, `vcruntime140_1.dll` and `msvcp140.dll`.
+  - Static CRT (`/MT`) is not an option across those DLL boundaries.
+  - **Ship them app-local** next to the exe, copied from VS 2026's
+    `VC\Redist\MSVC\<ver>\x64\Microsoft.VC*.CRT`. This is allowed under the VS redistributable
+    terms, works for the zip as well, and needs no admin vc_redist install.
+  - The UCRT is part of Windows 10/11.
+- **Other files:**
+  - D3D12 needs Windows 10 1909+ and a D3D12-capable GPU. Vulkan is the fallback via
+    `gpu.driver`.
+  - `dxcompiler.dll` is optional. The SDK only uses it for shader disassembly.
+  - SDL3 and the SDK DLLs come from the build folder.
+  - **Ship SDL's `gamecontrollerdb.txt`** (zlib licence). windows.md shows it is missing today.
+- **Release check:** the release script reads the import tables of every PE file it ships. Any
+  DLL that is neither shipped nor a known Windows system DLL **fails the release**. This catches a
+  missing runtime before players do.
+- Minimum requirements go in the README: Windows 10 1909+ x64 or Windows 11, a D3D12 GPU, about
+  6.5 GB free for the extracted install.
+
+### 6.4 SmartScreen and code signing
+- **Unsigned (the default):**
+  - The downloaded `Setup.exe`, and an exe from an Explorer-extracted zip, carry Mark-of-the-Web.
+  - SmartScreen then shows "Windows protected your PC" until the file builds reputation. The
+    player must click **More info → Run anyway**.
+  - Unsigned reputation is per file hash, so it **resets with every release**.
+  - AV false positives are also likely for an unsigned exe that downloads and replaces itself.
+    Each release can be submitted to Microsoft's WDSI portal.
+  - The in-app updater avoids SmartScreen entirely for updates (no MOTW, see 5.2), so the friction
+    is mainly on the first install.
+- **Signed:**
+  - Reputation builds on the certificate across releases, and warnings fade after enough
+    downloads.
+  - EV certificates no longer skip the reputation stage.
+  - **Every option shows a real legal identity as the publisher**, which ties Dan's name to a
+    binary built from recompiled game code. That is worth thinking about.
+- **Options** (**not verified this session**; check prices and terms when deciding):
+  - **Azure Artifact Signing** (formerly Trusted Signing): about US$10/month. Individual
+    eligibility has been limited by country. Check whether the UK qualifies.
+  - **Certum Open Source Code Signing:** an individual OV certificate for OSS developers, about
+    €50-100/year. Cloud or smart-card key.
+  - **SignPath Foundation** (free for OSS) is **ruled out**. It signs only builds made by trusted
+    CI from public source, and our build needs the XEX.
+- **Recommendation:** launch **unsigned**. README and release notes get a screenshot of the
+  "More info → Run anyway" step. Revisit after the first releases if the friction or AV flags
+  hurt. This is open decision 2.
+
+## 7. Release process
+CI (GitHub Actions) **never sees the XEX or disc.** CI may run:
+- unit tests that don't need generated code: the XDVDFS reader against a tiny synthetic XISO built
+  in the test, manifest parsing, minisign verification with good/bad/tampered vectors, semver
+  compare, the update path allow-list, the journal state machine
+- formatting and docs checks
+Real builds happen locally.
+
+`release/release.ps1 -Version 0.3.0` on the Windows PC, run by Dan. A Linux cross-build is possible
+later (open decision 5).
+1. **Preflight:**
+   - Clean git tree on `main`, and the tag doesn't exist yet.
+   - `CHANGELOG.md` has a `## [0.3.0]` section.
+   - The local `default.xex` SHA-256 matches the expected value (DB6D54B1…8A66), so we never
+     release a build from another XEX.
+2. **Clean build** in a fresh build folder (Release). The version and git hash are injected into
+   a version header and a `VERSIONINFO` resource, so Explorer shows the version.
+3. **Smoke test (optional switch):** run the built exe with `--smoke-test`. It boots to the title
+   loop, exits 0 after N frames, and needs an interactive desktop.
+4. **Stage:** the exe, SDK and SDL DLLs, app-local CRT, `gamecontrollerdb.txt`, `LICENSE`,
+   `THIRD_PARTY_NOTICES.txt` (ReXGlue/Xenia BSD, SDL zlib, ImGui MIT, FFmpeg LGPL, Monocypher, …),
+   `README.txt` and `fixes\`.
+4b. **Audits (any failure aborts):**
+   - **Imports:** every imported DLL is shipped or is a Windows system DLL.
+   - **Content:** no `.xex`, `.iso`, `.rgn` or `.pdb`, no file over a size cap, and **no staged
+     file whose XXH3 matches any entry in the disc manifest**.
+   - The file list matches the previous release, apart from an explicit diff the script prints.
+5. **Package:** the zip (with `portable.txt`), then `ISCC` builds `Setup.exe` from the same staged
+   files. If signing is chosen later, `signtool` signs the exe, DLLs and Setup before hashing.
+6. **Manifest:** generate `update.json` (per-file SHA-256, zip SHA-256, notes from CHANGELOG) and
+   `SHA256SUMS`.
+7. **Sign:** `minisign -S` on `update.json` and `SHA256SUMS`, with the version in the trusted
+   comment.
+   - The secret key is password-protected and stays only on Dan's machine plus an offline backup.
+   - The script asks for the password, so a release can't be cut unattended.
+8. **Archive privately:** PDBs, the map file and build logs go to `D:\matt-hazard\releases\<ver>\`
+   for crash-dump symbolication. **Never uploaded.**
+9. **Publish as draft:** `git tag -s v0.3.0`, then `gh release create v0.3.0 --draft
+   --notes-file <section>` with the assets. Add `--prerelease` for beta versions.
+   - Dan downloads the draft's Setup.exe on a clean Windows user account and checks install,
+     update from the previous version, and rollback.
+   - Then **he** publishes the release and pushes the tag.
+- **Key rotation:** `update.json` may carry `next_key`, signed by the current key. If the key is
+  ever lost, players must download a new release by hand. That is the one unavoidable manual step.
+
+### 7.1 Versioning and changelog
+- **SemVer, `0.x.y` until 1.0.**
+  - 1.0 means the full game is completable, and the installer and updater have been through a few
+    releases.
+  - Minor versions are features (KBM, settings menu). Patch versions are fixes.
+  - Betas are `0.4.0-beta.1`, published as GitHub prereleases. Only the beta channel sees them.
+- `CHANGELOG.md` in Keep a Changelog format (Added / Changed / Fixed). The release script requires
+  the section, which becomes the GitHub release body and `update.json` `notes`. The update prompt
+  shows it.
+- The version appears in the log header and the settings overlay. The full version and git hash
+  are in `--version`.
+
+## 8. Code layout (when implementing)
+- `port/src/launcher/`:
+  - `install_check`, `wizard` (the ImGui pages)
+  - `xdvdfs_reader`, `source_probe` (PS3 / wrong-disc detection), `extractor` (worker, journal)
+  - `disc_manifest` (generated header)
+  - `updater/` (check, verify, apply, rollback; `minisign.cpp` with Monocypher in
+    `port/thirdparty/monocypher/`)
+  - `paths` (AppData, portable)
+- `main.cpp` switches from `REX_TITLE_APP` to `REX_TITLE_APP_MAIN`. That file is shared with the
+  Quit Game worker. Per the roadmap rule, this waits until port/src is free.
+- Repo additions: `release/release.ps1`, `release/setup.iss`, `tools/scripts/disc_manifest.py`,
+  `docs/dumping.md`, `CHANGELOG.md`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`.
+
+## 9. Implementation order
+1. **Spikes (about a day):**
+   - (a) ImGui pages before `LaunchTitle`. The present loop runs without guest frames, but
+     `WaitForFrame` has a 100 ms timeout. Check that the UI isn't stuck at about 10 fps and that
+     D3D12 `BeginPresent` succeeds with no title. A small SDK change might be needed.
+   - (b) Boot from the 7.8 GB ISO via `game_root` on Windows (section 4).
+   - (c) Override `app.root` in `OnConfigure`.
+2. **Paths and `install.toml`, `CheckInstall`, the manifest tool and generated table**, and
+   `--verify`.
+3. **XDVDFS reader, probe and extractor** with resume. Test it against Dan's ISO on this box
+   first. All of this is plain C++ with no window, so it can be unit-tested on Linux.
+4. **Wizard UI**, then a play-test on Windows once Dan is free.
+5. **Updater:** check, verify, apply, rollback. **It must be in the first public release.**
+   Players who install a version without it can never auto-update, so the first release must
+   include at least check-and-notify, and preferably the whole thing.
+6. **Setup.iss, release.ps1 with audits, CHANGELOG, LICENSE.** Then a dry-run release to a
+   **draft** on a private test repo or a draft release, published only on Dan's go.
+7. Later: the mods/fixes overlay mechanism, no-copy mode polish, signing if chosen.
+
+Shader pre-compilation (section 10) slots in as follows:
+- Its SDK spike (10.5, step 1) runs with the spikes in step 1.
+- The recipe tool and cache rebuild (10.5, steps 2-3) come after step 3 (they need the installed
+  files).
+- The progress screen (10.5, step 4) comes with step 4.
+- Shipping the list (10.5, step 5) comes with step 6. It must be in the **first public release**,
+  because the first release is the moment players first see pop-in.
+
+## 10. Shader and pipeline pre-compilation (no pop-in on first play)
+
+### 10.1 The problem, measured
+- Dan sees textures and objects appear late on a fresh install. The cause is pipeline creation.
+- ReXGlue's D3D12 backend runs with `gpu.xenos.async_shader_compilation=true` (the default).
+  When a draw needs a pipeline that isn't ready yet, `D3D12CommandProcessor` **skips the draw**
+  (`command_processor.cpp:2275`, where a `GetD3D12PipelineByHandle` null result means return
+  true). The object is invisible until a background thread has created the pipeline. That is the
+  pop-in.
+- **The SDK keeps two files** in `<cache_root>\shaders\shareable\`:
+  - **`445007EB.xsh`** holds the **guest shader microcode** verbatim, magic `XESH`, as a header
+    plus Xenos ucode dwords for every shader seen. **These are game bytes.**
+  - **`445007EB.<rov|rtv>.d3d12.xpso`**: magic `XEPS`/`DXRO|DXRT`, a version, then
+    `PipelineStoredDescription` records. Each record is an XXH3 description hash plus a
+    `PipelineDescription`: VS/PS ucode hashes, shader modification keys, depth, stencil, blend
+    and cull state, and RT formats (`d3d12/pipeline_cache.h:199-248`).
+  - **The xpso holds no game bytes.** It is hashes and render state, the same category as the disc
+    manifest hashes in section 3.3.
+  - Vulkan keeps its own `.<fbo|fsi>.vk.xpso` next to it.
+- **At startup** (`PipelineCache::InitializeShaderStorage`, called when the title attaches) the
+  SDK:
+  - reads the xpso
+  - reads the xsh and translates the needed shaders
+  - creates **every** stored pipeline on up to N−1 threads, on the command-processor thread, before
+    any guest draw
+- That is why Dan's second run has no pop-in.
+
+**Timings from Dan's logs (RTX 4070 SUPER, `notes/logs/`):**
+
+| Run | Pipelines | Created in | What it means |
+|-|-|-|-|
+| `aniso16-rov` | 744 | **0.51 s** | Warm: the NVIDIA driver's own shader cache already had them |
+| `win-eatlead_003` (rtv path) | 2961 | 0.32 s | Warm, rtv path |
+| `scale2-rov` (resolution scale 2) | 836 | **56.0 s** | Cold: the scale changes the DXBC, so the driver recompiled everything. **The game sat at 1 fps for 56 s with no feedback** |
+
+Translating ucode to DXBC is cheap (576 shaders in 2-25 ms). **The cost is the driver compiling
+DXBC to GPU code.** That depends on the player's GPU and driver, so it can never be shipped.
+It can only be done ahead of play. Three things make the driver compile cold again:
+- a first install
+- a GPU or driver change
+- any setting that changes the translated shaders: resolution scale, `rov`/`rtv`, MSAA, an SDK
+  update that bumps the DXBC translator
+
+### 10.2 What we ship, and what counts as game-derived
+| Item | Content | Ship it? |
+|-|-|-|
+| `.xpso` pipeline list | render state plus ucode hashes | **Yes.** No game bytes, like the disc manifest |
+| `.xsh` shader microcode | verbatim Xenos ucode copied from the disc | **No.** These are game bytes. Rebuild it on the player's PC |
+| Translated DXBC | a translation of game shaders, like the exe is a translation of code | Not needed. The SDK doesn't load DXBC from disk, and translating is ~20 ms anyway |
+| Driver PSO blobs | GPU and driver specific | Can't. They only work on the machine that made them |
+
+**Rebuilding the `.xsh` from the player's own files, checked this session:**
+- I took the 39 shaders in this box's Linux run cache (`port/run/cache/.../445007EB.xsh`) and
+  searched the extracted disc for them (script in this session's scratchpad, not kept).
+- **Every pixel shader occurs byte-for-byte** in the game files:
+  - in `RenderConfig/0000000100000001.rcfg` (the shared render config)
+  - in the map file (`Maps/CE314EA5F3F1F99E.map`)
+  - and two in the XEX image
+- **No vertex shader matches exactly, but each lines up with the file bytes apart from one
+  contiguous run of dwords.**
+  - For example, 17 of 93 dwords differ, at dword indices 13-29. That is the vertex-fetch
+    instruction block.
+  - This is consistent with Xbox 360 D3D patching each vertex shader's fetch instructions (stream,
+    offset, stride, format) when it is bound with a vertex declaration.
+  - A few VS fuzzy matches were noisy (anchor hits in the wrong place). The real tool must check
+    the final hash, not trust the anchor.
+- **So the recipe per shader is:**
+  - the XXH3-64 ucode hash
+  - the type and dword count
+  - the source: a disc-manifest file ID plus byte offset, or the decompressed XEX image via the
+    SDK's public `rex/filesystem/xex.h`
+  - for vertex shaders, a list of `(dword index, XOR delta)` pairs
+- **The XOR deltas reveal nothing without the player's own file.** Shipping them is no more
+  game-derived than the hashes. This is open decision 9.
+- The installer rebuilds each shader, **checks its XXH3-64 against the recipe**, and writes the
+  `.xsh`. Any shader that fails is dropped. Its pipelines then fall back to lazy creation (10.4),
+  which is never worse than today.
+- Size estimate: about 1-3k pipelines × ~90 bytes ≈ 100-270 KB of xpso per render path. A few
+  hundred recipes ≈ 10-30 KB. Both ship as updater-owned files in `<program>\data\shaders\`.
+
+**Collecting the list**
+- **Coverage:** a release's list is the **union** of the xpso files from every play-test session,
+  per render path (`rov`, `rtv`, Vulkan `fbo`/`fsi`). Dan's sessions only reach part of the game,
+  so coverage grows with play-testing.
+  - **Playthrough checklist before 1.0:** every level, every cutscene, every weapon and effect,
+    and the menus.
+- **Tool `tools/scripts/pipeline_list.py`:**
+  - merges xpso files and removes duplicates by description
+  - drops records whose description hash doesn't verify
+  - builds recipes for any new shader hashes from the local play-test `.xsh` plus the extracted
+    disc (both local only)
+  - **drops pipelines whose shaders have no recipe**
+  - prints coverage: pipelines and shaders per path, plus what is new since the last release
+- **Player contributions:** an opt-in **"Export pipeline list"** button in the settings overlay
+  writes the player's xpso. It holds no game bytes, so it is safe to attach to a GitHub issue.
+  - There is no automatic upload.
+  - Submitted files go through the same tool: hash-verified, and limited to shaders we have
+    recipes for, so junk or hostile input can't get into a release.
+- **Versioning:** the xpso header version is
+  `max(PipelineDescription::kVersion, DXBCShaderTranslator::Modification::kVersion)`. A mismatch
+  makes the SDK **discard the file**, including the player's own discovered pipelines.
+  - The release script must assert that the shipped lists' version equals the built SDK's. The
+    exe can print it with `--print-shader-storage-version`.
+  - An SDK upgrade means regenerating the lists. The descriptions themselves usually survive; the
+    tool rewrites the header only when the description layout is unchanged.
+
+### 10.3 "Optimising shaders": when and how
+**Cache preparation** is pure file I/O, about 1-2 s. It runs at the end of the install wizard,
+after every update, and from **Verify game files**:
+1. Rebuild `445007EB.xsh` from the recipe and the installed files, hash-checked.
+   - Keep any shaders already in the player's file. The SDK appends newly seen ucode there during
+     play.
+2. **Merge** the shipped xpso for the current render path into the player's own xpso: the union,
+   deduplicated.
+   - **Never discard pipelines the player discovered.** If the player's file has the wrong
+     version, it is set aside as `.old` and replaced by the shipped list.
+   - Writes are atomic (temp file plus rename).
+3. Write `shaders.state` in the cache folder:
+   - the shipped list hash and the storage version
+   - render path, resolution scale and MSAA
+   - adapter vendor, device ID and UMD driver version (DXGI)
+   - the exe version
+
+**The compile** has to happen in the GPU backend. The SDK creates pipelines only inside
+`InitializeShaderStorage`, on the command-processor thread, when the title attaches.
+- **At launch**, any mismatch in `shaders.state` (or a missing file) means "the driver cache is
+  probably cold". In that case:
+  - Show a full-window ImGui screen titled **"Optimising shaders for your graphics card"**.
+  - Show a progress bar with pipelines done of the total, a time-remaining estimate, and the
+    reason: "First launch", "Game updated", "Graphics driver changed" or "Graphics settings
+    changed".
+  - Keep the guest from running until it finishes, so there's no frozen-at-1-fps window, no audio
+    over a black screen, and no pop-in afterwards.
+- **Time-based safety net:** even when the state matches, the screen appears if pipeline creation
+  is still running after 0.5 s. That covers driver caches cleared by Windows Disk Cleanup or a
+  driver reinstall without a version change. On a warm cache (0.3-0.5 s measured) the player sees
+  nothing.
+- **Settings that change translation** (resolution scale, `render_target_path`, MSAA) are already
+  `kRequiresRestart`. The settings overlay warns: "Changing this re-optimises shaders on the next
+  start (about a minute)".
+- **Where it runs: preferably as the wizard's final page.**
+  - If spike 10.5(1) shows the D3D12 command processor and pipeline cache can be brought up and
+    fed the storage before `LaunchTitle`, the install wizard ends with this page, as Dan asked.
+  - If not, the same screen appears as the first thing after **Play**. To the player it looks
+    like the wizard's last step either way.
+- **Cancel or skip:** a **Skip (may cause brief missing objects)** button. Skipping lets the rest
+  finish in the background with the existing async path. This matters on slow PCs, where the
+  compile can take several minutes.
+
+**SDK changes needed** (small; upstream them to ReXGlue, carry them as a patch until merged):
+- Progress counters: total and created pipelines, plus the phase (translate or create), readable
+  from `IGraphicsSystem`. All the counting already exists in `InitializeShaderStorage`.
+- A way to wait for storage creation before the guest's first command buffer. The call is
+  currently queued with `blocking=false` (`xenos_graphics_driver_base.cpp:194`), and the
+  `blocking` path already exists, so this is mostly plumbing plus a setting.
+- Optional, later: an `ID3D12PipelineLibrary` cache in `shaders/local/` (the SDK's own comment
+  reserves that folder). Warm launches would then skip even the 0.5 s, and launches after a
+  driver-cache wipe would be fast. That is a nice-to-have, not required.
+
+### 10.4 Fallbacks for pipelines not in the list
+After prebuilding, pop-in can only come from descriptions nobody has recorded yet: an unplayed
+corner of the game, or an unusual setting combination. Options:
+1. **Hold the loading screen until the level's pipelines are ready.**
+   - The list gets per-map tags: the map file hash in which each pipeline first appeared, recorded
+     by the collection tool from play-test logs.
+   - A hook at map-load completion waits until that map's tagged pipelines are created, capped at
+     about 15 s.
+   - The hook point is the `LoadComplete` / loading-screen script path in qol-flow.md (c). It
+     shares the hook with the Faster Loading QoL work, so the two must be designed together: one
+     removes the `LoadingMapMinTime` 2 s floor, the other may extend a load.
+   - **Honest limit:** with the full list built at startup, a level's *known* pipelines are
+     already ready, so this hold only matters if startup creation becomes progressive (below).
+     It can't help with pipelines nobody recorded, because a pipeline is only known once a draw
+     asks for it.
+2. **Progressive startup** (pairs with 1):
+   - Create the front-end and menu set first, then let the player reach the menu.
+   - Compile the rest in the background, ordered by the level the save file is on.
+   - Hold the loading screen only if that level's set isn't done.
+   - This brings a cold first launch down from about a minute to seconds, but needs the per-map
+     tags and the SDK progress hooks.
+3. **For genuinely unknown pipelines**, choose between pop-in and a hitch.
+   - `gpu.xenos.async_shader_compilation=false` makes the draw wait for its pipeline: a hitch of
+     tens of milliseconds the first time an effect appears, instead of an invisible object.
+   - Recommendation: keep async on during gameplay (hitches are worse for a shooter), and rely on
+     coverage.
+   - New pipelines are counted and logged, so play-testers can export their list and close the
+     gap. This is open decision 10.
+
+### 10.5 Implementation steps
+1. **SDK spike:**
+   - Can storage creation run before `LaunchTitle`, and report progress?
+   - Does blocking the guest until creation finishes keep the window responsive? Overlays draw
+     from the present thread, which runs independently.
+   - Measure a **cold** compile of the full rov list on Dan's PC: clear the NVIDIA DX cache, or
+     change resolution scale and back. This needs Dan's go-ahead; it's his PC.
+2. **`pipeline_list.py` and the recipe builder.** Validate them on this box:
+   - Rebuild the Linux `.xsh` from the recipe and the disc, then compare.
+   - Then collect Dan's Windows `rov` and `rtv` xpso and xsh from `D:\matt-hazard\run\cache\`
+     **when he OKs touching the PC**. The xsh stays local and is never committed.
+3. **Cache preparation** in the wizard, after updates and in verify, plus `shaders.state`.
+4. **The "Optimising shaders" screen** with skip, the time-based safety net, and the settings
+   warning.
+5. **Release integration:**
+   - lists and recipes go under `<program>\data\shaders\`
+   - the version assertion
+   - a coverage report in the release notes draft
+   - **content audit:** the shipped shader files must not contain any ucode run longer than a few
+     dwords from the disc. The audit checks this directly, by searching the shipped files for
+     every recipe shader's bytes.
+6. Later: per-map tags, progressive startup, loading-screen hold, PSO library.
+
+## Open decisions for Dan
+1. **Licence for the repo.** There is no `LICENSE` file yet. It's needed before the first release.
+   It decides what others may reuse, and it is listed in the shipped notices. A permissive licence
+   (MIT or BSD) matches ReXGlue.
+2. **Code signing:** launch unsigned with click-through instructions (recommended), or pay for
+   Azure Artifact Signing or Certum. Any certificate puts a real name on the binary.
+3. **Data file hash mismatch:** a warning with "Install anyway" (recommended), or a hard block.
+   An unknown `default.xex` is always blocked.
+4. **No-copy ISO mode:** offer it as an advanced option (recommended, if spike 1b passes), make it
+   the default, or leave it out.
+5. **Where releases are built:** Dan's PC only (simple, but it competes with play-testing), or
+   also a cross-build here with clang-cl + xwin. A cross-build is untested and needs its own spike.
+6. **Update check default:** on (recommended, shown on the Done page with an untick box) or off.
+7. **The release exe contains compiled code derived from the XEX.** This is the same model as
+   Unleashed Recompiled, and Dan's decision 1 already accepts it. The rule "never publish
+   generated code" will apply to the generated C++ source, the PDBs and the map files. The release
+   audits enforce that no game data ships. Confirm this reading.
+8. **Setup.exe and zip:** ship both (recommended), or Setup only. The zip costs nothing extra
+   because it is also the update package.
+9. **Shader shipping boundary:**
+   - The pipeline description list (`.xpso`: hashes and render state) is treated like the disc
+     hashes and shipped.
+   - The shader microcode (`.xsh`) is game bytes and is never shipped. It is rebuilt from the
+     player's disc.
+   - The vertex-shader **XOR deltas** in the recipe are meaningless without the player's file.
+   - Confirm all three. The alternative is no recipe at all, meaning a first-launch compile only
+     for shaders the player has already seen, which doesn't fix first-play pop-in.
+10. **Unknown pipelines during play:** keep async (brief invisible objects, recommended) or switch
+    to sync (a brief hitch instead).
+    - Also: should the "Optimising shaders" screen offer **Skip**? (Recommended: yes.)
+    - And is progressive startup (a shorter first launch, at the cost of per-map tagging work)
+      worth doing before 1.0?
+
+## Decisions (Dan, 2026-12-07): all recommendations accepted
+1 MIT licence. 2 ship unsigned, with SmartScreen instructions. 3 hash mismatch: warn plus "Install anyway"; an unknown default.xex is always blocked.
+4 no-copy ISO mode as an advanced option only (if the spike passes). 5 releases built on Dan's PC via a one-command script.
+6 update check on by default (an untick box on the Done page). 7 the reading is confirmed: never publish generated C++, PDBs or map files.
+8 ship both Setup.exe and a zip. 9 ship the pipeline description list and hashes only; never ship microcode.
+10 deferred until notes/shaders.md (ubershaders may supersede it).
