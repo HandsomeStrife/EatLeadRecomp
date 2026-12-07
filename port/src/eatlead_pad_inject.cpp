@@ -23,6 +23,10 @@ using Clock = std::chrono::steady_clock;
 
 constexpr u32 kActivePad = 0x82419364;   // i32, -1 when none
 constexpr u32 kXInputButtons = 4;        // XINPUT_STATE: u32 packet, then u16 wButtons
+constexpr u32 kXInputLeftTrigger = 6;    // then u8 bLeftTrigger, u8 bRightTrigger
+// Script-only pseudo buttons for the triggers (fully pressed), above the 16 XINPUT button bits.
+constexpr u32 kLeftTrigger = 1u << 16;
+constexpr u32 kRightTrigger = 1u << 17;
 
 std::atomic<u32> g_buttons{0};
 std::atomic<int> g_polls{0};
@@ -30,22 +34,24 @@ std::atomic<int> g_polls{0};
 // The debug script (game thread).
 struct Step {
   double at_s;
-  u16 buttons;
+  u32 buttons;
+  int polls;
 };
 std::vector<Step> g_script;
 size_t g_next = 0;
 bool g_parsed = false;
 Clock::time_point g_first_poll{};
 
-u16 ButtonByName(std::string_view name) {
+u32 ButtonByName(std::string_view name) {
   struct Entry {
     std::string_view name;
-    u16 bits;
+    u32 bits;
   };
   static constexpr Entry kButtons[] = {
       {"up", 0x0001},    {"down", 0x0002}, {"left", 0x0004}, {"right", 0x0008},
       {"start", 0x0010}, {"back", 0x0020}, {"lb", 0x0100},   {"rb", 0x0200},
       {"a", 0x1000},     {"b", 0x2000},    {"x", 0x4000},    {"y", 0x8000},
+      {"lt", kLeftTrigger}, {"rt", kRightTrigger},
   };
   for (const Entry& e : kButtons) {
     if (e.name == name) {
@@ -66,13 +72,18 @@ void ParseScript() {
     }
     const std::string item = text.substr(pos, end - pos);
     pos = end + 1;
+    // "secs:button" presses for 2 polls; "secs:button/polls" holds it that long.
     const size_t colon = item.find(':');
-    const u16 bits = colon == std::string::npos ? 0 : ButtonByName(item.substr(colon + 1));
+    const size_t slash = item.find('/');
+    const std::string name =
+        colon == std::string::npos ? std::string() : item.substr(colon + 1, slash - colon - 1);
+    const u32 bits = ButtonByName(name);
     if (bits == 0) {
       REXLOG_WARN("eatlead_debug: pad_script: cannot read '{}'", item);
       continue;
     }
-    g_script.push_back({std::stod(item.substr(0, colon)), bits});
+    const int polls = slash == std::string::npos ? 2 : std::stoi(item.substr(slash + 1));
+    g_script.push_back({std::stod(item.substr(0, colon)), bits, polls});
   }
 }
 
@@ -89,8 +100,10 @@ void RunScript() {
   }
   const double t = std::chrono::duration<double>(now - g_first_poll).count();
   if (g_next < g_script.size() && g_script[g_next].at_s <= t && g_polls.load() <= 0) {
-    REXLOG_INFO("eatlead_debug: pad_script t={:.1f}s press {:04X}", t, g_script[g_next].buttons);
-    PressButtons(g_script[g_next++].buttons);
+    const Step& step = g_script[g_next++];
+    REXLOG_INFO("eatlead_debug: pad_script t={:.1f}s press {:04X}", t, step.buttons);
+    g_buttons = step.buttons;
+    g_polls = step.polls;
   }
 }
 
@@ -124,9 +137,16 @@ REX_MIDASM_HOOK(EatleadPadInject, (u32 state, u32 user)) {
     return;
   }
   u8* b = rex::memory::GuestPtr<u8*>(base, state + kXInputButtons);
-  const u16 buttons = static_cast<u16>((b[0] << 8 | b[1]) | g_buttons.load());
+  const u32 inject = g_buttons.load();
+  const u16 buttons = static_cast<u16>((b[0] << 8 | b[1]) | (inject & 0xFFFF));
   b[0] = static_cast<u8>(buttons >> 8);
   b[1] = static_cast<u8>(buttons);
+  if (inject & kLeftTrigger) {
+    b[kXInputLeftTrigger - kXInputButtons] = 0xFF;
+  }
+  if (inject & kRightTrigger) {
+    b[kXInputLeftTrigger - kXInputButtons + 1] = 0xFF;
+  }
   g_polls.fetch_sub(1);
 }
 REX_MIDASM_AT(EatleadPadInject, 0x820AE72C, before, r29, r30);
