@@ -276,3 +276,36 @@ Building blocks (all found statically; nothing is implemented):
   "only while SkipPending" guards would survive this suite. That's the most important thing to check on Dan's PC: START in the Sonny Tang cutscene
   must still open the pause menu, and Y must close it and show the "Skipping..." screen. The log should show
   `Y in the pause menu → pause menu closed → skipping cinematic … (Y) → skip started`.
+
+## Review fixes (feature/skips, 2026-12-07; notes/review-skips-installer.md section 1)
+- **State machine moved to `port/src/eatlead_cutscenes_logic.h`** (header only, no SDK). The hooks in `eatlead_cutscenes.cpp`
+  only read the game and feed it.
+- **S1 (tests):** the tests are committed, see `port/tests/README.md`.
+  - `run_unit_tests.sh`: 13 state-machine tests.
+  - `headless/skips_suite.sh`: 22 checks.
+  - New runs D/E drive a new game into level 1 with synthetic pad presses. Its opening in-engine cutscene is a real test bed:
+    START pauses, Y closes the menu and skips (`skipping cinematic … (Y)`).
+  - **The reviewer's mutation** (gate hook `if (Enabled())`) now goes red: `D: the skippable gate stays shut until Y` and
+    `E: the skippable gate is never forced without Y` (the gate was forced on every frame).
+  - Note: in this cutscene START itself still pauses with the mutation, because the pause flag stops CinematicSkip before it reads START.
+    The regression hits cutscenes where START doesn't pause, so the test checks the gate itself.
+  - Logic mutations, all KILLED by the unit tests:
+    - ForceSkip without the request
+    - no timeout in the pad poll
+    - no reset in the pad poll when the setting is off
+    - a hitch counting as a pause
+    - hints during the skip
+  - The world tick's reset-when-off is a duplicate of the pad poll's, so mutating it changes nothing (equivalent mutant).
+- **S2:** timeouts are checked first, in both the world tick and the pad poll. A ClosingMenu that didn't close expires after 2 s even in a
+  modal menu loop, and a later unpause can't fire it.
+- **S3:** with the setting off, both hooks reset the machine (state, pending B presses, hints). Turning it back on fires nothing old.
+- **S4:** a gap in the world tick counts as a pause only if it is at least 500 ms long *and* START was pressed just before it
+  (within 250 ms of the last tick). A streaming hitch plus Y does nothing.
+- **S5:** the cine manager pointer must be committed, readable guest memory before `+0xF8` is read. An index above 1 is logged once.
+- **S6:** no hint while a request is in flight, or for the rest of a cutscene once its skip started (retail or ours).
+- **S7:** A really does skip movies. Headless, the synthetic A press 1.5 s+ into `Intro.wmv` returned 2 (skipped), checked in run D.
+  So "A / START  Skip" stays.
+- **Pad injection** (`eatlead_pad_inject.cpp`, new): presses are ORed into the polled XINPUT_STATE at 0x820AE72C. The cutscene hook moved one
+  instruction later, to 0x820AE730 (same r29/r30), so it sees injected presses like real ones. It is used by the tests
+  (`eatlead_debug.pad_script`, debug only) and later by the flow features.
+- Still required before merge: the Windows check in the Sonny Tang cutscene, as the review says.
