@@ -97,6 +97,100 @@ This builds on `notes/graphics.md` (resolution scale, ROV, decal flicker) and `n
 **Shipped-list caveat for the installer worker:** because of finding 2, one shipped `.xpso` per render path covers every scale.
 `shaders.state` should still record the scale, since a scale change means a cold driver compile until 1.3 lands.
 
+### Pipeline precompile: runtime interface (SDK branch `eatlead/pipeline-precompile`, for matt-hazard-installer)
+This is the runtime half of installer.md §10, covering items 1.1 and 1.4 above. The installer owns everything before launch:
+- the shipped list and recipes
+- rebuilding the `.xsh` and merging the shipped `.xpso` into the player's cache
+- `shaders.state` and the decision "this launch is probably cold"
+- the screen's look
+
+The SDK owns creating the pipelines, reporting progress, and holding the game until they're done.
+
+**What changes in the SDK (D3D12, the shipping path):**
+- **The stored pipeline list is created in the background.** Today the command-processor thread creates every stored pipeline before the first guest
+  draw, which is the "black screen with the GPU busy". Now:
+  - Shaders are still translated up front (tens of ms).
+  - The stored pipelines go to the creation worker threads, and the command processor carries on.
+  - Stored pipelines queue at their normal priority. When a guest draw needs one that hasn't started, it's moved to the front of the queue.
+- **A draw whose pipeline is still being created waits a short while** (`gpu.xenos.async_pipeline_wait_ms`, default 10 ms) before it is skipped.
+  That turns most pop-in into a hitch of at most that length. 0 restores the old behaviour (skip at once).
+  - Depth-only pipelines (no pixel shader) stay synchronous, as today: skipping a depth pre-pass could break later passes that test against it.
+- **Optional title hold.** With `gpu.xenos.precompile_hold_title=true`, the title's main thread isn't started until every stored pipeline has been created,
+  or the player skips, or a safety timeout passes (`gpu.xenos.precompile_hold_timeout_s`, default 600, 0 = none).
+  - The window, the present thread and the overlays keep running, so the "Optimising shaders" screen draws normally.
+  - No game logic, audio or FMV runs behind it.
+  - The port sets this to `true` in its built-in defaults.
+- **Vulkan:** gets the same progress reporting and title hold. Its stored pipelines are still created on the command-processor thread, as before,
+  because its async path draws with placeholder pipelines rather than skipping. The Windows build uses D3D12.
+
+**API** (public, `include/rex/gpu/graphics_system.h`; `IGraphicsSystem` goes from version 4 to 5):
+```cpp
+struct PipelinePrecompileProgress {
+  enum class Phase : u8 {
+    kNotStarted,   // no title attached yet, no Xenos driver, or gpu.xenos.store_shaders is off
+    kTranslating,  // reading the .xsh and translating its shaders (tens of ms)
+    kCreating,     // creating the pipelines of the stored .xpso list
+    kDone,         // every stored pipeline has been created or has failed
+  };
+  Phase phase = Phase::kNotStarted;
+  u32 pipelines_total = 0;   // stored pipelines to create; known once kCreating starts
+  u32 pipelines_done = 0;    // created or failed, 0..pipelines_total
+  u32 pipelines_failed = 0;  // creation failures (driver errors), included in pipelines_done;
+                             // draws using them are skipped, as before
+  f64 elapsed_ms = 0.0;      // since kTranslating started; stops at kDone
+  bool title_held = false;   // the title's main thread is waiting for kDone or ReleaseTitleHold
+};
+
+// Snapshot, any thread, cheap (atomics). The intended use: poll it once per frame from the overlay.
+virtual PipelinePrecompileProgress GetPipelinePrecompileProgress() const = 0;
+
+// Calls fn on every phase change, and at most every 50 ms while creating. It runs on a GPU worker
+// thread: copy the value and return, never block or touch the UI from it. The ScopeGuard
+// unregisters it.
+virtual ScopeGuard OnPipelinePrecompileProgress(
+    MoveOnlyFunction<void(const PipelinePrecompileProgress&)> fn) = 0;
+
+// The screen's Skip button: start the title now. Creation goes on in the background, and draws
+// whose pipeline isn't ready use the wait-then-skip rule above. Safe to call at any time, any thread.
+virtual void ReleaseTitleHold() = 0;
+```
+
+**Settings** (`gpu.xenos`, all runtime-safe unless noted):
+
+| Setting | Default (SDK) | Port default | Meaning |
+|-|-|-|-|
+| `precompile_hold_title` | `false` | `true` | Hold the title until the stored pipelines exist (requires restart; read at title launch) |
+| `precompile_hold_timeout_s` | `600` | `600` | Give up holding after this long (0 = never) |
+| `async_pipeline_wait_ms` | `10` | `10` | How long a draw waits for its pipeline before being skipped (0 = skip at once) |
+
+**How the installer screen uses it** (installer.md §10.3; the port's settings overlay draws it):
+1. At title launch, if `shaders.state` says the cache is probably cold, or as soon as `elapsed_ms` passes 500 ms while not `kDone` (the time-based safety net),
+   show "Optimising shaders for your graphics card". Otherwise show nothing: a warm cache finishes in under a second.
+2. Each frame: `p = GetPipelinePrecompileProgress()`.
+   - Show `p.pipelines_done / p.pipelines_total`.
+   - Estimate the remaining time as `elapsed_ms / pipelines_done * (total - done)`, once `done` is at least 20.
+   - Show the reason text from `shaders.state`.
+3. **Skip** button → `ReleaseTitleHold()`. Hide the screen when `p.phase == kDone` or `!p.title_held`.
+   - The phase can read `kNotStarted` for up to about 1 s while `title_held` is already true: the GPU thread is still starting.
+     Show "Preparing…" with no bar for that.
+   - `ReleaseTitleHold()` does nothing before the title is held, so offer Skip only while `title_held` is true.
+4. After `kDone`, write the new `shaders.state` (driver version, render path, scale, list hash) so the next launch is known to be warm.
+   - `pipelines_failed > 0` is worth a log line, but not a dialog. Those pipelines failed in the driver, and their draws are skipped,
+     exactly as when the same failure happens in play.
+
+**Guarantees and limits:**
+- `pipelines_total` counts only pipelines from the stored list. Ones discovered during play are not counted, so the bar never runs backwards.
+- With `store_shaders=false` or no cache root, the phase stays `kNotStarted` and the title isn't held.
+- On a warm driver cache the whole thing takes 0.3-1 s on RTV (depthbias.md), so the screen should rarely appear after the first launch.
+
+**Status (2026-12-07):** implemented on the fork's `eatlead/pipeline-precompile` (commit `4b0fee4`), and under independent review.
+- Linux, Vulkan on lavapipe: held, then 51/51 created, then the title started. No hold without the setting or without shader storage.
+  Skip started the title 24 ms after the hold while creation finished in the background.
+- The tracker has unit tests (hold, skip, timeout, stop, concurrent counting), checked by mutation.
+- The D3D12 background creation and draw wait are syntax-checked only so far. The Windows test is next.
+- **Port side:** once the branch is merged into `eatlead/main` and the submodule pin moves, add `gpu.xenos.precompile_hold_title=true`
+  to `kTitleSettingDefaults` in `port/src/main.cpp`, and the screen to the settings overlay.
+
 ---
 
 ## TRACK 2: modern visual techniques
@@ -172,8 +266,27 @@ How Dolphin graphics mods and RPCS3 community patches work, adapted to ReXGlue:
 | `veambient` (reads normal B2, B3, depth B4) | **SSAO, GTAO-lite.** A host compute pass builds a half-res AO texture from Buffer4 depth and Buffer2 normals before the ambient draw. The replacement `veambient` multiplies ambient by it. The camera parameters come from `veViewportToCamera` | **High.** The game has no AO, and its flat ambient is its most dated look | 1-2 w (needs the "extra host texture" hook and a pass inserted before a given shader hash) | medium (halos at depth discontinuities; the G-buffer depth encoding has to be confirmed from a dump) |
 | `vesunlighthiresshadow` / `loresshadow` (CSM) | Better filtering: more-tap Poisson/PCF across cascade fades, blending between cascades, a normal-offset bias. Resolution comes free from host scale | medium-high (soft, stable sun shadows) | 3-5 d per shader family | low-medium (acne; tune the bias) |
 | `*vsm` light variants | Stronger light-bleed reduction (linstep on `veLightBleedBias`) or an EVSM-style warp in the lookup. Full EVSM needs a different moment format, which is guest-controlled, so skip that | medium (removes VSM light bleeding through objects) | 2-4 d | low |
+| `*vsm` light variants: **hard self-shadow line** (seen 2026-12-07) | See "Backlog: VSM self-shadow line" below. Soften the self-shadow terminator: a min-variance floor and a wider `veVarianceBias` lerp, or a few PCF-style taps of the moments in the replacement light shader | medium (a visible artefact on props) | 2-3 d, after T2.3 | low-medium (must not reintroduce bleeding) |
 | `vedownsampleoutput` / `vecolorremap_runtime` | An optional modern tonemap (an AgX or ACES fit) *before* the game's grading LUT, plus an exposure setting | medium; a matter of taste | 2-3 d | medium (changes the art direction, so make it opt-in) |
 | bloom chain | Replace the brightpass and downsample with a 13-tap firefly-resistant downsample (Jimenez 2014), keeping the same targets | fixes shimmer and fireflies at 2x/3x | 3-5 d | low-medium (also see the #1107 threshold in graphics.md) |
+
+#### Backlog: VSM self-shadow line on props (found in the depth-bias A/B, 2026-12-07)
+- **What:** a hard, straight light/dark split across flat faces of props, such as the red TOFU tub lids in the level 1 warehouse
+  (`notes/screens/rtvfix-2x-shadows.png`, local only). It looks like the object shadowing itself with no penumbra.
+- **Ruled out:** present in `rov-1x`, `rov-2x` and `rtvfix-2x` (depthbias.md). So it's not the depth-bias fix, not the 2x scale, and not RTV vs ROV.
+- **Two candidates left:**
+  1. **The original game's look.** VSM gives sharp terminators when a receiver is nearly coplanar with its own occluder and the variance there is
+     tiny. `veVarianceBias` and `veLightBleedBias` are tuned per light, so this may simply be how it looked on a 360.
+  2. **An inaccuracy shared by both Xenia render paths.** For example, the moment render target's format or precision on the host
+     (`k_16_16_FLOAT`, `k_2_10_10_10_FLOAT` or `k_32_32_FLOAT` mapping; both paths share the texture cache and resolve conversion), or how the VSM
+     blur pass samples (filtering of a float format, half-texel offsets).
+- **How to tell which:**
+  - Compare against real-hardware footage of the same spot: a YouTube longplay of level 1 (the warehouse TOFU shelf) at 720p, or a capture card if Dan has one.
+    No Xenia compatibility report exists for 445007EB, and I found no shadow-specific report.
+  - If the real hardware is soft, capture the shadow pass with PIX or RenderDoc on RTV. Check the format of the moment render target, the blur pass's
+    sampler (point vs linear) and the moment values around the terminator, and compare them with what `vespotlightvsm`/`vesunlight*` expect.
+- **Fix route if it's the game's look:** the `*vsm` row in the table above (a shader replacement softening the terminator). If it's an emulation inaccuracy:
+  fix it in the SDK (format mapping or sampler), which then benefits every title.
 
 ### T2.5 Performance on the 4070S at 2x and 3x with ROV
 - **Measured:** 2x ROV holds 60 fps in what Dan played (`scale2-rov` log). **Not measured:** 3x, a heavy firefight, or GPU time per frame.

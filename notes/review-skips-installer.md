@@ -316,3 +316,308 @@ defect with a plausible trigger. **Low** means an edge case, a cosmetic problem,
   `/tmp/claude-1000/-srv-apps-matt-hazard/3e6520bb-f599-430e-9fc6-e36cd30233c8/scratchpad/`.
 - **Skips worktree afterwards:** clean, and the Release binary was rebuilt from the restored source.
 - **Installer:** only the scratch export was ever changed. The worktree in use was never touched.
+
+---
+
+## Re-review: feature/installer at 8d4c77a (2026-12-07)
+
+**Scope:**
+- The fix commit `cab124a` (I1 to I9), on a clean `git archive 8d4c77a` export in this session's
+  scratchpad (`inst2/`). The worktree was not touched.
+- The commit range also carries the updater (`ad66d7a`, `a36fa8b`) and the playtest wizard
+  (`f25463e`). I read those only where the fixes depend on them: I4, and the latched-click code.
+- **The updater itself (download, signature, swap, rollback; about 1,500 lines) is not reviewed
+  here.**
+
+**Build:** clang-20, Debug. **Result: 61 tests, 0 failures.**
+
+### Each finding
+
+- **I1, security: fixed.**
+  - Only manifest files are installed (`install_job.cpp:296`).
+  - `IsSafeName` and `IsSafeRelativePath` are enforced at image open, at manifest parse, and in
+    `ContainedPath` for every target path.
+  - `DeletePartialInstall` no longer replays the journal.
+  - **Does the rule block real disc names?** No:
+    - All 11,271 manifest paths are hex names with ASCII extensions (`Cinematics/00FDECDAA78FB869.cin`).
+    - The longest is 39 characters.
+    - The only other content on a disc is `$SystemUpdate/su…` files, and `$` is allowed.
+    - The bundled manifest goes through the same parser, so any bad manifest name would already
+      fail every test.
+- **I2: fixed.**
+  - The space needed is now the missing or wrong-size manifest files, plus the largest file as room
+    for its `.partial` copy.
+  - The largest file is 0.17 GB, so a fresh install is over-asked by only that.
+  - For a copy install, the repair target defaults to the existing install's path.
+- **I3: fixed.**
+  - Free space is injectable, and the tests drive the refusals.
+  - The space check now runs before the marker is removed, so a refused repair leaves the install
+    recognised.
+  - All three guards that survived last time are now killed (C2 and C3 below, plus the authors'
+    own mutation of `CanStart`).
+- **I4: closed.** The updater now reads the settings and the tick box (`launcher.cpp:127`). That
+  moves the risk into unreviewed code (see the verdict).
+- **I5: fixed, with a caveat (R3).**
+  - "Start over" now opens a Yes/No confirmation.
+  - While the confirmation is open, the only buttons are Yes and No. No other control can move the
+    page on, so the confirmation can't be left set and fire later.
+- **I6: fixed.** A cancelled verify shows "Carry on checking" / "Back to the game". `StartOver`
+  with `verifying_` set falls back to `BackToGame`, so `install.toml` is never deleted.
+- **I7: fixed.**
+  - 200 + 1 + 39 + 8 (`.partial`) = 248, which is under `MAX_PATH`.
+  - The 200 limit counts UTF-8 bytes, so for non-ASCII paths it is stricter than it needs to be.
+    That is the safe direction.
+- **I8: fixed.** The write happens under `mutex_`.
+- **I9: fixed.** `notes/installer.md` records the two deliberate differences from the design.
+
+### New findings
+
+**R1. The space check stats about 11,000 files on the UI thread every 2 seconds (Low/Medium).**
+- **Where:** `install_job.cpp:120`, called from `wizard_model.cpp:211` and `:233`.
+- **What changed:** `BytesStillNeeded` used to read one journal file. It now calls
+  `fs::file_size` on every manifest file at the target.
+- **When it runs:** whenever `Space()` is called on the Options page and the 2-second cache has
+  expired. That happens in `Draw`, on the UI thread.
+- **Failure scenario:**
+  - A repair onto a spinning disk, or onto a drive that Defender scans.
+  - The first pass is a cold scan of 11,000 file entries. That can take seconds, and the launcher
+    freezes on the Options page.
+  - Later passes are warm but still cost tens to hundreds of milliseconds, every 2 seconds, in a UI
+    that already runs at about 10 frames a second.
+- **Not measured:** I had no access to Windows for this review (Dan's PC is out of bounds).
+- **Fix, either:**
+  - compute the space check only when the target or choice changes, not on a timer; or
+  - compute it on the probe's background thread and show "Checking space…" until it is ready.
+
+**R2. One odd name anywhere in an image refuses the whole image (Low).**
+- **Where:** `game_source.cpp:131`. The name check runs on every directory entry at open,
+  including `$SystemUpdate/` entries and files that are not in the manifest. Neither kind is ever
+  installed.
+- **Failure scenario:**
+  - A re-authored or regional dump contains an extra file, for example `aux.dat`.
+  - The player gets "the disc image contains a file with an unusable name".
+  - Every manifest file in that image may be fine.
+- **Likelihood:** low. Real Xbox names are FATX-safe.
+- **Fix:**
+  - At open, refuse only what breaks the reader: `/`, `\`, `.`, `..`, and control characters.
+  - Leave `IsSafeName` to the manifest and to `ContainedPath`. Those already guard every write and
+    delete.
+
+**R3. The stray-click rule drops a quick move-and-click (Low, UI, untested).**
+- **Where:** `latched_dialog.cpp:90`. A latched click now counts only if
+  `HoveredIdPreviousFrame` was the same item.
+- **What it gets right:** it does stop "Start over" falling through to "Yes, delete…". The two
+  have different IDs, so a latched release on the confirmation frame can't land on "Yes".
+- **Failure scenario:**
+  - At about 10 frames a second, a player moves onto "Carry on" and clicks within one frame
+    (100 ms).
+  - The previous frame saw the pointer somewhere else, so the click is lost again. That is the
+    exact case the latch was added to catch.
+  - The cost is a repeated click, not damage, so this fails in the safe direction.
+- **Fix:**
+  - Accept the release if the item is hovered now and the pointer moved less than a few pixels
+    since the latched release (store the release position in `OnInputEvent`).
+  - Or apply the previous-frame rule only to destructive buttons. Either way, test it on the PC.
+
+**R4. "Start over" on a cancelled repair deletes the whole existing install, and the prompt
+doesn't say so (Low, wording).**
+- **What changed:** after I2, a repair copies into `existing_->game_path`. `DeletePartialInstall`
+  then removes every manifest file there.
+- **What the prompt says:** "Delete everything copied so far…". That reads as "the last few
+  minutes", not "your installed game".
+- **Fix:** when the target held a finished install before this run, word it as "Delete the
+  installed game in <folder> and start again?"
+
+**R5. Two containment checks survive mutation (Info).**
+- `ContainedPath`'s component loop (S4) and the use of `ContainedPath` in `TargetPath` (S8) can
+  both be removed with all tests still green.
+- Both duplicate `IsSafeRelativePath`, which every test input already fails. That is acceptable
+  defence in depth.
+- A Windows-only test (`C:x`, `\\?\`, UNC roots) would be the only way to exercise the loop.
+
+### Verdict: feature/installer, fixes `cab124a` - **fixes accepted**
+
+- All nine findings are closed, and every load-bearing guard now has a test that goes red.
+- The security fix holds against my own mutations:
+  - Every name-rule mutation is killed, and so is the manifest filter.
+  - Only the duplicate containment layers survive.
+- None of R1 to R5 blocks a merge. R1 is worth doing before players with hard disks reach the
+  Options page.
+- **The branch as a whole should not merge yet.** At 8d4c77a it also contains the updater: signed
+  downloads that replace the running exe. That is security-sensitive and has had no independent
+  review. Review it on its own before merging, or merge `cab124a`'s milestone-1 part without it.
+
+### Mutation log, installer re-review (all restored, scratch export only)
+
+| # | Mutation | Result |
+|-|-|-|
+| S1 | `IsSafeName` allows `:` | KILLED (3 tests) |
+| S2 | device-name check removed | KILLED |
+| S3 | trailing dot/space allowed | KILLED |
+| S4 | `ContainedPath` component loop removed | SURVIVED (duplicate layer, R5) |
+| S5 | `ContainedPath` skips `IsSafeRelativePath` | KILLED |
+| S6 | image names not checked at open | KILLED |
+| S7 | files outside the manifest copied again | KILLED |
+| S8 | `TargetPath` bypasses `ContainedPath` | SURVIVED (duplicate layer, R5) |
+| S9 | S6 + S7 together | KILLED |
+| C1 | `StartOver` ignores the confirmation | KILLED |
+| C2 | marker removed before the space check | KILLED |
+| C3 | job space check off | KILLED |
+| C4 | long-path check off | KILLED |
+
+Script: `mut_inst2.py` in this session's scratchpad.
+
+---
+
+## Re-review: feature/skips at 2fb9bd2 (2026-12-07)
+
+**Scope:**
+- The commits `68d3fa1`, `b669117` and `2fb9bd2`: the state machine moved to
+  `eatlead_cutscenes_logic.h`, the hooks reworked, `eatlead_pad_inject.cpp` added, and the tests
+  committed under `port/tests/`.
+- The worktree was clean at 2fb9bd2 before I started. It is clean again now, and Release was
+  rebuilt from the restored source (21:57).
+
+### My S1 mutation, re-run
+
+I changed the skippable-gate hook to `if (Enabled())`, rebuilt Release at `-j4`, and ran
+`skips_suite.sh D E`:
+
+| Run | Baseline (unmutated) | Gate mutation |
+|-|-|-|
+| D | 7/7 PASS | **FAIL** "the skippable gate stays shut until Y" (forced on 4 log lines) |
+| E | 3/3 PASS | **FAIL** "the skippable gate is never forced without Y" (10 matches) |
+
+**Confirmed: the mutation now goes red in both runs, as the author says.**
+
+- The author's note is right: in this cutscene, START still pauses even with the mutation.
+  - The logs show `skippable_gate` frozen at 185 while paused, so CinematicSkip doesn't run then.
+  - So my original S1 scenario ("START would skip every cutscene") overstated it for cutscenes that
+    pause on START.
+  - Checking the gate itself is the right test.
+- The same logs show `world_tick` still climbing while paused (969 → 1087 → 1203). So the game
+  pauses by the **latched flag**, not a modal loop, at least here. The S4 modal-gap heuristic is
+  therefore a fallback that this cutscene never exercises.
+
+### Each finding
+
+- **S1: fixed.**
+  - There are 13 unit tests (all pass with clang-20) and headless runs D and E, all committed.
+  - I made 15 mutations to the state machine: 11 KILLED. The 4 survivors are in the log below and
+    in N3.
+- **S2: fixed.**
+  - `ExpireTimeouts` runs first in both hooks, so a ClosingMenu that never closed expires in the pad
+    poll even in a modal loop.
+  - My L2 mutation (the world tick back to the old order) survives, but it is effectively
+    equivalent: the pad poll runs every frame and has already expired the state.
+- **S3: fixed.** Both hooks call `Reset()` when the setting is off, which clears the state, the
+  pending B presses and the hints. L8 is killed.
+- **S4: fixed, for the scenario as I reported it.** A hitch with no START press no longer counts as
+  a pause (L3 is killed). N1 covers the variant that remains.
+- **S5: fixed.**
+  - `Readable()` checks that the pages at both ends of `[manager, +0xFC)` are committed and
+    readable before `+0xF8` is read. That range also covers the `+0xC4` byte.
+  - An index above 1 is logged once.
+  - This prevents faults, not junk values: a freed block in the game's own heap is still
+    committed. That was the point of S5, so it is acceptable.
+- **S6: fixed.** There are no hints while a request is in flight or after this cutscene's skip has
+  started (L6 and L7 are killed).
+- **S7: fixed.** Run D logs `movie Intro returned 2` after a scripted A press, so the "A / START"
+  prompt text is right.
+- **The hook move is correct.**
+  - `EatleadPadInject` is at `0x820AE72C` and `EatleadCutscenePadPoll` at `0x820AE730`.
+  - I checked `eatlead_recomp.8.cpp:1143-1150`: both run right after the `XInputGetState` call
+    (`sub_82268C50`).
+  - r29 (the state) and r30 (the user) are unchanged until after both hooks, so the cutscene hook
+    sees injected presses.
+
+### New findings
+
+**N1. Y pressed during a stall right after START still injects B and forces a skip (Low).**
+- **Where:** `eatlead_cutscenes_logic.h:74`, `:133`.
+- **What I ran:** a probe against the header, `scratchpad/sk2/probe.cpp`. Both cases reproduce:
+  1. **A retail-skippable cutscene:**
+     - START starts the retail skip (`OnSkipStarted`).
+     - A stall of 500 ms or more follows (fast-forward or streaming).
+     - Y pressed during the stall counts as "Y in the pause menu".
+     - B is injected twice, then a forced skip goes pending on a cutscene that is already
+       skipping.
+     - The cause: `skipped_this_cutscene_` only suppresses hints, not the Y request.
+  2. **A latched pause:**
+     - START resumes the game.
+     - A stall follows before the next world tick, so `paused_latched_` is still true.
+     - Y pressed in that window closes "the menu" that is already gone, and skips the cutscene.
+     - The player never pressed Y in the pause menu.
+- **Impact:** a narrow window, and Y does nothing in a cutscene in retail. The main cost is a stray
+  B press and an unrequested skip.
+- **Fix:**
+  - Require `!skipped_this_cutscene_` for the Y request.
+  - Track "the pause menu is open" as: a START that opens it, cleared by the next START, B or
+    unpause. Accept Y only while that is set, rather than inferring it from `paused_latched_` alone.
+
+**N2. In a modal menu, Y in the first 500 ms after START is silently ignored (Info).**
+- Probe H4: Y 330 ms after START leaves the state Idle.
+- This only matters if a menu really is modal, and the level-1 cutscene is not (see above).
+- No change is needed. Mention it in the notes if the modal path is ever seen on hardware.
+
+**N3. Test gaps from the surviving mutants (Low).**
+- **L4, the 500 ms gap requirement removed:** survives, because no test presses START in a cutscene
+  that doesn't pause and then presses Y within 250 ms.
+- **L9, the B press not cleared when a cutscene ends:** survives, because the end of
+  `TestCutsceneEndClears` checks `!forced` in the next cutscene but not `b_polls`. Without the
+  `68d3fa1` fix, a B press could carry into the next cutscene, and nothing would catch it.
+  - My probe H5 shows the current code is correct: 0 leftover B presses.
+  - The fix is to add `Check(g.b_polls == b_before, …)` after the second `Run(3000)`.
+- **L2 and L12:** duplicates of pad-poll logic, so equivalent mutants. No action.
+
+**N4. `eatlead_pad_inject.cpp`: debug script robustness (Low).**
+- **Crash on a bad script:** `std::stod` on a malformed time (`"x:start"`) throws inside a guest
+  hook, so a typo in `--eatlead_debug.pad_script` crashes the game.
+  - It is `kDebugOnly`, but runs D and E use it on the Release binary, so it is live in Release.
+  - Fix: use `std::from_chars`, and log and skip the entry on failure.
+- **Non-atomic pair:** `PressButtons` stores `g_buttons` and `g_polls` as two separate atomics. A
+  poll between the two stores can apply the old buttons. The doc comment says "any thread", so
+  either make it one packed atomic or document it as game-thread only.
+- **Timing dependency:** runs D and E assume fixed seconds from the first poll (a fresh user folder,
+  `LEVEL` timings). On a slower box they may fail spuriously, not because of the code. Note that in
+  `port/tests/README.md`.
+
+### Verdict: feature/skips - **merge after the hardware check**
+
+- S1 to S7 are all closed. The guard I mutated last time is now caught by two independent headless
+  checks, and the state machine has real unit coverage.
+- N1 to N4 are Low. They can follow, though the N1 `!skipped_this_cutscene_` guard is a one-line
+  change worth taking now.
+- **The only gate:** the Windows check already listed. START in the Sonny Tang cutscene must
+  still pause, Y must close the menu and skip, and the log must show
+  `Y in the pause menu → pause menu closed → skipping cinematic … (Y)`.
+- The intro skip is unchanged and still clean.
+
+### Mutation log, skips re-review (all restored)
+
+| Mutation | Result |
+|-|-|
+| Gate hook `if (Enabled())` (headless D+E) | KILLED (D: gate shut until Y; E: gate never forced without Y) |
+| L1 no timeout in the pad poll | KILLED |
+| L2 world tick: timeout after the unpause transition | survived (equivalent: the pad poll expires first) |
+| L3 gap counts as a pause without START | KILLED |
+| L4 START counts without the 500 ms gap | **survived** (N3) |
+| L5 Y accepted while not paused | KILLED |
+| L6 hints while a request is in flight | KILLED |
+| L7 `skipped_this_cutscene_` never set | KILLED |
+| L8 pad poll ignores the setting being off | KILLED |
+| L9 B not cleared at the cutscene end | **survived** (N3) |
+| L10 `ForceSkip` ignores the setting | KILLED |
+| L11 `ForceSkip` ignores the request | KILLED |
+| L12 tick: pending survives the cutscene end | survived (equivalent: the pad poll clears it) |
+| L13 close timeout never fires | KILLED |
+| L14 pending timeout never fires | KILLED |
+| L15 latched pause ignored | KILLED |
+
+- **Scripts:** `mut_skips2.sh` (headless) and `mut_logic.py` (unit, on a scratch copy of the
+  header), plus `sk2/probe.cpp` for N1, N2 and N3. All are in this session's scratchpad.
+- **Worktree:** restored (`cmp` identical, `git status` clean at 2fb9bd2), and Release rebuilt.
+
+---
+
+**Updater security review:** see `notes/review-updater.md` (2026-12-07). Verdict: safe to merge, because the updater stays inert until a release key is committed. Fix V1, the write-ahead swap journal, before the first signed release.
