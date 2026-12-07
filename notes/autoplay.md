@@ -113,3 +113,12 @@ starts loading within the release gap of that press, which is why `wait_for` loo
 `--eatlead.autoplay`, waits for it to exit (kills it after the timeout) and writes `request.done`. Runs use
 `run\user-autoplay` (a copy of `run\user`) so a script that starts a new game never touches Dan's saves, and log to
 `run\logs-autoplay` (screenshots in `run\logs-autoplay\autoplay\`). Take `D:\matt-hazard\tmp\pc.lock` around the run.
+
+## Tested (2026-12-07)
+
+- **Dan's PC (Windows, D3D12, depth-bias SDK):** the example above, 0 failures; screenshots of the logos, title, main
+  menu and level are correct (8:8:8:8, no endian swap, 1280x720 tiled; the frontbuffer address is in the 0xE0000000
+  view).
+- **Linux headless** (`xvfb-run`, `--gpu.driver=null --kernel.headless=true`, as in `notes/codegen.md`): waits, pad
+  presses, both `wait_for`s (boot and the front end map), key, mouse move, click, screenshot and quit; exit 0,
+  0 failures. With the null GPU the screenshot is written but holds no picture.
