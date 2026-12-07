@@ -1015,9 +1015,15 @@ corner of the game, or an unusual setting combination. Options:
     shortcut task.
 - **Wizard, on D3D12 at 1.5x scale:**
   - Preflight found 0 issues.
-  - **"Find my game file..." hung the wizard on Windows.** The picker was called from the title
-    thread, and no dialog ever appeared. Fixed: the picker now runs on the UI thread through
-    `RunSynchronous`, so the SDK parents it to the window and pumps on the right thread.
+  - **"Find my game file..." hung the wizard on Windows.** SDL's picker never appeared, and the
+    wizard waited forever.
+    - Running it on the UI thread didn't help.
+    - Our own `IFileOpenDialog`, owned by the game window, hung inside `Show` in the same way.
+    - With no owner window it works.
+    
+    Fixed: on Windows the launcher shows its own picker (`ShowWindowsPicker`), unowned, on an STA
+    thread of its own, while the wizard keeps drawing. It logs "picker: showing / chosen /
+    closed". Verified: click → dialog → path → Ready page with the real ISO.
   - The pasted-path fallback (More options) worked. The real ISO was accepted, and the copy of
     11,265 files plus verification took about 3 min.
 - **Game:** the next start went straight to the title screen. Start (Enter with `hid.mnk_mode`)
@@ -1035,6 +1041,8 @@ corner of the game, or an unusual setting combination. Options:
     both hung invisibly. The same uninstaller ran normally outside the desktop session (SSH), and
     its GUI had worked at 22:43 before the hang. The last uninstall was run with `/VERYSILENT`.
 - **Automation notes:**
+  - The file dialog's name box is AutomationId 1148, a combo box whose edit has no ValuePattern;
+    paste and press Enter instead.
   - SDL ignores a synthetic click without any mouse movement, so move a pixel while the button is
     held.
   - SDL maps keys by scan code, so send `MapVirtualKey` scan codes.

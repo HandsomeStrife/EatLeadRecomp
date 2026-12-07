@@ -23,6 +23,15 @@
 
 #include <cstdio>
 #include <format>
+#include <future>
+#include <thread>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shobjidl.h>
+#endif
 
 namespace eatlead::launcher {
 
@@ -60,7 +69,70 @@ void ClearOneShot(std::string_view name) {
   }
 }
 
-/** Shows a native picker on the UI thread. Returns an empty path when cancelled. */
+#ifdef _WIN32
+/**
+ * The Windows picker, on a thread of its own (COM needs a single-threaded apartment). SDL's picker
+ * never appeared when the wizard asked for it and left the wizard waiting forever, so this one is
+ * ours and logs each step. Returns an empty path when cancelled.
+ */
+fs::path ShowWindowsPicker(PickRequest request, const fs::path& start) {
+  if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {
+    REXLOG_WARN("launcher: picker: COM didn't start");
+    return {};
+  }
+  fs::path result;
+  IFileOpenDialog* dialog = nullptr;
+  HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+  if (FAILED(hr)) {
+    REXLOG_WARN("launcher: picker: no file dialog ({:#x})", static_cast<uint32_t>(hr));
+  } else {
+    FILEOPENDIALOGOPTIONS options = 0;
+    dialog->GetOptions(&options);
+    options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST;
+    if (request == PickRequest::kImage) {
+      static const COMDLG_FILTERSPEC kFilters[] = {{L"Xbox 360 disc image (*.iso)", L"*.iso"},
+                                                   {L"All files", L"*.*"}};
+      dialog->SetFileTypes(2, kFilters);
+      dialog->SetTitle(L"Choose your Eat Lead disc image");
+      options |= FOS_FILEMUSTEXIST;
+    } else {
+      options |= FOS_PICKFOLDERS;
+      dialog->SetTitle(request == PickRequest::kFolder ? L"Choose the folder that contains default.xex"
+                                                       : L"Choose where to install the game");
+    }
+    dialog->SetOptions(options);
+    if (!start.empty()) {
+      IShellItem* folder = nullptr;
+      if (SUCCEEDED(SHCreateItemFromParsingName(start.c_str(), nullptr, IID_PPV_ARGS(&folder)))) {
+        dialog->SetFolder(folder);
+        folder->Release();
+      }
+    }
+    REXLOG_INFO("launcher: picker: showing");
+    // No owner window: owned by the game's window (whose thread is the SDK's), Show never returned
+    // and no dialog appeared.
+    hr = dialog->Show(nullptr);
+    if (SUCCEEDED(hr)) {
+      IShellItem* item = nullptr;
+      PWSTR path = nullptr;
+      if (SUCCEEDED(dialog->GetResult(&item)) && SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        result = fs::path(path);
+        CoTaskMemFree(path);
+      }
+      if (item) item->Release();
+      REXLOG_INFO("launcher: picker: chosen");
+    } else {
+      REXLOG_INFO("launcher: picker: closed ({:#x})", static_cast<uint32_t>(hr));
+    }
+    dialog->Release();
+  }
+  CoUninitialize();
+  return result;
+}
+#endif
+
+#ifndef _WIN32
+/** Shows SDL's native picker. Returns an empty path when cancelled. */
 fs::path ShowPicker(rex::ui::IUISystem& ui, PickRequest request, const fs::path& start) {
   rex::ui::FileDialogConfig config;
   config.default_location = start;
@@ -88,6 +160,7 @@ fs::path ShowPicker(rex::ui::IUISystem& ui, PickRequest request, const fs::path&
   }
   return chosen->empty() ? fs::path() : chosen->front();
 }
+#endif
 
 /** Runs the wizard until the player presses Play or closes it. Returns the record to launch. */
 std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPaths& paths,
@@ -129,7 +202,27 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
     } else if (request == PickRequest::kReport) {
       dialog.SetReportResult(WriteProblemReportForPlayer(paths, health.detail));
     } else if (request != PickRequest::kNone) {
+#ifdef _WIN32
+      // The picker runs on its own thread while the wizard keeps drawing; picks made meanwhile are
+      // ignored.
+      auto promise = std::make_shared<std::promise<fs::path>>();
+      std::future<fs::path> picked = promise->get_future();
+      std::thread([promise, request, start = last_folder] {
+        promise->set_value(ShowWindowsPicker(request, start));
+      }).detach();
+      bool window_open = true;
+      while (picked.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        if (!app.RunFrame()) {
+          window_open = false;
+          break;
+        }
+        (void)dialog.TakePickRequest();
+      }
+      if (!window_open) break;
+      const fs::path chosen = picked.get();
+#else
       const fs::path chosen = ShowPicker(ui, request, last_folder);
+#endif
       dialog.SuppressLatchedClicks();
       if (!chosen.empty()) last_folder = chosen.parent_path();
       dialog.ApplyPick(request, chosen);
