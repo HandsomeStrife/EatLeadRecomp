@@ -219,3 +219,60 @@ Building blocks (all found statically; nothing is implemented):
 - **Check with Dan first:** does Y already do anything in the pause menu? If it does, pick another free button (X or RB) and say so in the prompt.
 - Effort: about 1.5 days (pause latch + skip trigger + menu close half a day, overlay half a day, testing on the Sonny Tang scene half a day).
   Risk: medium. The menu-close injection is the fragile part; verify it doesn't select a menu item instead.
+- **Dan, 2026-12-07:** Y does nothing in the pause menu, so Y is free and the prompt is "Y  Skip cutscene". Still open: which button resumes
+  from the pause menu (START or B). That is the input the hook injects to close the menu before firing the skip.
+- **Dan, 2026-12-07:** both START and B resume from the pause menu. Inject **B**: it only ever closes the menu, whereas START toggles pause, so
+  a mistimed START could reopen the menu or pause again right after the skip. Design is settled; it is waiting for a go to implement in port/src.
+
+## Implementation (feature/skips, 2026-12-07)
+
+### Settings (all registered, all shown in the settings overlay)
+| Setting | Type / values | Default | When it applies | Description (help text) |
+|-|-|-|-|-|
+| `eatlead.fps` | i32, `30` or `60` | 60 | after a restart (`kRequiresRestart`; was `kLockedInGame`, which refused every in-game write) | Frame rate. 60 runs the engine's own 60 Hz mode; 30 is the original console behaviour |
+| `eatlead.log_frame_stats` | bool | false | immediately | Write ticks per frame, the present interval and fps to the log about once a second |
+| `eatlead.skip_intro` | bool | true | after a restart (the movies only play at boot) | Skip intro movies: boot straight to the title screen without the Legal, D3, VCS/VE and Dolby movies |
+| `eatlead.always_skippable_cutscenes` | bool | true | immediately | Skippable cutscenes: START, then Y in a cutscene; movies skip with A or START |
+| `eatlead_cutscenes.debug_log_hooks_s` | i32, 0-3600 | 0 | immediately, `kDebugOnly` (hidden in Release menus) | Debug: log hook hit counts every N seconds |
+
+### `port/src/eatlead_skip_intro.cpp`
+- `REX_HOOK_RAW(sub_8225D958)` (PlayMovie). With `skip_intro` on, a movie named Legal, D3_Logo, VCS_VE_Logo or Dolby (case-insensitive) returns 1,
+  "played to the end", without opening the file. The "Intro Movies" script then moves to its next node, and the title screen comes up about 1 s after boot
+  instead of about 30 s. Every other movie (Attract, Intro, story movies) plays normally. Each movie that does play is logged with PlayMovie's result.
+- Nothing else sits between boot and the title screen: the world tick starts about 1 s after the four skips.
+
+### `port/src/eatlead_cutscenes.cpp` (+ `.h`)
+- **Movies:** a mid hook at 0x8225D9AC (PlayMovie, after its pause check) forces the `skippable` argument (r17) to 1, so PlayMovie's own skip
+  (A or START, pressed, after 1.5 s) works for every movie. A mid hook at 0x8225DCA4 (the loop's skip check) shows "A / START  Skip" once it's allowed.
+- **In-engine cutscenes** (START, then Y):
+  - a mid hook in the world tick at 0x8225E068 latches "paused" (r11);
+  - a mid hook after each pad poll at 0x820AE72C (r29 = XINPUT_STATE, r30 = user) watches the active pad. It does not touch the XInputGetState wrapper 0x82268C50,
+    which the KBM work owns. When a cutscene is running (`[0x824FA3E8+[0x824FA3F0]*4]+0xF8`) and the game is paused (latched, or no world tick
+    for more than 150 ms), a fresh Y press → OR B into the state for 2 polls (closes the pause menu) → state ClosingMenu → once the world tick reports
+    unpaused → SkipPending;
+  - while SkipPending, mid hooks in CinematicSkip 0x8225F3A8 force the per-cinematic skippable byte (0x8225F434, r11) and the skip input
+    (0x8225F4AC, r11). The game's own 1.5 s minimum stays. The fast-forward starts at 0x8225F520, which logs "skipping cinematic … (Y)" and returns to Idle;
+  - timeouts: the menu must close within 2 s, and the skip must start within 3 s, else it gives up and logs that. Without a request of ours nothing is forced,
+    so START keeps opening the pause menu, and content-skippable cutscenes keep their retail START skip (logged "retail START").
+- **Prompt:** an ImGui dialog (`IUISystem::AddDialog`, no inputs, bottom right). In the pause menu during a cutscene: "Y  Skip cutscene". For 4 s after a
+  cutscene starts or after any button press in it: "START, then Y  Skip cutscene" (or "START  Skip cutscene" for content-skippable ones).
+
+### Verification (Linux, headless, null GPU; scripts in the session scratchpad `skiptest/`)
+- Suite, 12 assertions, all PASS:
+  - defaults: four "skipped movie" lines, no intro movie plays, **Attract still plays** (about 64 s idle), and the world-tick and pad-poll hooks run;
+  - `skip_intro=false`: nothing skipped, Legal plays and returns 1, and with cutscenes on, the retail-unskippable Legal is forced skippable;
+  - both off: Legal keeps `skippable false (retail false)`.
+- Mutation tests, each guard broken, rebuilt and re-run, then restored byte-identical:
+
+  | Mutation | Caught by |
+  |-|-|
+  | drop the `skip_intro` setting check | KILLED (4 checks) |
+  | skip every movie (drop the name filter) | KILLED ("Attract still plays") |
+  | drop the `always_skippable_cutscenes` check in the movie hook | KILLED (2 checks) |
+  | drop the movie forcing | KILLED (1 check) |
+
+- **Not provable headless:** the in-engine path's later stages. The CinematicSkip hooks (skippable gate, trigger, skip started) report 0 hits on the
+  front end, because there is no cinematic. The pause latch and the Y → B → skip sequence need a real cutscene with a pad. Mutating the
+  "only while SkipPending" guards would survive this suite. That's the most important thing to check on Dan's PC: START in the Sonny Tang cutscene
+  must still open the pause menu, and Y must close it and show the "Skipping..." screen. The log should show
+  `Y in the pause menu → pause menu closed → skipping cinematic … (Y) → skip started`.
