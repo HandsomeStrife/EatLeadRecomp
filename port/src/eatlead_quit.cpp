@@ -1,14 +1,16 @@
-// eatlead - "Quit Game" / "Quit to Desktop" menu items and the exit path behind them.
-// See notes/menu-quit.md.
+// eatlead - "Quit Game" (main menu) and "Quit to Desktop" (pause menu), and the exit path behind
+// them. The menu items are data (eatlead_quit_data.cpp); this file serves that data and turns a YES
+// in their confirmation into the game's own quit-to-dashboard exit. See notes/menu-quit.md.
 
 #include "eatlead_quit.h"
 
+#include "eatlead_quit_data.h"
 #include "generated/default/eatlead_funcs.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
-#include <filesystem>
 #include <map>
 #include <span>
 #include <string>
@@ -27,27 +29,34 @@ namespace {
 QuitSettings g_settings;
 
 // Guest addresses, see notes/menu-quit.md.
-constexpr u32 kLaunchData = 0x824F9378;    // char[0x80], read by main after GameMain returns
+constexpr u32 kLaunchData = 0x824F9378;  // char[0x80], passed to XamLoaderLaunchTitle by main
 constexpr char kDashArcade[] = "XLNI_DASH_ARCADE";
-constexpr u32 kConsoleOpOp = 0x0C;         // gcDoConsoleOp: op enum
-constexpr u32 kConsoleOpQuitToDash = 0;    // op 0: launch data = XLNI_DASH_ARCADE, RequestExit
-constexpr char kFrontEndMap[] = "maps\\ce314ea5f3f1f99e.map";
 
 constexpr char kPatchDevice[] = "\\Device\\EatleadPatch";
 constexpr char kPatchLink[] = "patch:";
 
-// Set when the player confirms one of our quit items (gcDoConsoleOp op 0, which only our patched
-// data uses) or the debug quit trigger fires. Read when the title exits.
+// Set when the player says YES to one of our confirmations (or the debug quit fires).
 std::atomic<bool> g_quit_requested{false};
-// Set by the launch hook from what the game actually passes to XamLoaderLaunchTitle.
+// What the game actually passes to XamLoaderLaunchTitle when it ends.
 std::atomic<bool> g_exit_to_dashboard{false};
 
-// Patched files: lower case path relative to the disc root -> guest address of "patch:\<path>".
+// Patched files: lower case disc-relative path -> guest address of "patch:\<path>".
 std::map<std::string, u32> g_redirects;
+u32 g_main_menu_show_dialog_pos = 0;
+
+// Reader streams of the two patched data files, and the objects recognised in them while they load.
+std::atomic<u32> g_front_end_stream{0}, g_game_stream{0};
+std::atomic<u32> g_main_menu_confirm{0}, g_pause_confirm{0}, g_yes_hide{0}, g_no_hide{0};
+enum class Confirm : u8 { kNone, kMainMenu, kPause };
+std::atomic<Confirm> g_confirm{Confirm::kNone};
 
 std::chrono::steady_clock::time_point g_front_end_opened{};
 std::atomic<bool> g_front_end_seen{false};
 bool g_debug_fired = false;
+
+u32 Load32(const u8* base, u32 addr) {
+  return __builtin_bswap32(*reinterpret_cast<const u32*>(base + addr));
+}
 
 std::string ReadGuestString(const u8* base, u32 addr, size_t max_len = 260) {
   std::string out;
@@ -79,10 +88,14 @@ std::string DiscRelative(const std::string& path) {
   return {};
 }
 
-void MarkQuitRequested(const char* source) {
+// What console op 0 ("quit to dashboard") does: launch data = XLNI_DASH_ARCADE, then RequestExit.
+// Runs on the game's main thread, from a hook.
+void QuitGame(PPCContext& ctx, u8* base, const char* source) {
   if (!g_quit_requested.exchange(true)) {
     REXLOG_INFO("eatlead_quit: quit to desktop requested ({})", source);
   }
+  std::memcpy(base + kLaunchData, kDashArcade, sizeof(kDashArcade));
+  sub_82093630(ctx, base);
 }
 
 }  // namespace
@@ -96,65 +109,68 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_exit_to_dashboard = false;
   g_front_end_seen = false;
   g_debug_fired = false;
+  g_front_end_stream = 0;
+  g_game_stream = 0;
+  g_main_menu_confirm = 0;
+  g_pause_confirm = 0;
+  g_yes_hide = 0;
+  g_no_hide = 0;
+  g_confirm = Confirm::kNone;
   g_redirects.clear();
   if (!g_settings.menu_items.Get()) {
     REXLOG_INFO("eatlead_quit: menu items off (eatlead_quit.menu_items=false)");
     return {};
   }
 
-  const std::filesystem::path dir = REX_PATHS().cache_root.Get() / "eatlead_patch";
-  std::error_code ec;
-  if (!std::filesystem::is_directory(dir, ec)) {
-    REXLOG_WARN("eatlead_quit: no patch folder {}", dir.string());
+  // Any failure here leaves the retail menus; the game itself still runs.
+  rex::filesystem::IFileSystem& fs = title.GetFileSystem();
+  auto built = data::Build(fs, REX_PATHS().cache_root.Get() / "eatlead_patch");
+  if (!built) {
+    REXLOG_WARN("eatlead_quit: menu items disabled, {}", built.error().message);
     return {};
   }
-  rex::filesystem::IFileSystem& fs = title.GetFileSystem();
-  if (auto mounted = fs.Mount({kPatchDevice, rex::filesystem::ProviderType::kHostDirectory, dir,
-                               rex::filesystem::MountFlags::kNone, {}});
+  g_main_menu_show_dialog_pos = built->main_menu_show_dialog;
+  if (auto mounted = fs.Mount({kPatchDevice, rex::filesystem::ProviderType::kHostDirectory,
+                               built->dir, rex::filesystem::MountFlags::kNone, {}});
       !mounted) {
-    REXLOG_ERROR("eatlead_quit: cannot mount {}, {}", dir.string(), mounted.error().message);
+    REXLOG_WARN("eatlead_quit: menu items disabled, cannot mount {}: {}", built->dir.string(),
+                mounted.error().message);
     return {};
   }
   if (auto linked = fs.Link(kPatchLink, kPatchDevice); !linked) {
-    REXLOG_ERROR("eatlead_quit: cannot link {}, {}", kPatchLink, linked.error().message);
+    REXLOG_WARN("eatlead_quit: menu items disabled, cannot link {}: {}", kPatchLink,
+                linked.error().message);
     return {};
   }
 
   rex::kernel::GuestMemory& memory = title.GetGuestMemory();
-  for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, ec)) {
-    if (!entry.is_regular_file()) {
-      continue;
-    }
-    std::string rel = std::filesystem::relative(entry.path(), dir).string();
-    for (char& c : rel) {
-      if (c == '/') {
-        c = '\\';
-      }
-    }
+  std::array<std::string, 7> files = {"Maps\\CE314EA5F3F1F99E.map", "Games\\0000000100000001.gam"};
+  size_t n = 2;
+  for (const char* lang : {"eng", "fre", "ger", "ita", "spa"}) {
+    files[n++] = std::string("Games\\") + lang + "\\0000000100000001.loc";
+  }
+  std::map<std::string, u32> redirects;
+  for (const std::string& rel : files) {
     const std::string guest_path = std::string(kPatchLink) + "\\" + rel;
     auto addr = memory.Allocate(0x1000, 0x1000, rex::kernel::GuestProtect::kReadWrite,
                                 rex::kernel::GuestHeap::kSystem);
-    if (!addr) {
-      REXLOG_ERROR("eatlead_quit: guest allocation failed");
-      break;
+    if (!addr || !memory.CopyTo(*addr, std::as_bytes(std::span(guest_path.c_str(),
+                                                                guest_path.size() + 1)))) {
+      REXLOG_WARN("eatlead_quit: menu items disabled, guest allocation failed");
+      return {};
     }
-    if (auto copied = memory.CopyTo(
-            *addr, std::as_bytes(std::span(guest_path.c_str(), guest_path.size() + 1)));
-        !copied) {
-      REXLOG_ERROR("eatlead_quit: cannot write the guest path, {}", copied.error().message);
-      break;
-    }
-    g_redirects[Lower(rel)] = *addr;
-    REXLOG_INFO("eatlead_quit: serving {} from {}", rel, guest_path);
+    redirects[Lower(rel)] = *addr;
   }
+  g_redirects = std::move(redirects);
+  REXLOG_INFO("eatlead_quit: serving patched menu data from {}", built->dir.string());
   return {};
 }
 
 bool ShouldCloseOnTitleExit(rex::kernel::TitleExitReason reason) {
   const bool requested = g_quit_requested.load();
   const bool to_dashboard = g_exit_to_dashboard.load();
-  const bool close = reason == rex::kernel::TitleExitReason::kNormalExit && requested &&
-                     to_dashboard;
+  const bool close =
+      reason == rex::kernel::TitleExitReason::kNormalExit && requested && to_dashboard;
   REXLOG_INFO("eatlead_quit: title exit, reason {} quit_requested {} to_dashboard {} -> {}",
               static_cast<int>(reason), requested, to_dashboard,
               close ? "close the app" : "stock prompt");
@@ -164,13 +180,13 @@ bool ShouldCloseOnTitleExit(rex::kernel::TitleExitReason reason) {
 }  // namespace eatlead::quit
 
 using namespace eatlead::quit;
+namespace qdata = eatlead::quit::data;
 
 // CRT CreateFileA(path, ...). Every disc file the game loads comes through here; patched files are
 // served from the patch: mount instead.
 REX_HOOK_RAW(sub_82268A50) {
-  const std::string path = ReadGuestString(base, ctx.r3.u32);
-  const std::string rel = DiscRelative(path);
-  if (rel == kFrontEndMap && !g_front_end_seen.exchange(true)) {
+  const std::string rel = DiscRelative(ReadGuestString(base, ctx.r3.u32));
+  if (rel == qdata::kFrontEndMap && !g_front_end_seen.exchange(true)) {
     g_front_end_opened = std::chrono::steady_clock::now();
   }
   if (rel.ends_with(".map")) {
@@ -179,22 +195,89 @@ REX_HOOK_RAW(sub_82268A50) {
   }
   if (!rel.empty()) {
     if (auto it = g_redirects.find(rel); it != g_redirects.end()) {
-      REXLOG_INFO("eatlead_quit: {} -> {}", path, ReadGuestString(base, it->second));
+      REXLOG_DEBUG("eatlead_quit: {} -> patch:", rel);
       ctx.r3.u64 = it->second;
     }
   }
   __imp__sub_82268A50(ctx, base);
 }
 
-// gcDoConsoleOp::Execute. Op 0 ("quit to dashboard") is never used by the retail data, only by the
-// items the patch adds, so seeing it means the player confirmed one of them.
-REX_HOOK_RAW(sub_821974D8) {
-  const u32 self = ctx.r3.u32;
-  const u32 op = __builtin_bswap32(*reinterpret_cast<const u32*>(base + self + kConsoleOpOp));
-  if (op == kConsoleOpQuitToDash) {
-    MarkQuitRequested("menu");
+// Opens a data file by path and returns its reader stream. Remembers the streams of the two
+// patched data files so their objects can be found by position while they load.
+REX_HOOK_RAW(sub_82098860) {
+  const std::string rel = DiscRelative(ReadGuestString(base, ctx.r3.u32));
+  __imp__sub_82098860(ctx, base);
+  if (g_redirects.empty()) {
+    return;
   }
-  __imp__sub_821974D8(ctx, base);
+  if (rel == qdata::kFrontEndMap) {
+    g_front_end_stream = ctx.r3.u32;
+  } else if (rel == qdata::kGameData) {
+    g_game_stream = ctx.r3.u32;
+  }
+}
+
+// Creates the next object of a data stream; its type id is at the stream position. Records the
+// objects the confirmations are recognised by.
+REX_HOOK_RAW(sub_82099640) {
+  const u32 slot = ctx.r6.u32;
+  u32 stream = 0;
+  u32 position = 0;
+  if (!g_redirects.empty()) {
+    stream = Load32(base, Load32(base, ctx.r3.u32));
+    position = Load32(base, stream + (Load32(base, stream + 0xC) + 5) * 4) +
+               Load32(base, stream + 0x10);
+  }
+  __imp__sub_82099640(ctx, base);
+  if (stream == 0) {
+    return;
+  }
+  const u32 object = Load32(base, slot);
+  if (stream == g_front_end_stream.load() && position == g_main_menu_show_dialog_pos) {
+    g_main_menu_confirm = object;
+    REXLOG_INFO("eatlead_quit: main menu Quit Game item loaded (confirmation {:08X})", object);
+  } else if (stream == g_game_stream.load()) {
+    if (position == qdata::kGamePauseQuitShowDialog) {
+      g_pause_confirm = object;
+      REXLOG_INFO("eatlead_quit: pause Quit to Desktop item loaded (confirmation {:08X})",
+                  object);
+    } else if (position == qdata::kGameYesNoYesHide) {
+      g_yes_hide = object;
+    } else if (position == qdata::kGameYesNoNoHide) {
+      g_no_hide = object;
+    }
+  }
+}
+
+// gcDoUIShowDialog::Execute. The last dialog shown is the one a DG_YesNo answer belongs to.
+REX_HOOK_RAW(sub_82259630) {
+  const u32 self = ctx.r3.u32;
+  Confirm shown = Confirm::kNone;
+  if (self != 0 && self == g_main_menu_confirm.load()) {
+    shown = Confirm::kMainMenu;
+  } else if (self != 0 && self == g_pause_confirm.load()) {
+    shown = Confirm::kPause;
+  }
+  g_confirm = shown;
+  __imp__sub_82259630(ctx, base);
+}
+
+// gcDoUIHideDialog::Execute. DG_YesNo's YES and NO close it with 1 and 0. YES on one of our
+// confirmations quits. The pause menu's retail YES actions (fade, load the title map) still start,
+// but the level loops end first.
+REX_HOOK_RAW(sub_82259258) {
+  const u32 self = ctx.r3.u32;
+  if (self != 0 && self == g_yes_hide.load()) {
+    const Confirm answered = g_confirm.exchange(Confirm::kNone);
+    if (answered == Confirm::kMainMenu) {
+      QuitGame(ctx, base, "main menu Quit Game");
+    } else if (answered == Confirm::kPause) {
+      QuitGame(ctx, base, "pause Quit to Desktop");
+    }
+  } else if (self != 0 && self == g_no_hide.load()) {
+    g_confirm = Confirm::kNone;
+  }
+  __imp__sub_82259258(ctx, base);
 }
 
 // main's post-GameMain launch (0x82269860(launch_data, flags)): records where the game is going.
@@ -208,18 +291,15 @@ REX_HOOK_RAW(sub_82269860) {
 }
 
 // KeepRunning (0x8209B248), polled by every game loop on the main thread. Hosts the debug triggers,
-// so they run on the game's own thread exactly where a script action would.
+// so they run on the game's own thread like a script action would.
 REX_HOOK_RAW(sub_8209B248) {
   if (!g_debug_fired && g_front_end_seen.load()) {
     const i32 quit_after = g_settings.debug_quit_after_s.Get();
     const i32 relaunch_after = g_settings.debug_relaunch_after_s.Get();
     const auto elapsed = std::chrono::steady_clock::now() - g_front_end_opened;
     if (quit_after > 0 && elapsed >= std::chrono::seconds(quit_after)) {
-      // What console op 0 does: launch data = XLNI_DASH_ARCADE, then RequestExit.
       g_debug_fired = true;
-      MarkQuitRequested("debug_quit_after_s");
-      std::memcpy(base + kLaunchData, kDashArcade, sizeof(kDashArcade));
-      sub_82093630(ctx, base);
+      QuitGame(ctx, base, "debug_quit_after_s");
     } else if (relaunch_after > 0 && elapsed >= std::chrono::seconds(relaunch_after)) {
       // What console op 1 does: RequestExit with the launch data left empty (relaunch).
       g_debug_fired = true;
@@ -228,22 +308,4 @@ REX_HOOK_RAW(sub_8209B248) {
     }
   }
   __imp__sub_8209B248(ctx, base);
-}
-
-// TEMP DEBUG: object reader trace inside the patched widget range.
-REX_HOOK_RAW(sub_82099640) {
-  auto be32 = [&](u32 a) { return __builtin_bswap32(*reinterpret_cast<const u32*>(base + a)); };
-  const u32 reader = ctx.r3.u32;
-  const u32 stream = be32(be32(reader));
-  const u32 tell = be32(stream + (be32(stream + 0xC) + 5) * 4) + be32(stream + 0x10);
-  const bool trace = g_front_end_seen.load() && tell >= 0x647800 && tell < 0x648300;
-  if (trace) {
-    const u32 type = be32(be32(stream + (be32(stream + 0xC) + 5) * 4) + be32(stream + 0x10) - be32(stream + 0x10) + be32(stream + 0x10));
-    (void)type;
-    REXLOG_INFO("eatlead_quit TRACE obj at tell {:08X} stream {:08X} idx {} off {:08X}", tell, stream, be32(stream + 0xC), be32(stream + 0x10));
-  }
-  __imp__sub_82099640(ctx, base);
-  if (trace) {
-    REXLOG_INFO("eatlead_quit TRACE  -> {:08X}", ctx.r3.u32);
-  }
 }

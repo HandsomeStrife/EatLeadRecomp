@@ -84,7 +84,8 @@ endif ()
 rexglue_project(eatlead OUTPUT_DIR generated/default)
 
 # Host sources. src/main.cpp stays on the executable.
-set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_skip_intro.cpp
+set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_quit_data.cpp
+                         src/eatlead_skip_intro.cpp
                          src/eatlead_cutscenes.cpp src/eatlead_pad_inject.cpp
                          src/eatlead_game_state.cpp src/eatlead_load_waits.cpp src/eatlead_focus.cpp
                          src/eatlead_autoplay.cpp src/eatlead_autoplay_script.cpp
