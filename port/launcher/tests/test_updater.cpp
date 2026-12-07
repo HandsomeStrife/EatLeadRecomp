@@ -570,3 +570,24 @@ TEST(updater_v7_short_names_and_devices_are_refused) {
   CHECK(IsAllowedUpdatePath("eatlead.exe"));
   CHECK(IsAllowedUpdatePath("data/shaders~list.bin"));  // A tilde not followed by a digit is fine.
 }
+
+TEST(updater_q1_no_swap_while_an_old_backup_remains) {
+  const auto key = test::SigningKey::Make(26);
+  CheckResult check;
+  Install install = StagedUpdate("q1", key, &check);
+  // A stale backup from an earlier update that can't be removed (here: a folder without write
+  // permission; on Windows, a file another program holds open).
+  const fs::path stale = install.program / ".update" / "backup" / "locked";
+  test::WriteBytes(stale / "eatlead.exe", Bytes("exe 0.0.9"));
+  test::WriteBytes(install.program / ".update" / "backup" / "eatlead.exe", Bytes("exe 0.0.9"));
+  fs::permissions(stale, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
+                  fs::perm_options::remove);
+  auto applied = ApplyStaged(install.context, *check.manifest);
+  fs::permissions(stale, fs::perms::owner_write, fs::perm_options::add);
+  CHECK(!applied.has_value());
+  CHECK(!applied || applied.error().find("backup") != std::string::npos);
+  CHECK(IsVersion1(install));
+  // Nothing was journaled, so a recovery has nothing to "restore".
+  CHECK(FinishPending(install.context).state == StartupState::kNone);
+  CHECK(IsVersion1(install));
+}

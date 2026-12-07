@@ -333,9 +333,16 @@ std::expected<void, std::string> ApplyStaged(const UpdaterContext& context,
       return std::unexpected(std::format("'{}' isn't staged", file.path));
     }
   }
-  // Only one previous version is kept.
+  // Only one previous version is kept. A backup left from before (a virus scanner holding the old
+  // exe, say) would later read as "this step's old file", and recovery would restore it over a
+  // good file: so the swap only starts once it is really gone.
   RemoveQuietly(BackupDir(context));
   RemoveQuietly(context.StateDir() / "discard");
+  if (fs::exists(BackupDir(context), ec)) {
+    return std::unexpected(std::string(
+        "the previous version's backup couldn't be cleared. Close other programs (or restart the PC) "
+        "and try again"));
+  }
 
   Journal journal{"swapping", context.current.ToString(), manifest.version.ToString(), 0, {}};
   if (auto saved = SaveJournal(context, journal); !saved) return saved;
