@@ -3,6 +3,8 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
+#include <optional>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -33,14 +35,22 @@ struct InstallPlan {
   fs::path target;           ///< Copy mode only.
   InstallMode mode = InstallMode::kCopy;
   std::string source_stamp;  ///< Identifies the source for resume.
+  uint64_t headroom = kSpaceHeadroom;  ///< Free space kept on top of what the copy needs.
+  /** Free bytes at a path; empty uses std::filesystem::space. Tests inject a small disk. */
+  std::function<std::optional<uint64_t>(const fs::path&)> free_space;
+  /** Called on the worker after each file is finished. Tests use it to cancel at a known point. */
+  std::function<void()> after_file;
 };
+
+/** Free bytes at a path (or its nearest existing parent), through plan.free_space when set. */
+std::optional<uint64_t> FreeSpace(const InstallPlan& plan, const fs::path& at);
 
 struct InstallReport {
   JobState state = JobState::kIdle;
   std::string error;
   std::vector<std::string> mismatched;  ///< Hash or size differs from every known dump.
   std::vector<std::string> missing;     ///< In the manifest, not in the source.
-  uint64_t extra_files = 0;             ///< In the source, not in the manifest (copied as is).
+  uint64_t extra_files = 0;             ///< In the source, not in the manifest (never copied).
   uint64_t files = 0;
   uint64_t bytes = 0;
   bool resumed = false;
@@ -58,12 +68,18 @@ struct PartialInstall {
 PartialInstall FindPartialInstall(const fs::path& target);
 bool HasInstallMarker(const fs::path& target, std::string* manifest_id = nullptr);
 
-/** Bytes still to copy into target for this source (files the journal lists as done excluded). */
+/**
+ * Disk space a copy into plan.target still needs: the size of every manifest file whose target is
+ * missing or has the wrong size, plus the largest file (it is written as .partial next to the old
+ * one before replacing it). A repair over an existing install needs little more than that one
+ * file. Excludes plan.headroom.
+ */
 uint64_t BytesStillNeeded(const InstallPlan& plan);
 
 /**
- * Deletes what a copy wrote into target: manifest files, .partial files, the journal and the
- * marker, then empty folders. Never anything else, so a folder the player chose keeps their files.
+ * Deletes what a copy wrote into target: the manifest's files and their .partial files (only
+ * paths that stay inside target), the journal and the marker, then folders left empty. Never
+ * anything else, so a folder the player chose keeps their files.
  */
 void DeletePartialInstall(const fs::path& target, const DiscManifest& manifest);
 

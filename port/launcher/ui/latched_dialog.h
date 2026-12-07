@@ -22,6 +22,8 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   bool WantsExclusiveInput() const override { return true; }
   void OnUIEvent(const rex::ui::UIEvent&) override {}
   void OnInputEvent(rex::InputEvent& event) override;
+  /** Drops any latched click or Enter, for the next couple of frames too (after a native picker). */
+  void SuppressLatchedClicks();
 
  protected:
   /** Call first in Draw: takes the latched input for this frame. */
@@ -43,6 +45,7 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   std::atomic<bool> enter_released_{false};
   bool click_this_frame_ = false;
   bool enter_this_frame_ = false;
+  std::atomic<int> suppress_frames_{0};
 };
 
 /** Shared text helpers. */

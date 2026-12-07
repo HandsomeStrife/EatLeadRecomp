@@ -36,21 +36,16 @@ bool IsWithin(const fs::path& child, const fs::path& parent) {
   return true;
 }
 
-fs::path ExistingAncestor(fs::path path) {
-  std::error_code ec;
-  while (!path.empty() && !fs::exists(path, ec)) {
-    if (path == path.parent_path()) break;
-    path = path.parent_path();
-  }
-  return path;
-}
-
 }  // namespace
 
 WizardModel::WizardModel(const DiscManifest& manifest, LauncherPaths paths,
                          std::optional<InstallRecord> existing, HealthReport health)
     : manifest_(manifest), paths_(std::move(paths)), existing_(std::move(existing)) {
   target_choice_ = paths_.DefaultGameDir();
+  // Repairing or re-locating an existing copy goes back to where it was, not to a second copy.
+  if (existing_ && existing_->kind == InstallKind::kCopy && !existing_->game_path.empty()) {
+    target_choice_ = existing_->game_path;
+  }
   switch (health.health) {
     case InstallHealth::kIncomplete:
       if (existing_ && existing_->kind == InstallKind::kCopy) {
@@ -200,6 +195,12 @@ std::string WizardModel::ComputeTargetProblem() const {
   if (!source_path_.empty() && (IsWithin(target, source_path_) || IsWithin(source_path_, target))) {
     return "The install folder can't be inside the folder you're installing from.";
   }
+  // Windows paths past 260 characters fail without long-path support; the deepest game file adds
+  // about 50 (its name plus ".partial").
+  if (PathToUtf8(target).size() > kMaxTargetLength) {
+    return "That folder's location is too long. Choose a folder closer to the top of the drive, "
+           "for example C:\\Games.";
+  }
   if (!CanWriteTo(target)) {
     return "The game can't write to that folder. Choose one in your user folder or on another "
            "drive.";
@@ -216,13 +217,14 @@ SpaceCheck WizardModel::ComputeSpace() const {
   plan.target = EffectiveTarget();
   plan.mode = InstallMode::kCopy;
   plan.source_stamp = SourceStamp();
-  check.needed = BytesStillNeeded(plan) + kSpaceHeadroom;
-  std::error_code ec;
-  const fs::space_info space = fs::space(ExistingAncestor(plan.target), ec);
-  if (ec) return check;
+  plan.headroom = headroom_;
+  plan.free_space = free_space_;
+  check.needed = BytesStillNeeded(plan) + plan.headroom;
+  const auto free = FreeSpace(plan, plan.target);
+  if (!free) return check;
   check.known = true;
-  check.available = space.available;
-  check.enough = space.available >= check.needed;
+  check.available = *free;
+  check.enough = *free >= check.needed;
   return check;
 }
 
@@ -276,6 +278,13 @@ void WizardModel::StartJob() {
   plan.mode = choice_ == InstallChoice::kCopy ? InstallMode::kCopy : InstallMode::kVerify;
   plan.target = plan.mode == InstallMode::kCopy ? EffectiveTarget() : fs::path();
   plan.source_stamp = SourceStamp();
+  plan.headroom = headroom_;
+  plan.free_space = free_space_;
+  if (cancel_after_files_ > 0) {
+    plan.after_file = [this] {
+      if (--cancel_after_files_ == 0 && job_) job_->Cancel();
+    };
+  }
   job_.reset();
   job_ = std::make_unique<InstallJob>(std::move(plan));
   report_ = {};
@@ -320,7 +329,20 @@ void WizardModel::Resume() {
   }
 }
 
+void WizardModel::RequestStartOver() {
+  if (page_ == WizardPage::kCancelled || page_ == WizardPage::kResume) confirming_start_over_ = true;
+}
+
+void WizardModel::CancelStartOver() { confirming_start_over_ = false; }
+
 void WizardModel::StartOver() {
+  // Deleting hours of copying takes two deliberate steps.
+  if (!confirming_start_over_) return;
+  confirming_start_over_ = false;
+  if (verifying_) {
+    BackToGame();  // A verify never copied anything; there's nothing to start over.
+    return;
+  }
   if (choice_ == InstallChoice::kCopy) {
     const fs::path target =
         page_ == WizardPage::kResume ? target_choice_ : EffectiveTarget();
@@ -332,6 +354,14 @@ void WizardModel::StartOver() {
   job_.reset();
   probe_.reset();
   page_ = WizardPage::kWelcome;
+}
+
+void WizardModel::BackToGame() {
+  // A cancelled verify: the install is left exactly as it was.
+  if (!verifying_) return;
+  job_.reset();
+  record_ = *verifying_;
+  finished_ = true;
 }
 
 void WizardModel::AcceptProblems() {

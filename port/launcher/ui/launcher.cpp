@@ -118,6 +118,7 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
       dialog.SetReportResult(WriteProblemReportForPlayer(paths, health.detail));
     } else if (request != PickRequest::kNone) {
       const fs::path chosen = ShowPicker(ui, request, last_folder);
+      dialog.SuppressLatchedClicks();
       if (!chosen.empty()) last_folder = chosen.parent_path();
       dialog.ApplyPick(request, chosen);
     }

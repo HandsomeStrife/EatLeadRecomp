@@ -6,6 +6,7 @@
 #include <string>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 namespace eatlead::launcher {
 
@@ -54,6 +55,11 @@ void LatchedDialog::BeginLatchedFrame(ImGuiIO& io) {
   io.ConfigInputTrickleEventQueue = false;
   click_this_frame_ = missed_click_.exchange(false);
   enter_this_frame_ = enter_released_.exchange(false);
+  if (suppress_frames_ > 0) {
+    --suppress_frames_;
+    click_this_frame_ = false;
+    enter_this_frame_ = false;
+  }
 }
 
 float LatchedDialog::BeginPanel(ImGuiIO& io, const char* id) {
@@ -81,11 +87,22 @@ void LatchedDialog::EndPanel() {
 
 bool LatchedDialog::Clicked(bool imgui_clicked) {
   if (imgui_clicked) return true;
-  if (click_this_frame_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+  // A missed click only counts on an item the pointer was already resting on in the previous
+  // frame, so a stray release (the end of a drag, a double-click in the file picker) can't land on
+  // whatever happens to be under the pointer now.
+  if (click_this_frame_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
+      ImGui::GetItemID() != 0 && ImGui::GetCurrentContext()->HoveredIdPreviousFrame == ImGui::GetItemID()) {
     click_this_frame_ = false;
     return true;
   }
   return false;
+}
+
+void LatchedDialog::SuppressLatchedClicks() {
+  missed_click_ = false;
+  enter_released_ = false;
+  saw_down_ = false;
+  suppress_frames_ = 2;
 }
 
 bool LatchedDialog::Button(const char* label, bool enabled) {

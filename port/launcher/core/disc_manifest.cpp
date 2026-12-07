@@ -6,6 +6,7 @@
 #include <format>
 
 #include "file_io.h"
+#include "safe_path.h"
 
 namespace eatlead::launcher {
 
@@ -113,10 +114,7 @@ std::expected<DiscManifest, std::string> DiscManifest::Parse(std::string_view te
         hashes.remove_prefix(comma == std::string_view::npos ? hashes.size() : comma + 1);
       }
       if (file.hashes.empty() || rest.empty()) return fail("missing hash or path");
-      if (rest.find("..") != std::string_view::npos || rest.front() == '/' ||
-          rest.find('\\') != std::string_view::npos || rest.find(':') != std::string_view::npos) {
-        return fail("path must be relative");
-      }
+      if (!IsSafeRelativePath(rest)) return fail("path must be a plain relative path");
       file.path = std::string(rest);
       manifest.AddFile(std::move(file));
     } else {

@@ -16,6 +16,7 @@
 #include <unordered_set>
 
 #include "hash.h"
+#include "safe_path.h"
 
 namespace eatlead::launcher {
 
@@ -125,9 +126,10 @@ std::expected<std::unique_ptr<DiscImageSource>, std::string> DiscImageSource::Op
         return std::unexpected(std::string("the directory tree is damaged"));
       }
       std::string name(reinterpret_cast<const char*>(entry + 14), name_length);
-      if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
-          name == "." || name == "..") {
-        return std::unexpected(std::format("bad file name '{}' in the image", name));
+      // Names come from an untrusted image: anything that isn't a plain, portable file name
+      // ("C:x", "..", "nul", "a<b") is refused, so no path built from it can leave the target.
+      if (!IsSafeName(name)) {
+        return std::unexpected(std::string("the disc image contains a file with an unusable name"));
       }
       if (left) stack.push_back(uint32_t(left) * 4);
       if (right) stack.push_back(uint32_t(right) * 4);

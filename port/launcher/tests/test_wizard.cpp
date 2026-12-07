@@ -200,6 +200,7 @@ TEST(wizard_cancel_then_start_over_deletes_only_its_files) {
     std::fprintf(stderr, "  (the copy finished before the cancel landed)\n");
     return;
   }
+  wizard.RequestStartOver();
   wizard.StartOver();
   CHECK(wizard.Page() == WizardPage::kWelcome);
   CHECK(fs::exists(target / "keep.txt"));

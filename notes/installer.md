@@ -884,3 +884,41 @@ corner of the game, or an unusual setting combination. Options:
 - **Beta channel:** instead of parsing the GitHub API, a fixed prerelease named `beta-channel`
   carries the current beta's `update.toml`, which the release script updates. Stable reads
   `releases/latest/download/`. A beta-channel client checks both and takes the newer.
+
+### Review fixes (notes/review-skips-installer.md §2), and where the code now differs from the design above
+- **I1 (security).**
+  - Only files listed in the disc manifest are installed. Anything else in an image is counted and
+    skipped.
+  - Names from an image must pass `IsSafeName`, which refuses `C:x`, `..`, Windows-invalid
+    characters, trailing dots and spaces, and device names such as `nul` or `COM1.txt`.
+  - Every target path goes through `ContainedPath`, which must stay inside the install folder.
+  - "Start over" deletes only manifest files (and their `.partial` copies) inside the folder. It
+    no longer replays the journal's paths.
+- **I2.**
+  - Space needed counts only manifest files that are missing or the wrong size, plus the largest
+    file (its `.partial` sits beside the old copy). So a repair over an existing install needs
+    little more than one file.
+  - The wizard targets the existing install for a repair, not a fresh default folder.
+- **I3.**
+  - Free space is injectable (`InstallPlan::free_space`, `WizardModel::SetFreeSpaceProvider`), so
+    tests drive the refusal itself.
+  - The space check now runs *before* the completion marker is removed, so a refused repair leaves
+    the working install recognised.
+- **I4:** the updater landed (`ad66d7a`, `a36fa8b`), so the `updater.*` settings and the update
+  tick box now act.
+- **I5.**
+  - "Start over" takes a second, deliberate confirmation (`RequestStartOver` then `StartOver`).
+  - A latched missed click only counts on an item the pointer rested on the previous frame. Latched
+    input is dropped for two frames after a native file picker closes.
+- **I6:** a cancelled *verify* offers "Carry on checking" or "Back to the game", and never touches
+  `install.toml`.
+- **I7:** install folders longer than 200 characters are refused on the Options page, with a
+  suggestion (Windows MAX_PATH).
+- **I8:** `report_.resumed` is now written under the lock.
+- **I9:**
+  - The startup check deliberately ignores the manifest ID in the marker. A new release that adds
+    known dumps must not force a reinstall; the `default.xex` hash is what matters.
+  - The resume journal is an append-only text log, `.eatlead-install.log` (`D path` / `M path`
+    lines after a header). It is not a rewritten JSON file.
+- **Tests:** each fix has a test in `tests/test_review.cpp`. Reverting each fix (14 mutations) turns
+  its test red.

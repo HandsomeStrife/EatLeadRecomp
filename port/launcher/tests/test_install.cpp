@@ -168,18 +168,19 @@ TEST(install_verify_mode_writes_nothing) {
   CHECK_EQ(report.files, uint64_t(s.manifest.Files().size()));
 }
 
-TEST(install_refuses_when_space_is_short) {
-  // Can't shrink a real disk in a test; check the arithmetic the job and wizard share instead.
+TEST(install_space_needed_counts_what_is_missing) {
+  // The refusal itself is tested in test_review.cpp (review_i3_*), with an injected disk.
   Setup s = MakeSetup("space");
   const fs::path target = test::TempDir("space_target");
-  const uint64_t needed = BytesStillNeeded(CopyPlan(s, target));
-  CHECK_EQ(needed, s.manifest.TotalBytes());
-  // After a partial copy, only the rest is needed.
-  const std::string journal = std::format("eatlead-install 1 {} image:{}\nD Regions/big.rgn\n",
-                                          s.manifest.Id(), s.image->RootStamp());
-  test::WriteBytes(target / kJournalName, {journal.begin(), journal.end()});
-  CHECK_EQ(BytesStillNeeded(CopyPlan(s, target)),
-           s.manifest.TotalBytes() - s.files["Regions/big.rgn"].size());
+  const uint64_t largest = s.files["Regions/big.rgn"].size();
+  // An empty folder: everything, plus room for the largest file's .partial.
+  CHECK_EQ(BytesStillNeeded(CopyPlan(s, target)), s.manifest.TotalBytes() + largest);
+  // Files already in place with the right size don't count again.
+  test::WriteBytes(target / "Regions/big.rgn", s.files["Regions/big.rgn"]);
+  CHECK_EQ(BytesStillNeeded(CopyPlan(s, target)), s.manifest.TotalBytes() - largest + largest);
+  // A file of the wrong size does.
+  test::WriteBytes(target / "Regions/big.rgn", test::Pattern(10, 1));
+  CHECK_EQ(BytesStillNeeded(CopyPlan(s, target)), s.manifest.TotalBytes() + largest);
 }
 
 TEST(delete_partial_install_keeps_the_players_files) {

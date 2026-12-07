@@ -321,11 +321,26 @@ void WizardDialog::DrawFailed() {
 }
 
 void WizardDialog::DrawCancelled() {
+  if (model_.IsVerifying()) {
+    Heading("Checking is paused");
+    Wrapped("Your game is still installed; nothing was changed.");
+    if (BigButton("Carry on checking")) model_.Resume();
+    ImGui::SameLine();
+    if (Button("Back to the game")) model_.BackToGame();
+    return;
+  }
   Heading("Installing is paused");
   Wrapped("What's been copied so far is kept.");
+  if (model_.ConfirmingStartOver()) {
+    Warning("Delete everything copied so far and start again from the beginning?");
+    if (Button("Yes, delete and start over")) model_.StartOver();
+    ImGui::SameLine();
+    if (BigButton("No, keep it")) model_.CancelStartOver();
+    return;
+  }
   if (BigButton("Carry on")) model_.Resume();
   ImGui::SameLine();
-  if (Button("Start over")) model_.StartOver();
+  if (Button("Start over")) model_.RequestStartOver();
   ImGui::SameLine();
   if (Button("Quit")) quit_ = true;
 }
@@ -333,9 +348,16 @@ void WizardDialog::DrawCancelled() {
 void WizardDialog::DrawResume() {
   Heading("Finish installing?");
   Wrapped(std::format("Last time, installing from {} didn't finish.", FileName(model_.SourcePath())));
+  if (model_.ConfirmingStartOver()) {
+    Warning("Delete everything copied so far and start again from the beginning?");
+    if (Button("Yes, delete and start over")) model_.StartOver();
+    ImGui::SameLine();
+    if (BigButton("No, keep it")) model_.CancelStartOver();
+    return;
+  }
   if (BigButton("Carry on")) model_.Resume();
   ImGui::SameLine();
-  if (Button("Start over")) model_.StartOver();
+  if (Button("Start over")) model_.RequestStartOver();
   ImGui::SameLine();
   if (Button("Use a different file")) model_.Back();
 }

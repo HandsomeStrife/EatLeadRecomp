@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <future>
 #include <memory>
 #include <optional>
@@ -33,6 +34,9 @@ enum class WizardPage {
   kResume,      ///< At startup: an earlier copy didn't finish.
   kDone,        ///< Installed and verified: the update tick box and Play.
 };
+
+/** Longest install folder accepted (see TargetProblem). */
+inline constexpr size_t kMaxTargetLength = 200;
 
 enum class InstallChoice {
   kCopy,       ///< Copy into a folder (the default).
@@ -61,6 +65,17 @@ class WizardModel {
   const std::vector<PreflightIssue>& PreflightIssues() const { return preflight_; }
   bool PreflightBlocks() const;
   void ContinueAfterPreflight();
+
+  /** For tests: a pretend disk (free bytes at a path) and the extra space kept free. */
+  void SetFreeSpaceProvider(std::function<std::optional<uint64_t>(const fs::path&)> provider,
+                            uint64_t headroom) {
+    free_space_ = std::move(provider);
+    headroom_ = headroom;
+    cache_.valid = false;
+  }
+
+  /** For tests: the next job cancels itself after this many files. */
+  void CancelAfterFilesForTesting(int files) { cancel_after_files_ = files; }
 
   /** Looks for the game's disc image in these folders in the background. */
   void StartSearch(std::vector<fs::path> folders);
@@ -106,7 +121,13 @@ class WizardModel {
   const InstallJob* Job() const { return job_.get(); }
   void Cancel();
   void Resume();
+  /** "Start over" deletes the copied files: it asks first (RequestStartOver, then StartOver). */
+  void RequestStartOver();
+  void CancelStartOver();
+  bool ConfirmingStartOver() const { return confirming_start_over_; }
   void StartOver();
+  /** After a cancelled verify: back to the game with the install untouched. */
+  void BackToGame();
   void AcceptProblems();
   void Back();
   const InstallReport& Report() const { return report_; }
@@ -142,6 +163,10 @@ class WizardModel {
   InstallReport report_;
 
   bool resume_after_probe_ = false;
+  bool confirming_start_over_ = false;
+  std::atomic<int> cancel_after_files_{0};
+  std::function<std::optional<uint64_t>(const fs::path&)> free_space_;
+  uint64_t headroom_ = kSpaceHeadroom;
   std::optional<InstallRecord> verifying_;
 
   // TargetProblem and Space touch the disk; the UI asks every frame, so they are cached briefly.

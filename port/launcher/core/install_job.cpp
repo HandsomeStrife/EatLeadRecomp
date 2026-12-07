@@ -7,6 +7,8 @@
 
 #include "install_job.h"
 
+#include "safe_path.h"
+
 #include <algorithm>
 #include <format>
 #include <set>
@@ -65,8 +67,15 @@ Journal ReadJournal(const fs::path& target) {
   return journal;
 }
 
-fs::path TargetPath(const fs::path& target, std::string_view relative) {
-  return target / PathFromUtf8(relative);
+/** The file's place under target, or nothing for a path that would leave it. */
+std::optional<fs::path> TargetPath(const fs::path& target, std::string_view relative) {
+  return ContainedPath(target, relative);
+}
+
+fs::path NearestExisting(fs::path path) {
+  std::error_code ec;
+  while (!path.empty() && !fs::exists(path, ec) && path != path.parent_path()) path = path.parent_path();
+  return path;
 }
 
 }  // namespace
@@ -98,50 +107,45 @@ bool HasInstallMarker(const fs::path& target, std::string* manifest_id) {
   return false;
 }
 
+std::optional<uint64_t> FreeSpace(const InstallPlan& plan, const fs::path& at) {
+  const fs::path existing = NearestExisting(at);
+  if (plan.free_space) return plan.free_space(existing);
+  std::error_code ec;
+  const fs::space_info space = fs::space(existing, ec);
+  if (ec) return std::nullopt;
+  return space.available;
+}
+
 uint64_t BytesStillNeeded(const InstallPlan& plan) {
-  Journal journal;
-  if (plan.mode == InstallMode::kCopy) {
-    journal = ReadJournal(plan.target);
-    if (journal.manifest_id != plan.manifest->Id() || journal.source_stamp != plan.source_stamp) {
-      journal = {};
-    }
-  }
+  if (plan.mode != InstallMode::kCopy) return 0;
   uint64_t needed = 0;
+  uint64_t largest = 0;
+  std::error_code ec;
   for (const SourceFile& file : plan.source->Files()) {
-    if (plan.manifest->IsSkipped(file.path)) continue;
-    if (journal.done.contains(ToLowerAscii(file.path))) continue;
-    needed += file.size;
+    if (plan.manifest->IsSkipped(file.path) || !plan.manifest->Find(file.path)) continue;
+    const auto target = TargetPath(plan.target, file.path);
+    if (!target) continue;
+    largest = std::max(largest, file.size);
+    const uint64_t existing = fs::file_size(*target, ec);
+    if (ec || existing != file.size) needed += file.size;
   }
-  return needed;
+  return needed + largest;
 }
 
 void DeletePartialInstall(const fs::path& target, const DiscManifest& manifest) {
   std::error_code ec;
   std::set<fs::path> folders;
-  const auto remove_file = [&](std::string_view relative) {
-    const fs::path path = TargetPath(target, relative);
-    fs::remove(path, ec);
-    fs::path partial = path;
+  const fs::path root = target.lexically_normal();
+  for (const ManifestFile& file : manifest.Files()) {
+    const auto path = TargetPath(target, file.path);
+    if (!path) continue;
+    fs::remove(*path, ec);
+    fs::path partial = *path;
     partial += kPartialSuffix;
     fs::remove(partial, ec);
-    for (fs::path dir = path.parent_path(); dir != target && dir.has_relative_path() &&
-                                            dir.native().size() > target.native().size();
+    for (fs::path dir = path->parent_path(); dir != root && dir.native().size() > root.native().size();
          dir = dir.parent_path()) {
       folders.insert(dir);
-    }
-  };
-  for (const ManifestFile& file : manifest.Files()) remove_file(file.path);
-  // Files the journal recorded that the manifest doesn't know (extras from another dump).
-  if (auto text = ReadTextFile(target / kJournalName)) {
-    std::string_view rest = *text;
-    while (!rest.empty()) {
-      const size_t newline = rest.find('\n');
-      std::string_view line = rest.substr(0, newline);
-      rest.remove_prefix(newline == std::string_view::npos ? rest.size() : newline + 1);
-      if (line.size() > 2 && (line[0] == 'D' || line[0] == 'M') && line[1] == ' ') {
-        const std::string_view relative = line.substr(2);
-        if (relative.find("..") == std::string_view::npos) remove_file(relative);
-      }
     }
   }
   fs::remove(target / kJournalName, ec);
@@ -200,7 +204,16 @@ void InstallJob::AcceptProblems() {
 
 bool InstallJob::CopyOrVerify(const SourceFile& file, const ManifestFile* expected, bool* matched) {
   const bool copy = plan_.mode == InstallMode::kCopy;
-  const fs::path final_path = copy ? TargetPath(plan_.target, file.path) : fs::path();
+  fs::path final_path;
+  if (copy) {
+    const auto contained = TargetPath(plan_.target, file.path);
+    if (!contained) {
+      Fail(std::format("A file in your game copy has an unusable name ({}). Make a new copy of the disc.",
+                       file.path));
+      return false;
+    }
+    final_path = *contained;
+  }
   fs::path partial_path = final_path;
   partial_path += kPartialSuffix;
   FileWriter writer;
@@ -236,8 +249,8 @@ bool InstallJob::CopyOrVerify(const SourceFile& file, const ManifestFile* expect
       const std::string why = LastErrorText();
       writer.Close();
       fs::remove(partial_path, ec);
-      const fs::space_info space = fs::space(plan_.target, ec);
-      if (!ec && space.available < (64u << 20)) {
+      const auto free = FreeSpace(plan_, plan_.target);
+      if (free && *free < (64u << 20)) {
         Fail("The drive ran out of free space. Free up some space (or choose another place to "
              "install), then press Try again. What's already copied is kept.");
       } else {
@@ -273,11 +286,17 @@ void InstallJob::Run() {
   const bool copy = plan_.mode == InstallMode::kCopy;
   std::error_code ec;
 
-  // The work list in read order, with the entry executable last.
+  // The work list in read order, with the entry executable last. Only files the manifest knows
+  // are installed: anything else in a disc image is untrusted and not part of the game.
   std::vector<const SourceFile*> work;
   std::unordered_set<std::string> present;
   for (const SourceFile& file : plan_.source->Files()) {
     if (manifest.IsSkipped(file.path)) continue;
+    if (!manifest.Find(file.path)) {
+      std::lock_guard lock(mutex_);
+      ++report_.extra_files;
+      continue;
+    }
     present.insert(ToLowerAscii(file.path));
     work.push_back(&file);
   }
@@ -299,6 +318,14 @@ void InstallJob::Run() {
   Journal journal;
   FileWriter journal_writer;
   if (copy) {
+    // Space first: a refused copy must leave an existing install as it was.
+    const uint64_t needed = BytesStillNeeded(plan_);
+    if (const auto free = FreeSpace(plan_, plan_.target); free && *free < needed + plan_.headroom) {
+      Fail(std::format("There isn't enough free space. The game needs {:.1f} GB more and the drive has "
+                       "{:.1f} GB free. Free up some space, or choose another place to install.",
+                       (needed + plan_.headroom) / 1e9, *free / 1e9));
+      return;
+    }
     fs::create_directories(plan_.target, ec);
     if (ec) {
       Fail(std::format("Couldn't create '{}': {}", PathToUtf8(plan_.target), ec.message()));
@@ -319,23 +346,14 @@ void InstallJob::Run() {
       journal_writer.Write(header.data(), header.size());
       journal_writer.Sync();
     } else {
-      report_.resumed = true;
+      {
+        std::lock_guard lock(mutex_);
+        report_.resumed = true;
+      }
       if (auto opened = journal_writer.OpenAppend(plan_.target / kJournalName); !opened) {
         Fail(opened.error());
         return;
       }
-    }
-    // Disk space for what's left.
-    uint64_t needed = 0;
-    for (const SourceFile* file : work) {
-      if (!journal.done.contains(ToLowerAscii(file->path))) needed += file->size;
-    }
-    const fs::space_info space = fs::space(plan_.target, ec);
-    if (!ec && space.available < needed + kSpaceHeadroom) {
-      Fail(std::format("There isn't enough free space. The game needs {:.1f} GB and the drive has "
-                       "{:.1f} GB free. Free up some space, or choose another place to install.",
-                       (needed + kSpaceHeadroom) / 1e9, space.available / 1e9));
-      return;
     }
   }
 
@@ -350,8 +368,9 @@ void InstallJob::Run() {
     const ManifestFile* expected = manifest.Find(file->path);
     const std::string key = ToLowerAscii(file->path);
     if (copy && journal.done.contains(key)) {
-      const uint64_t size = fs::file_size(TargetPath(plan_.target, file->path), ec);
-      if (!ec && size == file->size) {
+      const auto target = TargetPath(plan_.target, file->path);
+      const uint64_t size = target ? fs::file_size(*target, ec) : 0;
+      if (target && !ec && size == file->size) {
         bytes_done_ += file->size;
         ++files_done_;
         continue;
@@ -361,11 +380,6 @@ void InstallJob::Run() {
     if (!CopyOrVerify(*file, expected, &matched)) {
       if (cancel_ && state_ == JobState::kRunning) break;
       return;  // Failed; the journal keeps what's done.
-    }
-    if (!expected) {
-      std::lock_guard lock(mutex_);
-      ++report_.extra_files;
-      matched = true;  // Nothing to compare against.
     }
     if (!matched) {
       if (EqualsNoCase(file->path, manifest.Entry())) {
@@ -388,6 +402,7 @@ void InstallJob::Run() {
       }
     }
     ++files_done_;
+    if (plan_.after_file) plan_.after_file();
   }
   journal_writer.Sync();
   journal_writer.Close();
