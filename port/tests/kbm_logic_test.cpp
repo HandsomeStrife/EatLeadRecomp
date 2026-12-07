@@ -159,76 +159,24 @@ void TestRawTurn() {
   Check(Near(at30, at60) && Near(at60, -7.2), "same turn at 30 and 60 fps");
 }
 
-void TestPitchLimiter() {
-  // A game that clamps pitch at +30: the "script" pulls anything above 30 back to 30.
-  auto script = [](double p) { return std::min(p, 30.0); };
-  PitchLimiter lim;
-  double pitch = 25.0;
-  int64_t t = 0;
-  double max_written = 0.0;
-  int frames_over = 0;
-  for (int i = 0; i < 30; ++i, t += 16) {
-    const double written = lim.Apply(pitch, 2.0, t);
-    max_written = std::max(max_written, written);
-    if (written > 30.0 + 1e-6) {
-      ++frames_over;
-    }
-    pitch = script(written);
+void TestPitchTurn() {
+  Check(Near(ApplyPitchTurn(10.0, 2.0), 12.0), "free turn up");
+  Check(Near(ApplyPitchTurn(-10.0, -2.0), -12.0), "free turn down");
+  Check(Near(ApplyPitchTurn(88.0, 5.0), kPitchHardLimit), "stops at straight up");
+  Check(Near(ApplyPitchTurn(-88.0, -5.0), -kPitchHardLimit), "stops at straight down");
+  Check(Near(ApplyPitchTurn(89.0, -5.0), 84.0), "turning away from the stop is free");
+  Check(Near(ApplyPitchTurn(95.0, 1.0), 95.0), "a pitch past the stop is not dragged back");
+  Check(Near(ApplyPitchTurn(-95.0, -1.0), -95.0), "same below");
+  Check(Near(ApplyPitchTurn(95.0, -1.0), 94.0), "from past the stop, turning back is free");
+  Check(Near(ApplyPitchTurn(-95.0, 1.0), -94.0), "same below, turning back up");
+  // The bug Dan hit: the game nudging the pitch each frame must never stop a turn. Simulate a
+  // script that pulls the pitch 0.3 toward a resting -1 every frame while the mouse pushes up.
+  double pitch = -1.0;
+  for (int i = 0; i < 60; ++i) {
+    pitch = ApplyPitchTurn(pitch, 1.0);
+    pitch += (pitch > -1.0 ? -0.3 : 0.3);
   }
-  Check(Near(pitch, 30.0), "rests on the game's limit");
-  Check(frames_over <= 2, "learns the limit after two pull-backs");
-  Check(Near(lim.Upper(t), 30.0), "learned upper limit");
-  // Turning back down is never blocked by the learned upper limit.
-  const double down = lim.Apply(pitch, -5.0, t);
-  Check(Near(down, 25.0), "turning away from the limit is free");
-
-  // The game moved the pitch past the learned limit (new context): pushing on never drags it back.
-  const double beyond = lim.Apply(40.0, 1.0, t);
-  Check(Near(beyond, 40.0), "a pitch the game set beyond the limit is left alone");
-
-  // The same at a lower limit of -20.
-  PitchLimiter low;
-  double lp = -15.0;
-  for (int i = 0; i < 20; ++i) {
-    lp = std::max(low.Apply(lp, -2.0, i * 16), -20.0);
-  }
-  Check(Near(low.Lower(19 * 16), -20.0), "learned lower limit");
-  Check(Near(low.Apply(-30.0, -1.0, 20 * 16), -30.0), "a pitch below the lower limit is left alone");
-
-  // A slow turn the game accepts is never mistaken for a limit.
-  PitchLimiter slow;
-  double sp = 0.0;
-  for (int i = 0; i < 100; ++i) {
-    sp = slow.Apply(sp, 0.02, i * 16);
-  }
-  Check(slow.Upper(100 * 16) == PitchLimiter::kHardLimit && Near(sp, 2.0), "slow turn is free");
-
-  // Recoil: one random kick back while pulling down is not a limit.
-  PitchLimiter recoil;
-  double p = 0.0;
-  t = 0;
-  p = recoil.Apply(p, -1.0, t) + 0.7;  // script kicks up by 0.7
-  t += 16;
-  p = recoil.Apply(p, -1.0, t) + 0.3;  // a different kick
-  t += 16;
-  p = recoil.Apply(p, -1.0, t);
-  Check(recoil.Lower(t) == -PitchLimiter::kHardLimit, "recoil does not become a limit");
-
-  // The hard limit stops a runaway even without the game clamping.
-  PitchLimiter hard;
-  double q = 80.0;
-  for (int i = 0; i < 10; ++i) {
-    q = hard.Apply(q, 5.0, i * 16);
-  }
-  Check(q <= PitchLimiter::kHardLimit, "never past the hard limit");
-  // A learned limit expires once the player stops pushing into it.
-  PitchLimiter expire;
-  double r = 25.0;
-  for (int i = 0; i < 10; ++i) {
-    r = std::min(expire.Apply(r, 2.0, i * 16), 30.0);
-  }
-  Check(Near(expire.Upper(160 + PitchLimiter::kHoldMs + 1), PitchLimiter::kHardLimit),
-        "learned limit expires");
+  Check(pitch > 30.0, "a script pull-back never pins the aim");
 }
 
 }  // namespace
@@ -240,7 +188,7 @@ int main() {
   TestMovement();
   TestMouseStick();
   TestRawTurn();
-  TestPitchLimiter();
+  TestPitchTurn();
   if (g_failures == 0) {
     std::printf("kbm_logic_test: all passed\n");
   }

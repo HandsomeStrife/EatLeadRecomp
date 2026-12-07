@@ -186,77 +186,22 @@ inline Turn MouseToTurn(double dx, double dy, double degrees_per_count, bool zoo
   return {-dx * scale, -dy * scale * (invert_y ? -1.0 : 1.0)};
 }
 
-// The camera script clamps pitch to the game's own limits, which change with context (cover,
-// zoom, turrets). Raw aim writes the pitch before the script runs, so a push past a limit shows up
-// next frame as the script pulling the pitch back toward 0. The limiter learns that limit from the
-// pull-back and holds raw aim to it for a short while, so the camera rests on the limit instead of
-// bouncing off it every frame.
-class PitchLimiter {
- public:
-  static constexpr int64_t kHoldMs = 500;
-  static constexpr double kHardLimit = 89.0;  // never look past straight up or down
-
-  // pitch_now: the camera pitch at the start of this frame, after last frame's script.
-  // Returns the pitch to write for this frame's turn.
-  double Apply(double pitch_now, double turn, int64_t now_ms) {
-    if (wrote_ && last_turn_ != 0.0) {
-      const double pulled = pitch_now - written_;
-      const bool pulled_back = (last_turn_ > 0.0 && pulled < -0.01) ||
-                               (last_turn_ < 0.0 && pulled > 0.01);
-      // A limit holds the pitch at the same value frame after frame; recoil and other script
-      // nudges do not. Two pull-backs to the same pitch confirm a limit.
-      if (pulled_back) {
-        const bool up = last_turn_ > 0.0;
-        double& candidate = up ? upper_candidate_ : lower_candidate_;
-        if (std::fabs(candidate - pitch_now) < 0.05) {
-          (up ? upper_ : lower_) = pitch_now;
-          (up ? upper_until_ms_ : lower_until_ms_) = now_ms + kHoldMs;
-        }
-        candidate = pitch_now;
-      }
-    }
-    double target = pitch_now + turn;
-    double upper = kHardLimit;
-    double lower = -kHardLimit;
-    if (now_ms < upper_until_ms_) {
-      upper = std::min(upper, upper_);
-    }
-    if (now_ms < lower_until_ms_) {
-      lower = std::max(lower, lower_);
-    }
-    // Only stop a turn that goes further past a limit; never drag a pitch the game set back in.
-    if (turn > 0.0 && target > upper) {
-      target = std::max(pitch_now, upper);
-    } else if (turn < 0.0 && target < lower) {
-      target = std::min(pitch_now, lower);
-    }
-    if (turn != 0.0) {
-      written_ = target;
-      wrote_ = true;
-    }
-    last_turn_ = turn;
-    if ((turn > 0.0 && now_ms < upper_until_ms_) || (turn < 0.0 && now_ms < lower_until_ms_)) {
-      // Still pushing into a known limit: keep it alive.
-      (turn > 0.0 ? upper_until_ms_ : lower_until_ms_) = now_ms + kHoldMs;
-    }
-    return target;
+// Raw aim's only pitch stop: never past straight up or down. The game's own limits are left to
+// the camera script, which runs after the write. (A limiter that learned limits from the script
+// pulling the pitch back mistook the camera's normal pitch adjustments for limits and pinned the
+// aim, notes/kbm.md 4.5.) A turn back toward level is never blocked, and a pitch the game set past
+// the stop is never dragged back.
+inline constexpr double kPitchHardLimit = 89.0;
+inline double ApplyPitchTurn(double pitch_now, double turn) {
+  const double target = pitch_now + turn;
+  if (turn > 0.0 && target > kPitchHardLimit) {
+    return std::max(pitch_now, kPitchHardLimit);
   }
-
-  // The limits in force at now_ms (the hard limit when none is learned).
-  double Upper(int64_t now_ms) const { return now_ms < upper_until_ms_ ? upper_ : kHardLimit; }
-  double Lower(int64_t now_ms) const { return now_ms < lower_until_ms_ ? lower_ : -kHardLimit; }
-
- private:
-  bool wrote_ = false;
-  double written_ = 0.0;
-  double last_turn_ = 0.0;
-  double upper_ = kHardLimit;
-  double lower_ = -kHardLimit;
-  double upper_candidate_ = 1e9;
-  double lower_candidate_ = 1e9;
-  int64_t upper_until_ms_ = INT64_MIN / 2;
-  int64_t lower_until_ms_ = INT64_MIN / 2;
-};
+  if (turn < 0.0 && target < -kPitchHardLimit) {
+    return std::min(pitch_now, -kPitchHardLimit);
+  }
+  return target;
+}
 
 // The game's stick angle (0x8209E240): atan2(-x, y) in degrees, wrapped to (-180, 180].
 inline float StickAngle(float x, float y) {

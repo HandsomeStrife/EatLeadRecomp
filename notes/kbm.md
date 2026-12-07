@@ -230,6 +230,17 @@ own script variable (then it must be written there)? Resolve it in Phase 0 by:
   0x821EB0A0 prints `Input.%s( ... )`), so walking the `GetInputHeading`, `CalcHeading`, `UpdateAimAssist` and
   `HandleHPAcceleration` function bodies to the log gives readable script source without writing a `.gam` parser.
 
+### 4.5 Stuck-aim bug in the first raw build (fixed)
+
+The first raw-aim build had a pitch limiter that learned the game's pitch limits from the script pulling the pitch back
+two frames running. The camera script nudges pitch in normal play too, so it "learned" limits such as an upper limit of
+-13.8 deg, then kept them alive while the player pushed into them: the log showed 4177 counts of upward mouse with the
+pitch unchanged. It cleared once the push stopped or zoom moved the pitch, which is the "stuck, then fixed itself" Dan
+saw. The limiter is gone. Raw aim adds each frame's turn to the game's current heading/pitch (never a heading of its own),
+so the script's clamps apply after the write; the only port-side stop is +/-89 deg. The pointer stayed locked throughout
+(not a capture problem). Debug aids kept: a log line whenever the game undoes a raw turn, camera-state switches, and F10
+(with debug_log) dumps the last 120 frames of deltas and angles.
+
 ### 4.4 Tier C (alternative): script-function override
 
 Intercept the evaluation of the script functions `GetInputHeading/GetInputPitch` (return the mouse delta),

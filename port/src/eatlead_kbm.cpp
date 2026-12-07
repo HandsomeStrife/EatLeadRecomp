@@ -292,7 +292,60 @@ struct CameraVarStats {
 };
 std::array<CameraVarStats, 33> g_camera_vars;
 int64_t g_last_debug_log_ms = 0;
-PitchLimiter g_pitch_limiter;  // raw aim, game thread
+// Raw aim diagnostics: what was written last frame, to see what the script did with it.
+struct RawWrite {
+  bool valid = false;
+  f32 heading_before = 0.0f;
+  f32 pitch_before = 0.0f;
+  f32 heading = 0.0f;
+  f32 pitch = 0.0f;
+};
+RawWrite g_last_raw_write;
+
+// The last kHistoryFrames frames of raw aim, dumped to the log by F10 (debug_log), so the frames
+// around a stuck camera can be read back exactly.
+struct FrameRecord {
+  int64_t ms = 0;
+  u32 state = 0;
+  f32 dx = 0.0f;
+  f32 dy = 0.0f;
+  f32 heading_before = 0.0f;
+  f32 heading_after = 0.0f;
+  f32 pitch_before = 0.0f;
+  f32 pitch_after = 0.0f;
+  bool kbm = false;
+  bool locked = false;
+  bool zoom = false;
+};
+constexpr size_t kHistoryFrames = 120;
+std::array<FrameRecord, kHistoryFrames> g_history{};
+size_t g_history_next = 0;
+std::atomic<int> g_marker_requests{0};
+int g_marker_count = 0;
+
+void RecordFrame(const FrameRecord& record) {
+  g_history[g_history_next] = record;
+  g_history_next = (g_history_next + 1) % kHistoryFrames;
+}
+
+void DumpHistory() {
+  ++g_marker_count;
+  REXLOG_INFO("eatlead_kbm: ===== MARKER {} (F10): last {} frames, oldest first =====",
+              g_marker_count, kHistoryFrames);
+  for (size_t i = 0; i < kHistoryFrames; ++i) {
+    const FrameRecord& r = g_history[(g_history_next + i) % kHistoryFrames];
+    if (r.ms == 0) {
+      continue;
+    }
+    REXLOG_INFO("eatlead_kbm: m{} {} st {:08X} kbm {} lock {} zoom {} d ({:.0f},{:.0f}) "
+                "h {:.3f}->{:.3f} p {:.3f}->{:.3f}",
+                g_marker_count, r.ms % 100000, r.state, r.kbm ? 1 : 0, r.locked ? 1 : 0,
+                r.zoom ? 1 : 0, r.dx, r.dy, r.heading_before, r.heading_after, r.pitch_before,
+                r.pitch_after);
+  }
+  REXLOG_INFO("eatlead_kbm: ===== END MARKER {} =====", g_marker_count);
+}
+int64_t g_last_undo_log_ms = 0;
 bool ZoomHeld();
 int64_t g_last_auto_nudge_ms = 0;
 // Heading change per second against mouse x counts, for the sign and gain of the camera.
@@ -326,6 +379,9 @@ class Listener final : public rex::ui::IUIEventListener {
       case Type::kKeyDown:
         if (!event.repeat) {
           Latch(static_cast<u16>(event.key));
+          if (event.key == rex::VirtualKey::kF10 && g_settings.debug_log.Get()) {
+            g_marker_requests.fetch_add(1);
+          }
           if (g_settings.debug_keys.Get()) {
             if (event.key == rex::VirtualKey::kF8) {
               g_debug_nudge_heading.fetch_add(1);
@@ -450,8 +506,7 @@ void LogDebug(u8* base, const Frame& frame) {
   REXLOG_INFO(
       "eatlead_kbm: kbm {} inject {} keys {:04X} lt {} rt {} move {} ({},{}) motion ({:.1f},{:.1f}) "
       "ticks {} polls {}/{}/{}/{} assist_zeroed {} cam {:08X} h {:.2f} p {:.2f} want {:.2f} {:.2f} "
-      "turned {:.2f} deg for {:.0f} counts, pitch {:.2f} for {:.0f} counts, limits {:.1f}..{:.1f} "
-      "zoom {}",
+      "turned {:.2f} deg for {:.0f} counts, pitch {:.2f} for {:.0f} counts, zoom {} pointer {}",
       frame.kbm_active, frame.inject, frame.keys.buttons, frame.keys.left_trigger,
       frame.keys.right_trigger, frame.keys.move, frame.keys.lx, frame.keys.ly, frame.dx, frame.dy,
       frame.ticks, g_pad_polls[0].exchange(0), g_pad_polls[1].exchange(0),
@@ -460,8 +515,8 @@ void LogDebug(u8* base, const Frame& frame) {
       state ? LoadF32(base, state + kCamPitch) : 0.0f,
       state ? LoadF32(base, state + kCamWantedHeading) : 0.0f,
       state ? LoadF32(base, state + kCamWantedPitch) : 0.0f, g_turn_deg, g_turn_counts,
-      g_pitch_deg, g_pitch_counts, g_pitch_limiter.Lower(now), g_pitch_limiter.Upper(now),
-      ZoomHeld());
+      g_pitch_deg, g_pitch_counts, ZoomHeld(),
+      g_pointer_mode == rex::PointerMode::kLocked ? "locked" : "free");
   g_turn_deg = g_turn_counts = g_pitch_deg = g_pitch_counts = 0.0;
   std::string vars;
   for (size_t i = 0; i < g_camera_vars.size(); ++i) {
@@ -518,8 +573,19 @@ void DebugCamera(u8* base) {
 // script runs. The script takes the current heading/pitch as its starting point (phase 0: a
 // one-frame write there persists, notes/kbm.md 4.3), so recoil, cover rotation and the game's
 // pitch clamp still apply on top.
+u32 g_last_camera_state = 0;
+
 void ApplyRawAim(u8* base, const Frame& frame) {
   const u32 state = CameraState(base);
+  if (state != g_last_camera_state) {
+    // The camera keeps a stack of states (zoom, cover and so on push one). The write always goes
+    // to the current one, the same one the camera variables address.
+    if (g_settings.debug_log.Get()) {
+      REXLOG_INFO("eatlead_kbm: camera state {:08X} -> {:08X}", g_last_camera_state, state);
+    }
+    g_last_camera_state = state;
+    g_last_raw_write.valid = false;
+  }
   if (state == 0) {
     return;
   }
@@ -528,8 +594,24 @@ void ApplyRawAim(u8* base, const Frame& frame) {
                   g_settings.zoom_sensitivity.Get(), g_settings.invert_y.Get());
   const f32 heading_now = LoadF32(base, state + kCamHeading);
   const f32 pitch_now = LoadF32(base, state + kCamPitch);
-  // The limiter sees every frame, also still ones, so it knows when a push has ended.
-  const f32 pitch = static_cast<f32>(g_pitch_limiter.Apply(pitch_now, turn.pitch, NowMs()));
+  // Log when the camera script threw last frame's turn away (the angle is back where it was
+  // before the write), so a stuck direction shows up in the log with the numbers.
+  if (g_last_raw_write.valid && g_settings.debug_log.Get()) {
+    const RawWrite& w = g_last_raw_write;
+    const bool heading_undone = w.heading != w.heading_before &&
+                                std::fabs(heading_now - w.heading_before) < 0.001f;
+    const bool pitch_undone =
+        w.pitch != w.pitch_before && std::fabs(pitch_now - w.pitch_before) < 0.001f;
+    const int64_t now = NowMs();
+    if ((heading_undone || pitch_undone) && now - g_last_undo_log_ms >= 200) {
+      g_last_undo_log_ms = now;
+      REXLOG_INFO("eatlead_kbm: raw turn undone by the game: heading {:.2f} -> wrote {:.2f} -> "
+                  "{:.2f}, pitch {:.2f} -> wrote {:.2f} -> {:.2f}",
+                  w.heading_before, w.heading, heading_now, w.pitch_before, w.pitch, pitch_now);
+    }
+  }
+  g_last_raw_write.valid = false;
+  const f32 pitch = static_cast<f32>(ApplyPitchTurn(pitch_now, turn.pitch));
   if (turn.yaw == 0.0 && pitch == pitch_now) {
     return;
   }
@@ -542,6 +624,7 @@ void ApplyRawAim(u8* base, const Frame& frame) {
   StoreF32(base, state + kCamWantedHeading,
            wanted_heading + static_cast<f32>(heading - heading_now));
   StoreF32(base, state + kCamWantedPitch, LoadF32(base, state + kCamWantedPitch) + pitch_delta);
+  g_last_raw_write = {true, heading_now, pitch_now, static_cast<f32>(heading), pitch};
 }
 
 void BuildFrame(u8* base, u32 ticks) {
@@ -623,8 +706,29 @@ void BuildFrame(u8* base, u32 ticks) {
                 frame.kbm_active ? "locked" : "free");
   }
 
+  const u32 record_state = CameraState(base);
+  FrameRecord record;
+  if (g_settings.debug_log.Get() && record_state != 0) {
+    record.ms = NowMs();
+    record.state = record_state;
+    record.dx = frame.dx;
+    record.dy = frame.dy;
+    record.heading_before = LoadF32(base, record_state + kCamHeading);
+    record.pitch_before = LoadF32(base, record_state + kCamPitch);
+    record.kbm = frame.kbm_active;
+    record.locked = g_pointer_mode == rex::PointerMode::kLocked;
+    record.zoom = ZoomHeld();
+  }
   if (frame.kbm_active && RawAim()) {
     ApplyRawAim(base, frame);
+  }
+  if (record.ms != 0) {
+    record.heading_after = LoadF32(base, record_state + kCamHeading);
+    record.pitch_after = LoadF32(base, record_state + kCamPitch);
+    RecordFrame(record);
+  }
+  if (g_marker_requests.exchange(0) > 0) {
+    DumpHistory();
   }
   if (g_settings.debug_keys.Get() || g_settings.debug_auto_nudge.Get()) {
     DebugCamera(base);
