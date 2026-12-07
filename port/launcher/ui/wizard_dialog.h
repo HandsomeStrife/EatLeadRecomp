@@ -71,6 +71,8 @@ class WizardDialog final : public LatchedDialog {
   bool welcome_more_ = false;
   bool options_more_ = false;
   bool show_files_ = false;
+  std::optional<WizardPage> logged_page_;
+  bool logged_found_ = false;
 };
 
 }  // namespace eatlead::launcher

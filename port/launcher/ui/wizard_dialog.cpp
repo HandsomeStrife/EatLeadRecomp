@@ -8,6 +8,8 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <rex/logging/log_category.h>
+
 namespace eatlead::launcher {
 
 namespace {
@@ -102,6 +104,13 @@ bool WizardDialog::Draw(ImGuiIO& io) {
     }
   }
   if (model_.Finished() || quit_) return false;
+  if (model_.Page() != logged_page_ || model_.Found().has_value() != logged_found_) {
+    // Page changes go to the log, so a run can be followed without screenshots.
+    logged_page_ = model_.Page();
+    logged_found_ = model_.Found().has_value();
+    REXLOG_INFO("wizard: page {}{}{}", static_cast<int>(*logged_page_), logged_found_ ? ", game file found" : "",
+                model_.NoticeHeadline().empty() ? "" : ", notice: " + model_.NoticeHeadline());
+  }
   BeginPanel(io, "##eatlead_wizard");
 
   switch (model_.Page()) {

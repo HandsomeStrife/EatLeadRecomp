@@ -96,7 +96,17 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
     model.BeginVerify(*existing);
   } else {
     // First install: say up front if this PC needs something, and look for the game file.
-    if (!existing) model.SetPreflight(Preflight(CollectSystemInfo()));
+    if (!existing) {
+      const SystemInfo system = CollectSystemInfo();
+      for (const GpuInfo& gpu : system.gpus) {
+        REXLOG_INFO("launcher: graphics {} (driver {}, DirectX 12 {})", gpu.name, gpu.DriverText(),
+                    gpu.d3d12 ? "yes" : "no");
+      }
+      std::vector<PreflightIssue> issues = Preflight(system);
+      REXLOG_INFO("launcher: {} ({}), preflight found {} issue(s)", system.os, system.cpu, issues.size());
+      for (const PreflightIssue& issue : issues) REXLOG_WARN("launcher: preflight: {}", issue.headline);
+      model.SetPreflight(std::move(issues));
+    }
     if (health.health == InstallHealth::kNotInstalled) model.StartSearch(DefaultSearchFolders());
   }
   WizardDialog dialog(model);
