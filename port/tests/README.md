@@ -56,7 +56,12 @@ port/tests/headless/autoplay_suite.sh       # all runs, or pass some of: S Q
 | S | a script waiting on `wait_for` for 10 minutes, SIGINT at 25 s | the game closes without being killed, the script is logged as stopped (review A1) |
 | Q | `wait 3`, `quit` | exit code 0 |
 
+```
+port/tests/headless/fov_suite.sh            # V (fov=90) and D (default); see notes/fov-subtitles.md
+```
+
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
-running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a"` presses pad
-buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`). The level path timings assume a fresh
+running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a,70:lt/240"` presses pad
+buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`); `lt`/`rt` are the triggers, `ls_up` and so on
+the sticks, and `/polls` holds a press. The level path timings assume a fresh
 user folder; `EATLEAD_SEED_USER` copies in an existing one.
