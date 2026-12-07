@@ -37,9 +37,10 @@ constexpr u32 kPage = 0x1000;
 // The front end has no minimum load time (its own script says so), so its map opens are not
 // scanned; that keeps the scan out of boot.
 constexpr char kFrontEndMap[] = "maps\\ce314ea5f3f1f99e.map";
-// Where the script data is allocated (both copies at 0xF5D8xxxx / 0xF97Exxxx in the boots measured).
-// Scanned first; the whole address space only if nothing is found there.
-constexpr u64 kLikelyStart = 0xE0000000ull;
+// Where the script data is allocated (both copies at 0xF5D8xxxx / 0xF97Exxxx in every boot measured).
+// Only this range is scanned: it is the physical view, always host mapped, so a page can't be
+// decommitted under the scan. The low virtual heaps are never scanned from the loader thread.
+constexpr u64 kScanStart = 0xE0000000ull;
 
 u32 Be32(const u8* p) {
   u32 v;
@@ -69,10 +70,12 @@ void PatchRange(u64 begin, u64 end, int& found, int& patched) {
         continue;
       }
       const u32 name = addr + i;
-      const u32 end = name + kValueOffset + 4;
-      if (end - addr > kPage &&
-          !Readable(space, end - 1, rex::kernel::kMemoryProtectRead |
-                                        rex::kernel::kMemoryProtectWrite)) {
+      // The value's page must be readable and writable, whether or not the record crosses a page.
+      const u32 value_addr = name + kValueOffset;
+      if (!Readable(space, value_addr, rex::kernel::kMemoryProtectRead |
+                                           rex::kernel::kMemoryProtectWrite) ||
+          !Readable(space, value_addr + 3, rex::kernel::kMemoryProtectRead |
+                                               rex::kernel::kMemoryProtectWrite)) {
         continue;
       }
       const u8* q = space->TranslateVirtual<const u8*>(name);
@@ -94,9 +97,11 @@ void PatchRange(u64 begin, u64 end, int& found, int& patched) {
 int PatchMinLoadTime(const char* when) {
   int found = 0;
   int patched = 0;
-  PatchRange(kLikelyStart, 0xFFFF0000ull, found, patched);
+  PatchRange(kScanStart, 0xFFFF0000ull, found, patched);
   if (found == 0) {
-    PatchRange(0x10000, kLikelyStart, found, patched);
+    REXLOG_WARN("eatlead: load_waits: LoadingMapMinTime not found ({}), tried again at the next map",
+                when);
+    return 0;
   }
   REXLOG_INFO("eatlead: load_waits: LoadingMapMinTime ({}): {} copies, {} set from 2.0 to 0", when,
               found, patched);
