@@ -41,6 +41,9 @@ class EatleadSettings final : public rex::SettingOwner {
   REX_SETTING(bool, no_save_message_hold, true,
               "Faster saves: drop the 1 second the game holds the saving message after the save "
               "is done");
+  REX_SETTING(bool, pause_on_focus_loss, true,
+              "Pause when the window loses focus: opens the game's pause menu when you switch to "
+              "another window during play. Muting is the separate apu.mute_unfocused setting");
 };
 
 EatleadSettings& Settings();
