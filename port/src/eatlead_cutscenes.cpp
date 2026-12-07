@@ -182,8 +182,9 @@ class SkipPrompt final : public rex::ui::DialogBase {
         break;
     }
     const float margin = io.DisplaySize.y * 0.05f;
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - margin, io.DisplaySize.y - margin),
-                            ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+    // Bottom-centre: the SDK's achievement toasts sit bottom-right, and pausing unlocks one.
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - margin),
+                            ImGuiCond_Always, ImVec2(0.5f, 1.0f));
     ImGui::SetNextWindowBgAlpha(0.55f);
     constexpr ImGuiWindowFlags kFlags =
         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |

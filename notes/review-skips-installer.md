@@ -374,3 +374,13 @@ The `explore` run (same build, no Y or START) reached the same cutscene and show
 - The Sonny Tang cutscene (needs gameplay to reach).
 - A content-skippable cutscene's retail START skip (not reached in this script).
 - A real controller: the presses were synthetic, injected at the poll exactly as a pad's would be.
+
+### Follow-up: prompt moved to bottom-centre (re-checked 2026-12-07 22:15, same setup, run `prompt`)
+- `SkipPrompt::Draw` now anchors the prompt bottom-centre (`pivot 0.5, 1.0`). The achievement toasts stay bottom-right.
+- **Re-check, PASS:**
+  - START at t=37: the Pause Menu shows "Y  Skip cutscene" bottom-centre in the letterbox bar, fully clear of the "Take 5." toast
+    (screenshot `prompt-1-pause-menu`).
+  - Y at t=41: `Y in the pause menu` → +0.53 s `pause menu closed` → `skipping cinematic F5824860 (Y)`, then the post-cutscene
+    tutorial dialog (`prompt-3-after-skip`).
+  - The Intro FMV was skipped with A again (`returned 2`).
+- PC lock taken and released, game closed.
