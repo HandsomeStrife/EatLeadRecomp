@@ -1,13 +1,16 @@
 // eatlead - pause the game when the window loses focus (eatlead.pause_on_focus_loss).
 // See notes/qol-flow.md, section d.
 //
-// The game's own pause menu opens: we press START once, only in gameplay, so the menu and the game's
-// own pause rules (PauseDisabled, cutscenes) decide. Muting is the SDK's apu.mute_unfocused, which
+// The game's own pause menu opens: we press START once, only where START means pause (plain gameplay,
+// with the player camera running, or a cutscene the content does not let START skip); see
+// eatlead_focus_logic.h. Muting is the SDK's apu.mute_unfocused, which
 // the port turns on by default. Pointer capture needs no code here: the input system frees the
 // pointer while the window is unfocused and re-applies the mode the KBM feature asked for when focus
 // comes back (InputSystem::GetPointerModeToApply, UISystem RefreshCapture on kFocus).
 
 #include "eatlead_focus.h"
+
+#include "eatlead_focus_logic.h"
 
 #include <rex/apu/audio_system.h>
 #include <rex/logging/log_category.h>
@@ -23,8 +26,7 @@ namespace {
 FocusDebugSettings g_debug;
 rex::ui::IUISystem* g_ui = nullptr;
 
-bool g_was_focused = true;
-bool g_pause_pending = false;
+FocusPause g_pause;
 
 bool Focused() {
   const i32 fake = g_debug.debug_fake_focus_loss_s.Get();
@@ -34,44 +36,34 @@ bool Focused() {
   return g_ui == nullptr || g_ui->IsFocused();
 }
 
-// START opens the pause menu only in a level; on the front end it confirms, in a movie it skips, and
-// in a cutscene the content marks skippable it skips too.
-bool CanPauseNow(const char** why_not) {
-  bool retail_skippable = false;
-  if (!game_state::InGameplayMap()) {
-    *why_not = "not in a level";
-  } else if (!game_state::WorldTicking()) {
-    *why_not = "loading or in a menu loop";
-  } else if (game_state::Paused()) {
-    *why_not = "already paused";
-  } else if (game_state::MoviePlaying()) {
-    *why_not = "movie";
-  } else if (game_state::CutsceneActive(&retail_skippable) && retail_skippable) {
-    *why_not = "skippable cutscene";
-  } else {
-    return true;
-  }
-  return false;
+PauseInputs ReadInputs() {
+  PauseInputs in;
+  in.in_level = game_state::InGameplayMap();
+  in.world_ticking = game_state::WorldTicking();
+  in.paused = game_state::Paused();
+  in.movie = game_state::MoviePlaying();
+  in.gameplay_camera = game_state::GameplayCameraActive();
+  in.cutscene = game_state::CutsceneActive(&in.cutscene_skippable);
+  return in;
 }
 
 void OnFrame() {
-  const bool focused = Focused();
-  if (focused != g_was_focused) {
-    g_was_focused = focused;
-    g_pause_pending = !focused && Settings().pause_on_focus_loss.Get();
-    REXLOG_INFO("eatlead: focus: {}{}", focused ? "gained" : "lost",
-                g_pause_pending ? ", pause pending" : "");
+  const FocusPause::Result result =
+      g_pause.OnFrame(Focused(), Settings().pause_on_focus_loss.Get(), ReadInputs());
+  switch (result.event) {
+    case FocusPause::Event::kLost:
+      REXLOG_INFO("eatlead: focus: lost");
+      break;
+    case FocusPause::Event::kLostPending:
+      REXLOG_INFO("eatlead: focus: lost, pause pending");
+      break;
+    case FocusPause::Event::kGained:
+      REXLOG_INFO("eatlead: focus: gained");
+      break;
+    case FocusPause::Event::kNone:
+      break;
   }
-  if (!g_pause_pending) {
-    return;
-  }
-  const char* why_not = "";
-  if (!Settings().pause_on_focus_loss.Get()) {
-    g_pause_pending = false;
-    return;
-  }
-  if (CanPauseNow(&why_not)) {
-    g_pause_pending = false;
+  if (result.press_start) {
     game_state::PressButtons(game_state::kStart);
     REXLOG_INFO("eatlead: focus: pressed START to pause ({})", game_state::CurrentMap());
   }

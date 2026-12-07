@@ -43,7 +43,8 @@ class EatleadSettings final : public rex::SettingOwner {
               "is done");
   REX_SETTING(bool, pause_on_focus_loss, true,
               "Pause when the window loses focus: opens the game's pause menu when you switch to "
-              "another window during play. Muting is the separate apu.mute_unfocused setting");
+              "another window during play (also when you click another monitor). Muting is the "
+              "separate apu.mute_unfocused setting");
 };
 
 EatleadSettings& Settings();
