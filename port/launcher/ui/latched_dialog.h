@@ -32,9 +32,14 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   float BeginPanel(ImGuiIO& io, const char* id);
   void EndPanel();
 
-  /** True when the last item was clicked, by ImGui or by a click it missed. */
-  bool Clicked(bool imgui_clicked);
+  /**
+   * True when the last item was clicked, by ImGui or by a click it missed (see AcceptMissedClick).
+   * destructive: the item deletes something, so a missed click needs a steadier pointer.
+   */
+  bool Clicked(bool imgui_clicked, bool destructive = false);
   bool Button(const char* label, bool enabled = true);
+  /** A button that deletes something: missed clicks only count after the pointer rested on it. */
+  bool DangerButton(const char* label);
   bool Radio(const char* label, bool active);
   /** A collapsing header whose open state is kept in `open`, toggled by missed clicks too. */
   bool Section(const char* label, bool& open);

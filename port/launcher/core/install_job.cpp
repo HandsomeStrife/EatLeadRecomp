@@ -154,6 +154,18 @@ void DeletePartialInstall(const fs::path& target, const DiscManifest& manifest) 
   for (auto it = folders.rbegin(); it != folders.rend(); ++it) fs::remove(*it, ec);
 }
 
+void DeleteResumeState(const fs::path& target, const DiscManifest& manifest) {
+  std::error_code ec;
+  for (const ManifestFile& file : manifest.Files()) {
+    if (const auto path = TargetPath(target, file.path)) {
+      fs::path partial = *path;
+      partial += kPartialSuffix;
+      fs::remove(partial, ec);
+    }
+  }
+  fs::remove(target / kJournalName, ec);
+}
+
 // InstallJob ----------------------------------------------------------------------------------------
 
 InstallJob::InstallJob(InstallPlan plan) : plan_(std::move(plan)) {}

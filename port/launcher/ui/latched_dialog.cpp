@@ -2,6 +2,8 @@
 
 #include "latched_dialog.h"
 
+#include "core/safe_path.h"
+
 #include <algorithm>
 #include <string>
 
@@ -93,17 +95,21 @@ void LatchedDialog::EndPanel() {
   ImGui::PopStyleColor();
 }
 
-bool LatchedDialog::Clicked(bool imgui_clicked) {
+bool LatchedDialog::Clicked(bool imgui_clicked, bool destructive) {
   if (imgui_clicked) return true;
-  // A missed click only counts on an item the pointer was already resting on in the previous
-  // frame, so a stray release (the end of a drag, a double-click in the file picker) can't land on
-  // whatever happens to be under the pointer now.
-  if (click_this_frame_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-      ImGui::GetItemID() != 0 && ImGui::GetCurrentContext()->HoveredIdPreviousFrame == ImGui::GetItemID()) {
+  if (!click_this_frame_) return false;
+  const bool hovered_now = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+  const bool hovered_before =
+      ImGui::GetItemID() != 0 && ImGui::GetCurrentContext()->HoveredIdPreviousFrame == ImGui::GetItemID();
+  if (AcceptMissedClick(hovered_now, hovered_before, destructive)) {
     click_this_frame_ = false;
     return true;
   }
   return false;
+}
+
+bool LatchedDialog::DangerButton(const char* label) {
+  return Clicked(ImGui::Button(label, ImVec2(0, 34 * g_ui_scale)), true);
 }
 
 void LatchedDialog::SuppressLatchedClicks() {

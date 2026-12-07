@@ -27,6 +27,18 @@ bool IsSafeName(std::string_view name) {
   return true;
 }
 
+bool IsReadableName(std::string_view name) {
+  if (name.empty() || name == "." || name == "..") return false;
+  for (const char c : name) {
+    if (c == '/' || c == '\\' || static_cast<unsigned char>(c) < 0x20) return false;
+  }
+  return true;
+}
+
+bool AcceptMissedClick(bool hovered_now, bool hovered_previous_frame, bool destructive) {
+  return hovered_now && (!destructive || hovered_previous_frame);
+}
+
 bool IsSafeRelativePath(std::string_view path) {
   if (path.empty() || path.size() > 1024) return false;
   while (!path.empty()) {

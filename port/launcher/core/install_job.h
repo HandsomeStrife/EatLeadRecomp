@@ -83,6 +83,9 @@ uint64_t BytesStillNeeded(const InstallPlan& plan);
  */
 void DeletePartialInstall(const fs::path& target, const DiscManifest& manifest);
 
+/** Deletes only the resume journal and any .partial files: the installed files stay. */
+void DeleteResumeState(const fs::path& target, const DiscManifest& manifest);
+
 class InstallJob {
  public:
   explicit InstallJob(InstallPlan plan);

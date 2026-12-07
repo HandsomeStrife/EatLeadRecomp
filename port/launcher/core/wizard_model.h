@@ -51,6 +51,13 @@ struct SpaceCheck {
   bool enough = true;
 };
 
+/** Where the files would go and whether they fit, worked out off the UI thread. */
+struct TargetStatus {
+  fs::path effective_target;
+  std::string problem;  ///< Empty when the target is usable.
+  SpaceCheck space;
+};
+
 class WizardModel {
  public:
   /**
@@ -71,7 +78,7 @@ class WizardModel {
                             uint64_t headroom) {
     free_space_ = std::move(provider);
     headroom_ = headroom;
-    cache_.valid = false;
+    ++generation_;
   }
 
   /** For tests: the next job cancels itself after this many files. */
@@ -115,6 +122,17 @@ class WizardModel {
   std::string TargetProblem() const;
   SpaceCheck Space() const;
   bool CanStart() const;
+  /**
+   * The target check for the UI: never blocks. Returns null while it is being worked out on a
+   * background thread (the first time, and after the target, the choice or the disk changed).
+   * TargetProblem, Space and CanStart give the same answers but wait for them.
+   */
+  const TargetStatus* PeekTargetStatus() const;
+  bool CanStartWith(const TargetStatus& status) const;
+  /** Works the target check out again (after the player freed some space). */
+  void RecheckTarget() { ++generation_; }
+  /** True when this copy is repairing an install that was complete before (see StartOver). */
+  bool RepairingExisting() const { return repairing_; }
   void StartInstall();
 
   // Installing, Problems, Failed, Cancelled.
@@ -169,19 +187,30 @@ class WizardModel {
   uint64_t headroom_ = kSpaceHeadroom;
   std::optional<InstallRecord> verifying_;
 
-  // TargetProblem and Space touch the disk; the UI asks every frame, so they are cached briefly.
-  struct TargetCache {
-    fs::path target;
+  // The target check touches thousands of files, so it runs on a background thread and only again
+  // when something it depends on changes (see PeekTargetStatus).
+  struct TargetSnapshot {
+    const DiscManifest* manifest = nullptr;
+    const GameSource* source = nullptr;
+    fs::path source_path;
+    fs::path target_choice;
     InstallChoice choice = InstallChoice::kCopy;
-    std::chrono::steady_clock::time_point when;
-    std::string problem;
-    SpaceCheck space;
-    bool valid = false;
+    std::string stamp;
+    uint64_t headroom = 0;
+    std::function<std::optional<uint64_t>(const fs::path&)> free_space;
+    uint64_t generation = 0;
   };
-  const TargetCache& Cached() const;
-  std::string ComputeTargetProblem() const;
-  SpaceCheck ComputeSpace() const;
-  mutable TargetCache cache_;
+  TargetSnapshot Snapshot() const;
+  void DropProbe();
+  static TargetStatus ComputeTargetStatus(const TargetSnapshot& snapshot);
+  static bool SameKey(const TargetSnapshot& a, const TargetSnapshot& b);
+  const TargetStatus& BlockingStatus() const;
+  mutable std::optional<TargetSnapshot> status_key_;
+  mutable std::optional<TargetStatus> status_;
+  mutable std::optional<TargetSnapshot> job_key_;
+  mutable std::future<TargetStatus> status_job_;
+  uint64_t generation_ = 0;
+  bool repairing_ = false;
 
   bool check_updates_ = true;
   bool finished_ = false;

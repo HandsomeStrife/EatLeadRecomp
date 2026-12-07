@@ -922,3 +922,28 @@ corner of the game, or an unusual setting combination. Options:
     lines after a header). It is not a rewritten JSON file.
 - **Tests:** each fix has a test in `tests/test_review.cpp`. Reverting each fix (14 mutations) turns
   its test red.
+
+### Re-review fixes (R1-R4)
+- **R1:** the target and space check (it looks at every game file already in the folder) runs on a
+  background thread, and only again when the target, the choice or the disk changes (a finished
+  job, "Check again"). There is no 2-second timer any more. The Options page shows "Checking the
+  space on your drive..." until it has an answer.
+- **R2:** opening an image refuses only names the reader can't handle (`..`, slashes, control
+  characters). Windows-unsafe names such as `aux.dat` or `C:x` can't reject a good image: they are
+  never in the manifest, so they are never installed.
+- **R3:** a missed click counts on an ordinary item that is under the pointer now, so a quick
+  move-and-click works again. Destructive buttons ("Yes, delete…") also need the pointer to have
+  rested on them in the previous frame (`AcceptMissedClick`, unit tested).
+- **R4:** when the copy is a repair of a finished install, "Start over" removes only the resume log
+  and `.partial` files, and says so. The game files stay until they're replaced. The pending
+  `install.toml` keeps the old file count, so a restart mid-repair still knows it is a repair.
+- **R5 (info):** the `ContainedPath` component loop is defence in depth behind
+  `IsSafeRelativePath`; only Windows-specific roots would reach it.
+- Each fix has a test in `tests/test_review.cpp`; 7 mutations (each fix reverted) all turn a test
+  red. 65 tests.
+- **First Windows desktop run (portable build, under `pc.lock`):** D3D12 on the RTX 4070 SUPER.
+  - The wizard opened and preflight found 0 issues (driver 591.86 read correctly, Windows 11
+    26200).
+  - Closing the window exited the game with code 0.
+  - The installer engine copied all 11,265 files on Windows in 115 s (CLI, from the extracted
+    folder).

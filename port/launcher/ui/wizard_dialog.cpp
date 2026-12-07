@@ -230,23 +230,30 @@ void WizardDialog::DrawOptions() {
   Good(model_.SourceIsImage() ? std::format("Your game file is good: {}", FileName(model_.SourcePath()))
                               : "Your game folder is good.");
   ImGui::Spacing();
+  // Worked out in the background: it looks at every game file already in the folder.
+  const TargetStatus* status = model_.PeekTargetStatus();
   if (model_.Choice() == InstallChoice::kCopy) {
-    Wrapped(std::format("It will be installed to {}", PathToUtf8(model_.EffectiveTarget())));
-    const SpaceCheck space = model_.Space();
-    if (space.known) {
-      Wrapped(std::format("Needs {}. This drive has {} free.", Gb(space.needed), Gb(space.available)));
-      if (!space.enough) {
-        Warning("There isn't enough free space on this drive. Free some up, or press \"Change "
-                "where it goes\" and pick another drive.");
+    if (!status) {
+      ImGui::TextDisabled("Checking the space on your drive...");
+    } else {
+      Wrapped(std::format("It will be installed to {}", PathToUtf8(status->effective_target)));
+      const SpaceCheck& space = status->space;
+      if (space.known) {
+        Wrapped(std::format("Needs {}. This drive has {} free.", Gb(space.needed), Gb(space.available)));
+        if (!space.enough) {
+          Warning("There isn't enough free space on this drive. Free some up and press \"Check again\", "
+                  "or press \"Change where it goes\" and pick another drive.");
+          if (Button("Check again")) model_.RecheckTarget();
+        }
       }
+      Warning(status->problem);
     }
-    Warning(model_.TargetProblem());
   } else {
     Wrapped("We'll check every file first. This takes about a minute and nothing is copied.");
   }
   ImGui::Spacing();
   if (BigButton(model_.Choice() == InstallChoice::kCopy ? "Install" : "Check and continue",
-                model_.CanStart())) {
+                status && model_.CanStartWith(*status))) {
     model_.StartInstall();
   }
   ImGui::SameLine();
@@ -342,8 +349,14 @@ void WizardDialog::DrawCancelled() {
   Heading("Installing is paused");
   Wrapped("What's been copied so far is kept.");
   if (model_.ConfirmingStartOver()) {
-    Warning("Delete everything copied so far and start again from the beginning?");
-    if (Button("Yes, delete and start over")) model_.StartOver();
+    if (model_.RepairingExisting()) {
+      Warning("Start the repair again from the beginning? Your installed game stays where it is; its "
+              "files are replaced one by one as they're copied again.");
+      if (DangerButton("Yes, start again")) model_.StartOver();
+    } else {
+      Warning("Delete everything copied so far and start again from the beginning?");
+      if (DangerButton("Yes, delete and start over")) model_.StartOver();
+    }
     ImGui::SameLine();
     if (BigButton("No, keep it")) model_.CancelStartOver();
     return;
@@ -359,8 +372,14 @@ void WizardDialog::DrawResume() {
   Heading("Finish installing?");
   Wrapped(std::format("Last time, installing from {} didn't finish.", FileName(model_.SourcePath())));
   if (model_.ConfirmingStartOver()) {
-    Warning("Delete everything copied so far and start again from the beginning?");
-    if (Button("Yes, delete and start over")) model_.StartOver();
+    if (model_.RepairingExisting()) {
+      Warning("Start the repair again from the beginning? Your installed game stays where it is; its "
+              "files are replaced one by one as they're copied again.");
+      if (DangerButton("Yes, start again")) model_.StartOver();
+    } else {
+      Warning("Delete everything copied so far and start again from the beginning?");
+      if (DangerButton("Yes, delete and start over")) model_.StartOver();
+    }
     ImGui::SameLine();
     if (BigButton("No, keep it")) model_.CancelStartOver();
     return;

@@ -1,6 +1,7 @@
 // eatlead launcher tests - the fixes for the milestone 1 review (notes/review-skips-installer.md §2).
 // Each test fails without its fix.
 
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -43,7 +44,7 @@ Disc MakeDisc(const std::string& name, const test::FileMap& extra = {}) {
   for (const auto& [path, data] : extra) on_disc[path] = data;
   disc.image = test::TempDir(name + "_src") / "game.iso";
   test::WriteBytes(disc.image, test::BuildXiso(on_disc));
-  disc.source = std::move(*DiscImageSource::Open(disc.image));
+  if (auto opened = DiscImageSource::Open(disc.image)) disc.source = std::move(*opened);
   return disc;
 }
 
@@ -57,8 +58,8 @@ InstallPlan Plan(Disc& disc, const fs::path& target) {
 
 // I1 -----------------------------------------------------------------------------------------------
 
-TEST(review_i1_unusable_names_in_an_image_are_refused) {
-  for (const char* name : {"C:version.dll", "nul", "COM1.txt", "a<b", "trailing.", "trailing "}) {
+TEST(review_i1_unreadable_names_in_an_image_are_refused) {
+  for (const char* name : {"..", "a\x01b"}) {
     const fs::path image = test::TempDir("i1_names") / "bad.iso";
     test::WriteBytes(image, test::BuildXiso({{"default.xex", test::FakeXex(test::kTitle, 4096)},
                                               {name, test::Pattern(64, 1)}}));
@@ -315,4 +316,103 @@ TEST(review_i7_long_install_paths_are_refused_up_front) {
   wizard.SetTargetChoice(deep);
   CHECK(wizard.TargetProblem().find("too long") != std::string::npos);
   CHECK(!wizard.CanStart());
+}
+
+// Re-review R1-R4 ------------------------------------------------------------------------------------
+
+TEST(review_r2_odd_extra_names_dont_reject_a_good_image) {
+  // Names that are unsafe on Windows but not in the manifest: the image opens, the game installs,
+  // and none of them is written.
+  Disc disc = MakeDisc("r2", {{"aux.dat", test::Pattern(10, 1)},
+                              {"C:version.dll", test::Pattern(10, 2)},
+                              {"Maps/nul", test::Pattern(10, 3)}});
+  CHECK(disc.source != nullptr);
+  if (!disc.source) return;
+  const fs::path target = test::TempDir("r2_target");
+  InstallJob job(Plan(disc, target));
+  const InstallReport report = RunToEnd(job);
+  CHECK(report.state == JobState::kDone);
+  CHECK_EQ(report.extra_files, uint64_t(3));
+  CHECK(!fs::exists(target / "aux.dat"));
+  CHECK(!fs::exists(target / "Maps" / "nul"));
+  CHECK(fs::exists(target / "Maps" / "A.map"));
+}
+
+TEST(review_r1_target_check_runs_off_the_ui_thread_and_only_on_change) {
+  WizardWorld w = MakeWizardWorld("r1");
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  std::atomic<int> calls{0};
+  std::atomic<bool> on_caller_thread{false};
+  const auto caller = std::this_thread::get_id();
+  wizard.SetFreeSpaceProvider([&](const fs::path&) {
+    ++calls;
+    if (std::this_thread::get_id() == caller) on_caller_thread = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // A slow disk.
+    return std::optional<uint64_t>(1ull << 40);
+  }, 0);
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  // The first look doesn't wait for the disk.
+  CHECK(wizard.PeekTargetStatus() == nullptr);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!wizard.PeekTargetStatus() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(wizard.PeekTargetStatus() != nullptr);
+  CHECK(!on_caller_thread);
+  CHECK_EQ(calls.load(), 1);
+  // No timer: asking again later doesn't touch the disk again...
+  std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+  for (int i = 0; i < 100; ++i) (void)wizard.PeekTargetStatus();
+  CHECK_EQ(calls.load(), 1);
+  // ...until something changes.
+  wizard.RecheckTarget();
+  CHECK(wizard.PeekTargetStatus() == nullptr);
+}
+
+TEST(review_r3_missed_clicks) {
+  // Ordinary buttons: a quick move-and-click (not hovered the frame before) still counts.
+  CHECK(AcceptMissedClick(true, false, false));
+  CHECK(AcceptMissedClick(true, true, false));
+  CHECK(!AcceptMissedClick(false, true, false));
+  // Destructive buttons: only after the pointer rested on them.
+  CHECK(!AcceptMissedClick(true, false, true));
+  CHECK(AcceptMissedClick(true, true, true));
+  CHECK(!AcceptMissedClick(false, true, true));
+}
+
+TEST(review_r4_start_over_during_a_repair_keeps_the_game) {
+  WizardWorld w = MakeWizardWorld("r4");
+  const fs::path target = w.paths.exe_dir / "game";
+  {
+    InstallPlan plan{w.disc.source.get(), &w.disc.manifest, target, InstallMode::kCopy, "s"};
+    plan.headroom = 0;
+    InstallJob job(plan);
+    CHECK(RunToEnd(job).state == JobState::kDone);
+  }
+  InstallRecord record;
+  record.kind = InstallKind::kCopy;
+  record.game_path = target;
+  record.files = w.disc.manifest.Files().size();
+  CHECK(record.Save(w.paths.InstallRecord()).has_value());
+  test::WriteBytes(target / "default.xex", test::Pattern(100, 3));  // Broken: a repair is offered.
+  WizardModel wizard(w.disc.manifest, w.paths, record, CheckInstall(record, w.disc.manifest));
+  wizard.SetFreeSpaceProvider({}, 0);
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  wizard.CancelAfterFilesForTesting(2);
+  wizard.StartInstall();
+  TickWhile(wizard, WizardPage::kInstalling);
+  CHECK(wizard.Page() == WizardPage::kCancelled);
+  CHECK(wizard.RepairingExisting());
+  wizard.RequestStartOver();
+  wizard.StartOver();
+  CHECK(wizard.Page() == WizardPage::kWelcome);
+  CHECK(fs::exists(target / "Maps" / "A.map"));  // The installed game is still there.
+  CHECK(fs::exists(target / "Regions" / "big.rgn"));
+  CHECK(!fs::exists(target / kJournalName));
+  CHECK(fs::exists(w.paths.InstallRecord()));
+  // After a crash mid-repair, the next start still knows it's a repair.
+  auto pending = InstallRecord::Load(w.paths.InstallRecord());
+  CHECK(pending && pending->files > 0);
 }

@@ -51,6 +51,7 @@ WizardModel::WizardModel(const DiscManifest& manifest, LauncherPaths paths,
       if (existing_ && existing_->kind == InstallKind::kCopy) {
         target_choice_ = existing_->game_path;
         source_path_ = existing_->source;
+        repairing_ = existing_->files > 0;  // A repair keeps the old count in the pending record.
         page_ = WizardPage::kResume;
       }
       break;
@@ -105,7 +106,7 @@ void WizardModel::UseFound() {
 void WizardModel::Reject(std::string headline, std::string detail) {
   notice_headline_ = std::move(headline);
   notice_detail_ = std::move(detail);
-  probe_.reset();
+  DropProbe();
   resume_after_probe_ = false;
   verifying_.reset();
   page_ = WizardPage::kWelcome;
@@ -120,7 +121,7 @@ void WizardModel::BeginVerify(const InstallRecord& installed) {
 void WizardModel::PickSource(const fs::path& path) {
   if (page_ != WizardPage::kWelcome && page_ != WizardPage::kResume) return;
   source_path_ = path;
-  probe_.reset();
+  DropProbe();
   notice_headline_.clear();
   notice_detail_.clear();
   const DiscManifest* manifest = &manifest_;
@@ -172,83 +173,125 @@ void WizardModel::SetChoice(InstallChoice choice) {
 
 void WizardModel::SetTargetChoice(const fs::path& path) { target_choice_ = path; }
 
-fs::path WizardModel::EffectiveTarget() const {
+namespace {
+
+fs::path EffectiveTargetFor(const fs::path& choice) {
   std::error_code ec;
-  if (!fs::exists(target_choice_, ec) || IsEmptyDir(target_choice_) || IsOurInstall(target_choice_)) {
-    return target_choice_;
-  }
-  return target_choice_ / kSubfolderName;
+  if (!fs::exists(choice, ec) || IsEmptyDir(choice) || IsOurInstall(choice)) return choice;
+  return choice / kSubfolderName;
 }
 
-std::string WizardModel::ComputeTargetProblem() const {
-  if (choice_ != InstallChoice::kCopy) return {};
-  if (target_choice_.empty()) return "Choose where to install the game.";
-  std::error_code ec;
-  const fs::path target = EffectiveTarget();
-  if (fs::exists(target, ec) && !fs::is_directory(target, ec)) {
-    return "That's a file, not a folder.";
-  }
-  if (fs::exists(target, ec) && !IsEmptyDir(target) && !IsOurInstall(target)) {
-    return std::format("{} already has other files in it. Choose another folder.",
-                       PathToUtf8(target));
-  }
-  if (!source_path_.empty() && (IsWithin(target, source_path_) || IsWithin(source_path_, target))) {
-    return "The install folder can't be inside the folder you're installing from.";
-  }
-  // Windows paths past 260 characters fail without long-path support; the deepest game file adds
-  // about 50 (its name plus ".partial").
-  if (PathToUtf8(target).size() > kMaxTargetLength) {
-    return "That folder's location is too long. Choose a folder closer to the top of the drive, "
-           "for example C:\\Games.";
-  }
-  if (!CanWriteTo(target)) {
-    return "The game can't write to that folder. Choose one in your user folder or on another "
-           "drive.";
-  }
-  return {};
+}  // namespace
+
+fs::path WizardModel::EffectiveTarget() const { return EffectiveTargetFor(target_choice_); }
+
+WizardModel::TargetSnapshot WizardModel::Snapshot() const {
+  TargetSnapshot snapshot;
+  snapshot.manifest = &manifest_;
+  snapshot.source = probe_ ? probe_->source.get() : nullptr;
+  snapshot.source_path = source_path_;
+  snapshot.target_choice = target_choice_;
+  snapshot.choice = choice_;
+  snapshot.stamp = SourceStamp();
+  snapshot.headroom = headroom_;
+  snapshot.free_space = free_space_;
+  snapshot.generation = generation_;
+  return snapshot;
 }
 
-SpaceCheck WizardModel::ComputeSpace() const {
-  SpaceCheck check;
-  if (!probe_ || choice_ != InstallChoice::kCopy) return check;
+bool WizardModel::SameKey(const TargetSnapshot& a, const TargetSnapshot& b) {
+  return a.source == b.source && a.target_choice == b.target_choice && a.choice == b.choice &&
+         a.generation == b.generation;
+}
+
+TargetStatus WizardModel::ComputeTargetStatus(const TargetSnapshot& snapshot) {
+  TargetStatus status;
+  status.effective_target = EffectiveTargetFor(snapshot.target_choice);
+  if (snapshot.choice != InstallChoice::kCopy) return status;
+  const fs::path& target = status.effective_target;
+  std::error_code ec;
+  if (snapshot.target_choice.empty()) {
+    status.problem = "Choose where to install the game.";
+  } else if (fs::exists(target, ec) && !fs::is_directory(target, ec)) {
+    status.problem = "That's a file, not a folder.";
+  } else if (fs::exists(target, ec) && !IsEmptyDir(target) && !IsOurInstall(target)) {
+    status.problem = std::format("{} already has other files in it. Choose another folder.", PathToUtf8(target));
+  } else if (!snapshot.source_path.empty() &&
+             (IsWithin(target, snapshot.source_path) || IsWithin(snapshot.source_path, target))) {
+    status.problem = "The install folder can't be inside the folder you're installing from.";
+  } else if (PathToUtf8(target).size() > kMaxTargetLength) {
+    // Windows paths past 260 characters fail without long-path support; the deepest game file
+    // adds about 50 (its name plus ".partial").
+    status.problem = "That folder's location is too long. Choose a folder closer to the top of the drive, "
+                     "for example C:\\Games.";
+  } else if (!CanWriteTo(target)) {
+    status.problem = "The game can't write to that folder. Choose one in your user folder or on another drive.";
+  }
+  if (!snapshot.source) return status;
   InstallPlan plan;
-  plan.source = probe_->source.get();
-  plan.manifest = &manifest_;
-  plan.target = EffectiveTarget();
+  plan.source = const_cast<GameSource*>(snapshot.source);  // Only Files() is read.
+  plan.manifest = snapshot.manifest;
+  plan.target = target;
   plan.mode = InstallMode::kCopy;
-  plan.source_stamp = SourceStamp();
-  plan.headroom = headroom_;
-  plan.free_space = free_space_;
-  check.needed = BytesStillNeeded(plan) + plan.headroom;
-  const auto free = FreeSpace(plan, plan.target);
-  if (!free) return check;
-  check.known = true;
-  check.available = *free;
-  check.enough = *free >= check.needed;
-  return check;
-}
-
-const WizardModel::TargetCache& WizardModel::Cached() const {
-  const auto now = std::chrono::steady_clock::now();
-  if (!cache_.valid || cache_.target != target_choice_ || cache_.choice != choice_ ||
-      now - cache_.when > std::chrono::seconds(2)) {
-    cache_.target = target_choice_;
-    cache_.choice = choice_;
-    cache_.when = now;
-    cache_.problem = ComputeTargetProblem();
-    cache_.space = ComputeSpace();
-    cache_.valid = true;
+  plan.source_stamp = snapshot.stamp;
+  plan.headroom = snapshot.headroom;
+  plan.free_space = snapshot.free_space;
+  status.space.needed = BytesStillNeeded(plan) + plan.headroom;
+  if (const auto free = FreeSpace(plan, plan.target)) {
+    status.space.known = true;
+    status.space.available = *free;
+    status.space.enough = *free >= status.space.needed;
   }
-  return cache_;
+  return status;
 }
 
-std::string WizardModel::TargetProblem() const { return Cached().problem; }
-
-SpaceCheck WizardModel::Space() const { return Cached().space; }
-
-bool WizardModel::CanStart() const {
-  return page_ == WizardPage::kOptions && probe_ && TargetProblem().empty() && Space().enough;
+const TargetStatus* WizardModel::PeekTargetStatus() const {
+  const TargetSnapshot key = Snapshot();
+  if (status_ && status_key_ && SameKey(*status_key_, key)) return &*status_;
+  if (status_job_.valid() && status_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    status_ = status_job_.get();
+    status_key_ = job_key_;
+    if (SameKey(*status_key_, key)) return &*status_;
+  }
+  if (!status_job_.valid()) {
+    job_key_ = key;
+    status_job_ = std::async(std::launch::async, [key] { return ComputeTargetStatus(key); });
+  }
+  return nullptr;
 }
+
+const TargetStatus& WizardModel::BlockingStatus() const {
+  const TargetSnapshot key = Snapshot();
+  if (status_ && status_key_ && SameKey(*status_key_, key)) return *status_;
+  if (status_job_.valid()) {
+    status_ = status_job_.get();
+    status_key_ = job_key_;
+    if (SameKey(*status_key_, key)) return *status_;
+  }
+  status_ = ComputeTargetStatus(key);
+  status_key_ = key;
+  return *status_;
+}
+
+void WizardModel::DropProbe() {
+  // A background target check reads the probed source's file list: let it finish first.
+  if (status_job_.valid()) status_job_.wait();
+  status_job_ = {};
+  job_key_.reset();
+  status_.reset();
+  status_key_.reset();
+  probe_.reset();
+}
+
+std::string WizardModel::TargetProblem() const { return BlockingStatus().problem; }
+
+SpaceCheck WizardModel::Space() const { return BlockingStatus().space; }
+
+bool WizardModel::CanStartWith(const TargetStatus& status) const {
+  return page_ == WizardPage::kOptions && probe_ && status.problem.empty() && status.space.enough;
+}
+
+bool WizardModel::CanStart() const { return CanStartWith(BlockingStatus()); }
 
 std::string WizardModel::SourceStamp() const {
   if (!probe_) return {};
@@ -259,13 +302,19 @@ std::string WizardModel::SourceStamp() const {
 }
 
 void WizardModel::StartInstall() {
-  cache_.valid = false;  // Decide on fresh numbers.
+  ++generation_;  // Decide on fresh numbers.
   if (!CanStart()) return;
   if (choice_ == InstallChoice::kCopy) {
-    // Record the copy before it starts, so a crash is found and resumed on the next start.
+    const fs::path target = EffectiveTarget();
+    // A repair: a finished install is there now (or was, per install.toml).
+    repairing_ = HasInstallMarker(target) ||
+                 (existing_ && existing_->kind == InstallKind::kCopy && existing_->files > 0 &&
+                  fs::weakly_canonical(existing_->game_path) == fs::weakly_canonical(target));
+    // Record the copy before it starts, so a crash is found and resumed on the next start. A
+    // repair keeps the old file count, so the next start still knows it was one.
     InstallRecord pending = BuildRecord();
-    pending.files = 0;
-    pending.bytes = 0;
+    pending.files = repairing_ ? std::max<uint64_t>(1, existing_ ? existing_->files : 1) : 0;
+    pending.bytes = repairing_ && existing_ ? existing_->bytes : 0;
     (void)pending.Save(paths_.InstallRecord());
   }
   StartJob();
@@ -293,6 +342,7 @@ void WizardModel::StartJob() {
 }
 
 void WizardModel::OnJobEnded() {
+  ++generation_;  // The disk changed.
   report_ = job_->Report();
   switch (report_.state) {
     case JobState::kDone:
@@ -343,16 +393,25 @@ void WizardModel::StartOver() {
     BackToGame();  // A verify never copied anything; there's nothing to start over.
     return;
   }
+  std::error_code ec;
   if (choice_ == InstallChoice::kCopy) {
     const fs::path target =
         page_ == WizardPage::kResume ? target_choice_ : EffectiveTarget();
     job_.reset();
+    if (repairing_) {
+      // Repairing a finished install: keep its files (the next copy replaces them one by one);
+      // only the resume log and half-written files go.
+      DeleteResumeState(target, manifest_);
+      ++generation_;
+      DropProbe();
+      page_ = WizardPage::kWelcome;
+      return;
+    }
     DeletePartialInstall(target, manifest_);
   }
-  std::error_code ec;
   fs::remove(paths_.InstallRecord(), ec);
   job_.reset();
-  probe_.reset();
+  DropProbe();
   page_ = WizardPage::kWelcome;
 }
 
@@ -379,7 +438,7 @@ void WizardModel::Back() {
     case WizardPage::kProblems:
     case WizardPage::kResume:
       job_.reset();
-      probe_.reset();
+      DropProbe();
       verifying_.reset();
       page_ = WizardPage::kWelcome;
       break;

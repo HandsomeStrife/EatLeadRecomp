@@ -126,10 +126,11 @@ std::expected<std::unique_ptr<DiscImageSource>, std::string> DiscImageSource::Op
         return std::unexpected(std::string("the directory tree is damaged"));
       }
       std::string name(reinterpret_cast<const char*>(entry + 14), name_length);
-      // Names come from an untrusted image: anything that isn't a plain, portable file name
-      // ("C:x", "..", "nul", "a<b") is refused, so no path built from it can leave the target.
-      if (!IsSafeName(name)) {
-        return std::unexpected(std::string("the disc image contains a file with an unusable name"));
+      // Only names that break the reader are refused here. A name that is merely unsafe on
+      // Windows ("C:x", "nul") is never installed: only manifest files are copied, and every
+      // target path goes through ContainedPath. So an odd extra file can't reject a good image.
+      if (!IsReadableName(name)) {
+        return std::unexpected(std::string("the disc image is damaged (a file name can't be read)"));
       }
       if (left) stack.push_back(uint32_t(left) * 4);
       if (right) stack.push_back(uint32_t(right) * 4);
