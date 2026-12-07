@@ -2,6 +2,8 @@
 
 #include <rex/app/title_app.h>
 
+#include "eatlead_cutscenes.h"
+#include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
 #include "eatlead_settings.h"
 #include "generated/default/eatlead_init.h"
@@ -14,12 +16,15 @@ class EatleadApp : public rex::app::TitleApp {
   rex::Result<void> OnConfigure(rex::SettingsRegistry& settings) override {
     REX_TRY_VOID(TitleApp::OnConfigure(settings));
     REX_TRY_VOID(settings.Register(eatlead::quit::Settings()));
+    REX_TRY_VOID(settings.Register(eatlead::cutscenes::Settings()));
+    REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
     return settings.Register(eatlead::Settings());
   }
 
   rex::Result<void> OnInit() override {
     REX_TRY_VOID(TitleApp::OnInit());
     eatlead::SetGraphics(&GetGraphics());
+    eatlead::cutscenes::OnInit(GetUI());
     return {};
   }
 

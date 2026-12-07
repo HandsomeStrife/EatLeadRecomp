@@ -621,3 +621,69 @@ I changed the skippable-gate hook to `if (Enabled())`, rebuilt Release at `-j4`,
 ---
 
 **Updater security review:** see `notes/review-updater.md` (2026-12-07). Verdict: safe to merge, because the updater stays inert until a release key is committed. Fix V1, the write-ahead swap journal, before the first signed release.
+
+## Hardware check: feature/skips at 2fb9bd2 (2026-12-07 22:10, Dan's PC, run by matt-hazard-fps)
+
+**Result: PASS on every point, with one UI finding (the pause-menu prompt is hidden under the achievement toast).**
+
+### Setup
+- **Build:** `git archive 2fb9bd2 port` → `D:\matt-hazard\wt-skips-port`. Its own build folder, built against the depth-bias SDK
+  (`rexglue_DIR = D:/matt-hazard/wt-sdk-depthbias/...`). Configure and build exit 0, 0 warnings. The log has no `unknown setting` warning,
+  so the `depth_bias_shader_offset` flag was accepted.
+- **Shipping defaults** (depthbias.md):
+  - `render_target_path=rtv`, `depth_bias_shader_offset=true`
+  - 2x2 scale, `anisotropic_override=5`, render-to-texture limit 128
+  - `eatlead.fps=60`
+  - `skip_intro` and `always_skippable_cutscenes` at their defaults (on)
+- **Input:** synthetic pad presses through `eatlead_debug.pad_script` (in the build). The KBM autoplay harness isn't merged yet.
+- **Saves:** a fresh user folder (`run\user-skipcheck-*`). Dan's `run\user` was not used or touched. Continue doesn't work on this port
+  (qol-flow.md, Flow c), and New would offer to overwrite his save.
+- **PC lock:** taken (`tmp\pc.lock`, created exclusively) and released by `tmp\skipcheck.ps1`. The first attempt found the lock held by matt-hazard-kbm
+  and waited. The game was closed afterwards.
+- **Logs and screenshots** (desktop capture in the interactive session):
+  - `D:\matt-hazard\run\logs\skipcheck-{explore,check}_001.log`
+  - `D:\matt-hazard\tmp\skipcheck\*.png`
+  - copies on the build box in the matt-hazard-fps scratchpad `hw/`
+  - not committed (game footage)
+
+### The cutscene
+- **Which one:** the **level-1 opening cutscene**, the letterboxed chapter intro "Hide and Sake" in the warehouse alley. It is not flagged
+  skippable (CinematicSkip's skippable byte is 0: `skip_trigger` stays 0 while the gate is reached every frame). It runs about t=31-47.5 s of this script.
+- **Not the Sonny Tang cutscene:** reaching it takes real gameplay that the pad script can't do. That scene's check stays open for Dan, or for
+  the autoplay harness once it lands.
+
+### Checks (script `5:start,9:a,14:a,19:a,27:a,34:y,37:start,41:y`, run `check`)
+
+| Check | Evidence (log, `skipcheck-check_001.log`) | Screenshot | Result |
+|-|-|-|-|
+| FMV skip with A (Intro movie) | `t=27.0s press 1000` → 50 ms later `movie Intro returned 2` (2 = skipped) | `1-fmv-prompt`: "A / START  Skip" bottom right | PASS |
+| Y without pausing does nothing | `t=34.0s press 8000`: no state change, `skip_trigger 0` | `2-hint-after-y-no-pause`: the cutscene continues, hint "START, then Y  Skip cutscene" shown | PASS |
+| START pauses without skipping | `t=37.0s press 0010`: CinematicSkip stops (gate count frozen at 418, the game is paused), no `skipping cinematic` | `3-pause-menu`: the game's Pause Menu (Options / Restart / Quit, B Resume) | PASS |
+| Y in the pause menu skips with the game's fast-forward | `t=41.0s press 8000` → `Y in the pause menu` → +0.53 s `pause menu closed` → `skipping cinematic F5824860 (Y)` → `skip started`. Then the world tick runs about 5.5x faster (1639 → 2305 ticks in 2 s, against about 120 per 2 s normally): the muted fast-forward | `4-skipping` (+0.8 s): already at the post-cutscene "It's a Tutorial!" dialog. `5-after-skip`: the same dialog, ready | PASS |
+| The gate is never forced without Y | `skip_trigger` 0 on every hook line before the Y request, and 1 after it | – | PASS |
+
+The `explore` run (same build, no Y or START) reached the same cutscene and showed the same FMV skip (`returned 2` after A).
+
+### Finding (UI, low): the pause-menu prompt is hidden by the achievement toast
+- The skip prompt is drawn bottom-right, and so is the SDK's achievement toast.
+- Pausing for the first time unlocks the game's **"Take 5."** achievement. In `3-pause-menu` the "Y  Skip cutscene" prompt is visible only faintly,
+  *behind* the toast.
+- The level start also unlocks "It's HAZARD TIME!", which covered the cutscene-start hint in the `explore` run.
+- So a first-time player pausing in a cutscene may not see the Y prompt until the toast fades.
+- **Suggested fix (not made here):** move the prompt to bottom-centre, or bottom-left, inside the letterbox bar. A one-line position change in
+  `SkipPrompt::Draw`. Re-run this check afterwards for the screenshot.
+
+### Not covered
+- The Sonny Tang cutscene (needs gameplay to reach).
+- A content-skippable cutscene's retail START skip (not reached in this script).
+- A real controller: the presses were synthetic, injected at the poll exactly as a pad's would be.
+
+### Follow-up: prompt moved to bottom-centre (re-checked 2026-12-07 22:15, same setup, run `prompt`)
+- `SkipPrompt::Draw` now anchors the prompt bottom-centre (`pivot 0.5, 1.0`). The achievement toasts stay bottom-right.
+- **Re-check, PASS:**
+  - START at t=37: the Pause Menu shows "Y  Skip cutscene" bottom-centre in the letterbox bar, fully clear of the "Take 5." toast
+    (screenshot `prompt-1-pause-menu`).
+  - Y at t=41: `Y in the pause menu` → +0.53 s `pause menu closed` → `skipping cinematic F5824860 (Y)`, then the post-cutscene
+    tutorial dialog (`prompt-3-after-skip`).
+  - The Intro FMV was skipped with A again (`returned 2`).
+- PC lock taken and released, game closed.
