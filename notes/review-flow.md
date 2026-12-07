@@ -1,0 +1,148 @@
+# Review: feature/flow (PR #6) at 1b34a66 (2026-12-07)
+
+**Scope:** the commits on top of main, which includes the merged skips at `b86f999`:
+- `59f2940`: the load waits and the shared game state
+- `13ffea5`: pause and mute on focus loss
+- `bfb5297`: the thread-safety fix for the current map
+- `7db8d6b`: the boot-cost change and the flow suite
+- the notes commits
+
+**Method:**
+- Read every changed line, and checked the hook registers against the generated code.
+- **Not touched:** the flow worktree (the fps session works there) and Dan's PC.
+- **Not run:** the headless flow suite and my own mutations of it. They need a full port build
+  plus game runs, and the only port build I had going was the SDK fresh-clone test. Everything below
+  comes from reading, except where a line says otherwise.
+
+## What I checked and found sound
+
+### The hook registers
+- `EatleadStateWorldTick` is at `0x8225E06C`, one instruction after the cutscene feature's
+  `0x8225E068`.
+- The instruction at `0x8225E068` is `clrlwi. r31,r11,24` (`eatlead_recomp.0.cpp:17034`), so r31
+  really is the "paused" byte at the new address.
+- The two features use different addresses, as the file's header says.
+
+### The load-wait patch can't plausibly hit the wrong memory
+- **The match:** a candidate must hold all of these:
+  - the full 18-byte name, NUL included
+  - the name hash `0x00112149` at +0x24
+  - the 8-byte float type ID at +0x28
+  - **and** the retail value `2.0f` at +0x50
+- That's about 30 exact bytes plus the value before the 4-byte write. A wrong address would need a
+  forged copy of the variable record.
+- **Addressing goes through the SDK:** `LookupHeap`, `QueryProtect` and `TranslateVirtual`. So the
+  `0xE0000000` view's host offset is handled by the SDK, not hand-computed as in kbm.
+- **A narrower search can only miss, never mis-write.** Restricting the first pass to
+  `0xE0000000+` can only fail to find a copy. When that happens, the fallback scans the rest, and
+  F3 covers its cost. The search range doesn't widen what may be written.
+- **Repeat scans are harmless:** a copy already at 0 is counted but not written again.
+- **The save-message hold:** `sub_8216C8C0` returning 0 only shortens how long the message shows.
+  The save itself is not affected, and the suite checks the hold comes back with the setting off.
+
+### The focus pause is conservative
+- **It presses START once per focus loss, and only when every one of these holds:**
+  - in a level, not the front end
+  - the world ticked in the last 150 ms, so not loading or in a modal menu loop
+  - not already paused
+  - no movie playing
+  - not in a cutscene the content marks skippable (where START would skip it)
+- **Focus returning first** clears the pending pause, so nothing happens.
+- **Menus, cutscenes and loading:**
+  - The pause menu, and any in-level menu that sets the pause flag, block it ("already paused").
+  - Loading and modal loops block it ("not ticking").
+  - Movies and skippable cutscenes block it.
+  - In a non-skippable cutscene START opens the pause menu, as the skips feature relies on.
+  - See F2 for the screens this can't rule out.
+- **The KBM pointer:** the SDK frees the pointer when focus goes and re-applies the mode KBM last
+  asked for when it comes back, and KBM drops its own input while unfocused. There is also a useful
+  ordering:
+  - KBM's pad-activity check runs inside the XInput wrapper `0x82268C50`.
+  - The synthetic START is ORed in afterwards by `eatlead_pad_inject` (`0x820AE72C`).
+  - So the focus pause's START never counts as pad use, and never flips KBM to the pad.
+- **Threads:**
+  - Frame callbacks and `Paused` / `WorldTicking` / `MoviePlaying` run on the guest main thread
+    (PlayMovie calls InputTick, so it's that thread too).
+  - The map name crosses threads under `g_map_mutex` (`bfb5297`).
+  - Map callbacks, and so the load-wait scan, run on the thread that opens the file. The header now
+    says so. The scan only uses thread-safe SDK calls and settings.
+
+### Settings
+- `no_min_load_time` is `kRequiresRestart` and is read at each map open. Restart-only matches its
+  text, because a patched value stays in memory.
+- `no_save_message_hold` and `pause_on_focus_loss` apply at once, as they say.
+- `apu.mute_unfocused` is set with `Set()` before launch, which is the title layer, so the config
+  and CLI still win (the same mechanism as the SDK review checked).
+
+## Findings
+
+**F1. Low: `game_state::CutsceneActive` reads the cine manager without the check that skips' S5 fix
+added.**
+- **Where:** `eatlead_game_state.cpp:93`. It reads `[manager]+0xF8` and `+0xC4` without the
+  committed/readable check that `eatlead_cutscenes.cpp` now does (`Readable()`).
+- It only runs while a focus pause is pending, so the exposure is small. But it duplicates
+  reviewed code and leaves out the fix.
+- **Fix:** move `ActiveCineManager` (with its check) into `game_state`, and have the cutscene
+  feature use it too.
+
+**F2. Low, PLAUSIBLE: other in-level screens where START means something else.**
+- The guards rule out the pause menu, loading, modal loops, movies and skippable cutscenes.
+- Not ruled out: a screen that keeps the world ticking without setting the pause flag, but gives
+  START its own meaning. For example a death or "retry from checkpoint" screen, a mission-complete
+  summary, or a tutorial popup.
+- **If one exists:** alt-tabbing there presses START for the player, for example a retry or
+  continue, while they're away.
+- **PC check (5 minutes):** alt-tab on the death screen, on the level-end screen, and with a
+  tutorial popup showing. The log line `focus: pressed START to pause (…)` shows when it fired.
+- **If any fires wrongly:** add that screen's flag to `CanPauseNow`, or require "the gameplay
+  camera ran this frame". That's the same signal the KBM review's B1 fix needs, so one shared
+  `game_state::GameplayCameraActive()` would serve both.
+
+**F3. Low: the fallback scan of the whole low address space.**
+- **When:** `found == 0` in `0xE0000000+`. It then scans `0x10000`–`0xE0000000` page by page,
+  which is the ~1.7 s cost that `7db8d6b` removed from boot, on the map-opening thread.
+- **The cost:** a level whose script data isn't resident yet at its map open pays that stall, which
+  is close to the 2 s the feature saves.
+- **A crash window:** those virtual heaps can be decommitted by another guest thread between
+  `QueryProtect` and the byte loop over the page. On the host that's an access violation.
+  - The physical views at `0xE0000000+` are always host-mapped, so the primary scan doesn't have
+    this window.
+  - Rare, but a crash during a level load is a bad failure mode.
+- **Fix:** drop the fallback and log "not found" (the next map open tries again). Or run it at most
+  once per boot. Never scan the low virtual heaps from a non-game thread during loads.
+
+**F4. Info: the write-permission check isn't symmetric.**
+- The value's page is checked for `Write` only when the record crosses a page boundary. In the
+  same-page case only `Read` was checked.
+- Harmless given the match above, but checking `Read|Write` on the value's page in both cases
+  makes the guard say what it means.
+
+**F5. Info: the author's surviving mutation is effectively equivalent.**
+- It removes the re-check of `pause_on_focus_loss` while a pause is pending (`eatlead_focus.cpp:69`).
+- In real use the setting can only change in the overlay. The overlay needs focus, and regaining
+  focus clears the pending pause first. Config files aren't reloaded live.
+- **The branch is only reachable with `debug_fake_focus_loss_s`,** where the window still has focus
+  while "unfocused". Either delete the branch, or test it in run L by turning the setting off
+  through the overlay path while faked.
+
+**F6. Info: no unit tests for the flow logic.**
+- `CanPauseNow` and the pending/clear rules are tested only through headless runs. The skips and kbm
+  branches moved their decisions into a header with unit tests; doing the same here would let these
+  guards be mutation-checked in seconds.
+- **The defaults are on:** `pause_on_focus_loss` and `apu.mute_unfocused` both default on. That's
+  reasonable, but dual-monitor pad players will see one pause each time they click the other
+  screen. It's worth a line in the setting's text.
+
+## Verdict: feature/flow - **merge after F1, then the F2 PC check**
+
+- **Load waits:** the patch is precisely targeted, and the narrowed search can't write to the
+  wrong place.
+- **The focus pause** is carefully guarded, and its interaction with KBM is correct by
+  construction.
+- **The thread-safety fix** covers the one shared field.
+- **Before merging:**
+  - **F1:** share the checked cine-manager read. It's small.
+  - **F2:** the short PC check. If a screen misfires, gate on the same "gameplay camera ran"
+    signal KBM needs.
+- **Soon after:** F3 (drop or limit the fallback scan) and F6 (move `CanPauseNow` into a tested
+  header).

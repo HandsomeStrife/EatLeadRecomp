@@ -223,3 +223,89 @@ Building blocks (all found statically; nothing is implemented):
   from the pause menu (START or B). That is the input the hook injects to close the menu before firing the skip.
 - **Dan, 2026-12-07:** both START and B resume from the pause menu. Inject **B**: it only ever closes the menu, whereas START toggles pause, so
   a mistimed START could reopen the menu or pause again right after the skip. Design is settled; it is waiting for a go to implement in port/src.
+
+## Implementation (feature/skips, 2026-12-07)
+
+### Settings (all registered, all shown in the settings overlay)
+| Setting | Type / values | Default | When it applies | Description (help text) |
+|-|-|-|-|-|
+| `eatlead.fps` | i32, `30` or `60` | 60 | after a restart (`kRequiresRestart`; was `kLockedInGame`, which refused every in-game write) | Frame rate. 60 runs the engine's own 60 Hz mode; 30 is the original console behaviour |
+| `eatlead.log_frame_stats` | bool | false | immediately | Write ticks per frame, the present interval and fps to the log about once a second |
+| `eatlead.skip_intro` | bool | true | after a restart (the movies only play at boot) | Skip intro movies: boot straight to the title screen without the Legal, D3, VCS/VE and Dolby movies |
+| `eatlead.always_skippable_cutscenes` | bool | true | immediately | Skippable cutscenes: START, then Y in a cutscene; movies skip with A or START |
+| `eatlead_cutscenes.debug_log_hooks_s` | i32, 0-3600 | 0 | immediately, `kDebugOnly` (hidden in Release menus) | Debug: log hook hit counts every N seconds |
+
+### `port/src/eatlead_skip_intro.cpp`
+- `REX_HOOK_RAW(sub_8225D958)` (PlayMovie). With `skip_intro` on, a movie named Legal, D3_Logo, VCS_VE_Logo or Dolby (case-insensitive) returns 1,
+  "played to the end", without opening the file. The "Intro Movies" script then moves to its next node, and the title screen comes up about 1 s after boot
+  instead of about 30 s. Every other movie (Attract, Intro, story movies) plays normally. Each movie that does play is logged with PlayMovie's result.
+- Nothing else sits between boot and the title screen: the world tick starts about 1 s after the four skips.
+
+### `port/src/eatlead_cutscenes.cpp` (+ `.h`)
+- **Movies:** a mid hook at 0x8225D9AC (PlayMovie, after its pause check) forces the `skippable` argument (r17) to 1, so PlayMovie's own skip
+  (A or START, pressed, after 1.5 s) works for every movie. A mid hook at 0x8225DCA4 (the loop's skip check) shows "A / START  Skip" once it's allowed.
+- **In-engine cutscenes** (START, then Y):
+  - a mid hook in the world tick at 0x8225E068 latches "paused" (r11);
+  - a mid hook after each pad poll at 0x820AE72C (r29 = XINPUT_STATE, r30 = user) watches the active pad. It does not touch the XInputGetState wrapper 0x82268C50,
+    which the KBM work owns. When a cutscene is running (`[0x824FA3E8+[0x824FA3F0]*4]+0xF8`) and the game is paused (latched, or no world tick
+    for more than 150 ms), a fresh Y press → OR B into the state for 2 polls (closes the pause menu) → state ClosingMenu → once the world tick reports
+    unpaused → SkipPending;
+  - while SkipPending, mid hooks in CinematicSkip 0x8225F3A8 force the per-cinematic skippable byte (0x8225F434, r11) and the skip input
+    (0x8225F4AC, r11). The game's own 1.5 s minimum stays. The fast-forward starts at 0x8225F520, which logs "skipping cinematic … (Y)" and returns to Idle;
+  - timeouts: the menu must close within 2 s, and the skip must start within 3 s, else it gives up and logs that. Without a request of ours nothing is forced,
+    so START keeps opening the pause menu, and content-skippable cutscenes keep their retail START skip (logged "retail START").
+- **Prompt:** an ImGui dialog (`IUISystem::AddDialog`, no inputs, bottom right). In the pause menu during a cutscene: "Y  Skip cutscene". For 4 s after a
+  cutscene starts or after any button press in it: "START, then Y  Skip cutscene" (or "START  Skip cutscene" for content-skippable ones).
+
+### Verification (Linux, headless, null GPU; scripts in the session scratchpad `skiptest/`)
+- Suite, 12 assertions, all PASS:
+  - defaults: four "skipped movie" lines, no intro movie plays, **Attract still plays** (about 64 s idle), and the world-tick and pad-poll hooks run;
+  - `skip_intro=false`: nothing skipped, Legal plays and returns 1, and with cutscenes on, the retail-unskippable Legal is forced skippable;
+  - both off: Legal keeps `skippable false (retail false)`.
+- Mutation tests, each guard broken, rebuilt and re-run, then restored byte-identical:
+
+  | Mutation | Caught by |
+  |-|-|
+  | drop the `skip_intro` setting check | KILLED (4 checks) |
+  | skip every movie (drop the name filter) | KILLED ("Attract still plays") |
+  | drop the `always_skippable_cutscenes` check in the movie hook | KILLED (2 checks) |
+  | drop the movie forcing | KILLED (1 check) |
+
+- **Not provable headless:** the in-engine path's later stages. The CinematicSkip hooks (skippable gate, trigger, skip started) report 0 hits on the
+  front end, because there is no cinematic. The pause latch and the Y → B → skip sequence need a real cutscene with a pad. Mutating the
+  "only while SkipPending" guards would survive this suite. That's the most important thing to check on Dan's PC: START in the Sonny Tang cutscene
+  must still open the pause menu, and Y must close it and show the "Skipping..." screen. The log should show
+  `Y in the pause menu → pause menu closed → skipping cinematic … (Y) → skip started`.
+
+## Review fixes (feature/skips, 2026-12-07; notes/review-skips-installer.md section 1)
+- **State machine moved to `port/src/eatlead_cutscenes_logic.h`** (header only, no SDK). The hooks in `eatlead_cutscenes.cpp`
+  only read the game and feed it.
+- **S1 (tests):** the tests are committed, see `port/tests/README.md`.
+  - `run_unit_tests.sh`: 13 state-machine tests.
+  - `headless/skips_suite.sh`: 22 checks.
+  - New runs D/E drive a new game into level 1 with synthetic pad presses. Its opening in-engine cutscene is a real test bed:
+    START pauses, Y closes the menu and skips (`skipping cinematic … (Y)`).
+  - **The reviewer's mutation** (gate hook `if (Enabled())`) now goes red: `D: the skippable gate stays shut until Y` and
+    `E: the skippable gate is never forced without Y` (the gate was forced on every frame).
+  - Note: in this cutscene START itself still pauses with the mutation, because the pause flag stops CinematicSkip before it reads START.
+    The regression hits cutscenes where START doesn't pause, so the test checks the gate itself.
+  - Logic mutations, all KILLED by the unit tests:
+    - ForceSkip without the request
+    - no timeout in the pad poll
+    - no reset in the pad poll when the setting is off
+    - a hitch counting as a pause
+    - hints during the skip
+  - The world tick's reset-when-off is a duplicate of the pad poll's, so mutating it changes nothing (equivalent mutant).
+- **S2:** timeouts are checked first, in both the world tick and the pad poll. A ClosingMenu that didn't close expires after 2 s even in a
+  modal menu loop, and a later unpause can't fire it.
+- **S3:** with the setting off, both hooks reset the machine (state, pending B presses, hints). Turning it back on fires nothing old.
+- **S4:** a gap in the world tick counts as a pause only if it is at least 500 ms long *and* START was pressed just before it
+  (within 250 ms of the last tick). A streaming hitch plus Y does nothing.
+- **S5:** the cine manager pointer must be committed, readable guest memory before `+0xF8` is read. An index above 1 is logged once.
+- **S6:** no hint while a request is in flight, or for the rest of a cutscene once its skip started (retail or ours).
+- **S7:** A really does skip movies. Headless, the synthetic A press 1.5 s+ into `Intro.wmv` returned 2 (skipped), checked in run D.
+  So "A / START  Skip" stays.
+- **Pad injection** (`eatlead_pad_inject.cpp`, new): presses are ORed into the polled XINPUT_STATE at 0x820AE72C. The cutscene hook moved one
+  instruction later, to 0x820AE730 (same r29/r30), so it sees injected presses like real ones. It is used by the tests
+  (`eatlead_debug.pad_script`, debug only) and later by the flow features.
+- Still required before merge: the Windows check in the Sonny Tang cutscene, as the review says.

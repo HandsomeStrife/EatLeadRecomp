@@ -1,0 +1,338 @@
+// Tests for port/src/eatlead_cutscenes_logic.h. Header only, no SDK:
+//   c++ -std=c++20 -I port/src port/tests/cutscenes_logic_test.cpp -o cutscenes_logic_test
+//   ./cutscenes_logic_test
+// (port/tests/run_unit_tests.sh does both.)
+
+#include "eatlead_cutscenes_logic.h"
+
+#include <cstdio>
+#include <initializer_list>
+
+using namespace eatlead::cutscenes;
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool ok, const char* what) {
+  if (!ok) {
+    std::printf("FAIL: %s\n", what);
+    ++g_failures;
+  }
+}
+
+constexpr uint16_t kStart = SkipMachine::kButtonStart;
+constexpr uint16_t kY = SkipMachine::kButtonY;
+constexpr uint16_t kB = SkipMachine::kButtonB;
+constexpr uint16_t kA = 0x1000;
+
+// Drives the machine like the game does: a world tick and a pad poll every 16 ms.
+struct Game {
+  SkipMachine m;
+  int64_t now = 1000;
+  bool enabled = true;
+  bool in_cutscene = true;
+  bool retail_skippable = false;
+  bool movie = false;
+  bool paused = false;
+  bool ticking = true;  // false: a modal menu loop or a hitch, the world tick does not run
+  int b_polls = 0;      // polls that carried an injected B
+  bool forced = false;  // ForceSkip was true on some frame
+  PollResult last;
+
+  void Frame(uint16_t buttons = 0) {
+    now += 16;
+    if (ticking) {
+      m.OnWorldTick(now, enabled, paused, in_cutscene);
+    }
+    last = m.OnPadPoll(now, enabled, in_cutscene, retail_skippable, movie, buttons);
+    if (last.inject & kB) {
+      ++b_polls;
+    }
+    forced = forced || m.ForceSkip(enabled);
+  }
+  void Run(int64_t ms, uint16_t buttons = 0) {
+    for (int64_t t = 0; t < ms; t += 16) {
+      Frame(buttons);
+    }
+  }
+  void Press(uint16_t buttons) {
+    Frame(buttons);
+    Frame(0);
+  }
+};
+
+// The review's S1 mutation: START with no Y request must never open CinematicSkip's gates.
+void TestStartAloneNeverSkips() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);  // the game opens its pause menu
+  g.paused = true;
+  g.Run(3000);
+  g.Press(kStart);  // and closes it again
+  g.paused = false;
+  g.Run(5000);
+  Check(!g.forced, "START alone never forces the skip (latched pause)");
+  Check(g.b_polls == 0, "START alone never presses B");
+  Check(g.m.state() == SkipState::kIdle, "START alone stays idle");
+
+  Game modal;  // the same with a modal menu loop: the world tick stops while the menu shows
+  modal.Run(500);
+  modal.Press(kStart);
+  modal.ticking = false;
+  modal.Run(3000);
+  modal.Press(kStart);
+  modal.ticking = true;
+  modal.Run(5000);
+  Check(!modal.forced, "START alone never forces the skip (modal pause)");
+  Check(modal.b_polls == 0, "START alone never presses B (modal pause)");
+}
+
+void TestYInPauseSkips() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);
+  g.paused = true;
+  g.Run(500);
+  Check(g.last.show_prompt && g.last.prompt == Prompt::kYInPause, "the pause menu shows the Y prompt");
+  g.Press(kY);
+  Check(g.m.state() == SkipState::kClosingMenu, "Y in the pause menu starts closing it");
+  g.Run(100);
+  Check(g.b_polls == SkipMachine::kCloseMenuPolls, "B is pressed for exactly the close polls");
+  Check(!g.forced, "nothing is forced while the menu is still open");
+  g.paused = false;  // the menu closed
+  g.Frame();
+  Check(g.m.state() == SkipState::kSkipPending, "the skip is pending once the game runs again");
+  Check(g.m.ForceSkip(true), "a pending skip forces CinematicSkip's gates");
+  Check(!g.m.ForceSkip(false), "but never with the setting off");
+  g.m.OnSkipStarted(g.now);
+  Check(g.m.state() == SkipState::kIdle, "the skip starting returns to idle");
+  Check(!g.m.ForceSkip(true), "and closes the gates again");
+}
+
+void TestYInModalPauseSkips() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);
+  g.ticking = false;  // modal pause menu
+  g.Run(700);
+  g.Press(kY);
+  Check(g.m.state() == SkipState::kClosingMenu, "Y works in a modal pause menu right after START");
+  g.Run(64);
+  g.ticking = true;
+  g.Frame();
+  Check(g.m.state() == SkipState::kSkipPending, "and the skip is pending when the world ticks again");
+}
+
+void TestYWithoutPauseDoesNothing() {
+  Game g;
+  g.Run(500);
+  g.Press(kY);
+  g.Run(3000);
+  Check(g.m.state() == SkipState::kIdle && !g.forced && g.b_polls == 0,
+        "Y outside the pause menu does nothing");
+}
+
+// S4: Y during a streaming hitch (no world tick, no START) must not skip.
+void TestYDuringHitchDoesNothing() {
+  Game g;
+  g.Run(500);
+  g.ticking = false;  // hitch
+  g.Run(800);
+  g.Press(kY);
+  g.ticking = true;
+  g.Run(3000);
+  Check(g.m.state() == SkipState::kIdle && !g.forced && g.b_polls == 0,
+        "Y during a hitch does nothing");
+
+  Game old_start;  // START long before the hitch does not count either
+  old_start.Run(500);
+  old_start.Press(kStart);
+  old_start.Run(1000);
+  old_start.ticking = false;
+  old_start.Run(800);
+  old_start.Press(kY);
+  old_start.ticking = true;
+  old_start.Run(3000);
+  Check(!old_start.forced && old_start.b_polls == 0, "an old START does not make a hitch a pause");
+}
+
+// S2: the menu did not close; a late unpause must not fire the skip.
+void TestStaleCloseTimesOut() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);
+  g.ticking = false;  // modal menu, and our B does not close it
+  g.Run(500);
+  g.Press(kY);
+  g.Run(SkipMachine::kCloseMenuTimeoutMs + 500);
+  Check(g.m.state() == SkipState::kIdle, "a menu that does not close times out in the pad poll");
+  g.Run(60000);  // the player sits in the menu, then resumes
+  g.ticking = true;
+  g.Run(3000);
+  Check(!g.forced, "resuming much later does not skip");
+
+  Game latched;  // same with the latched pause flag: timeout before the unpause transition
+  latched.Run(500);
+  latched.Press(kStart);
+  latched.paused = true;
+  latched.Run(300);
+  latched.Press(kY);
+  latched.Run(SkipMachine::kCloseMenuTimeoutMs + 500);
+  latched.paused = false;
+  latched.Run(3000);
+  Check(!latched.forced, "a timed-out request never turns pending on unpause");
+}
+
+void TestPendingTimesOut() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);
+  g.paused = true;
+  g.Run(300);
+  g.Press(kY);
+  g.Run(64);
+  g.paused = false;
+  g.Frame();
+  Check(g.m.state() == SkipState::kSkipPending, "pending");
+  g.Run(SkipMachine::kSkipPendingTimeoutMs + 100);
+  Check(g.m.state() == SkipState::kIdle && !g.m.ForceSkip(true),
+        "a skip that never starts gives up");
+}
+
+// S3: the setting turned off mid-request must not leave anything armed.
+void TestSettingOffResets() {
+  for (bool pending : {false, true}) {
+    Game g;
+    g.Run(500);
+    g.Press(kStart);
+    g.paused = true;
+    g.Run(300);
+    g.Press(kY);  // ClosingMenu, B polls armed
+    if (pending) {
+      g.Run(64);
+      g.paused = false;
+      g.Frame();  // SkipPending
+    }
+    g.enabled = false;
+    g.Frame();
+    Check(g.m.state() == SkipState::kIdle, "turning the setting off returns to idle");
+    const int b_before = g.b_polls;
+    g.enabled = true;
+    g.forced = false;
+    g.paused = false;
+    g.Run(3000);
+    Check(!g.forced, "turning it back on does not fire the old request");
+    Check(g.b_polls == b_before, "and presses no leftover B");
+  }
+}
+
+// S3 in a modal pause menu: only the pad poll runs while the setting is off.
+void TestSettingOffInModalMenu() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);
+  g.ticking = false;  // modal pause menu
+  g.Run(600);
+  g.Frame(kY);  // ClosingMenu, B polls armed but not sent yet
+  g.enabled = false;
+  g.Run(100);
+  Check(g.m.state() == SkipState::kIdle, "setting off in a modal menu returns to idle");
+  const int b_before = g.b_polls;
+  g.enabled = true;
+  g.forced = false;
+  g.ticking = true;
+  g.Run(3000);
+  Check(!g.forced, "turning it back on after a modal menu fires nothing");
+  Check(g.b_polls == b_before, "and presses no leftover B after a modal menu");
+}
+
+void TestCutsceneEndClears() {
+  Game g;
+  g.Run(500);
+  g.Press(kStart);
+  g.paused = true;
+  g.Run(300);
+  g.Frame(kY);  // armed, B not yet sent
+  g.in_cutscene = false;
+  g.paused = false;
+  const int b_before = g.b_polls;
+  g.Run(500);
+  Check(g.m.state() == SkipState::kIdle, "a cutscene ending clears the request");
+  Check(g.b_polls == b_before, "and drops the B press");
+  g.in_cutscene = true;
+  g.Run(3000);
+  Check(!g.forced, "the next cutscene starts clean");
+}
+
+// S6: no "START, then Y" hint once the skip runs.
+void TestNoHintDuringSkip() {
+  Game g;
+  g.Run(500);
+  Check(g.last.show_prompt && g.last.prompt == Prompt::kPauseThenY,
+        "a cutscene starts with the START-then-Y hint");
+  g.Press(kStart);
+  g.paused = true;
+  g.Run(300);
+  g.Press(kY);
+  g.Run(64);
+  g.paused = false;
+  g.Frame();
+  g.m.OnSkipStarted(g.now);
+  bool shown = false;
+  for (int i = 0; i < 300; ++i) {
+    g.Frame(i % 20 == 0 ? kA : 0);
+    shown = shown || g.last.show_prompt;
+  }
+  Check(!shown, "no hint while the skipped cutscene fast-forwards, even on presses");
+
+  Game h;
+  h.Run(500);
+  h.Press(kStart);
+  h.paused = true;
+  h.Run(300);
+  h.Press(kY);
+  h.Frame();
+  Check(!h.last.show_prompt, "no prompt while the request is in flight");
+}
+
+void TestRetailSkippableHint() {
+  Game g;
+  g.retail_skippable = true;
+  g.Run(100);
+  Check(g.last.show_prompt && g.last.prompt == Prompt::kStartSkips,
+        "content-skippable cutscenes hint at START");
+}
+
+void TestMovieIgnored() {
+  Game g;
+  g.movie = true;
+  g.Run(500);
+  g.Press(kStart);
+  g.paused = true;
+  g.Press(kY);
+  g.Run(1000);
+  Check(g.m.state() == SkipState::kIdle && g.b_polls == 0, "movies are left to PlayMovie");
+}
+
+}  // namespace
+
+int main() {
+  TestStartAloneNeverSkips();
+  TestYInPauseSkips();
+  TestYInModalPauseSkips();
+  TestYWithoutPauseDoesNothing();
+  TestYDuringHitchDoesNothing();
+  TestStaleCloseTimesOut();
+  TestPendingTimesOut();
+  TestSettingOffResets();
+  TestSettingOffInModalMenu();
+  TestCutsceneEndClears();
+  TestNoHintDuringSkip();
+  TestRetailSkippableHint();
+  TestMovieIgnored();
+  if (g_failures == 0) {
+    std::printf("cutscenes_logic_test: all passed\n");
+  }
+  return g_failures == 0 ? 0 : 1;
+}
