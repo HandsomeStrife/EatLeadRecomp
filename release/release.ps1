@@ -185,7 +185,7 @@ $sums = foreach ($f in 'EatLeadSetup.exe', $ZipName, 'update.toml') {
 Set-Content -Path (Join-Path $Out 'SHA256SUMS') -Value $sums -Encoding ASCII
 
 # --- Sign ----------------------------------------------------------------------------------------
-if ($minisign) {
+if ($minisign -and (Test-Path $PublicKey)) {
   Step 'Signing (minisign asks for the key password)'
   $secret = if ($env:EATLEAD_MINISIGN_KEY) { $env:EATLEAD_MINISIGN_KEY } else { Join-Path $env:USERPROFILE '.minisign\minisign.key' }
   foreach ($f in 'update.toml', 'SHA256SUMS') {
