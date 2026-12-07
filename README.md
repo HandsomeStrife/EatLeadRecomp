@@ -56,8 +56,8 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Sharper textures** | Floors and walls stay crisp into the distance (16x anisotropic filtering) | ✅ Done |
 | **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Working, 🔨 being polished |
 | **Keyboard button prompts** | On-screen prompts show your keyboard keys instead of Xbox buttons | 🔨 In progress |
-| **Skip the intro logos** | Starts straight at the main menu | 🔨 Built, being reviewed |
-| **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | 🔨 Built, being fixed after review |
+| **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
+| **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
 | **Quit button** | A *Quit Game* option in the main menu and pause menu (the original had none) | 🔨 In progress |
 | **PC Settings menu** | Change every option here from inside the game, with no files to edit | 📋 Planned |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | 🔨 In progress |
