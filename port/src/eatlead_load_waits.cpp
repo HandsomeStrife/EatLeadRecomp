@@ -3,6 +3,7 @@
 
 #include "generated/default/eatlead_funcs.h"
 
+#include <chrono>
 #include <cstring>
 
 #include <rex/kernel/heap.h>
@@ -33,7 +34,12 @@ constexpr u32 kRetailValue = 0x40000000;  // 2.0f
 constexpr u32 kPatchedValue = 0x00000000;  // 0.0f
 constexpr u32 kPage = 0x1000;
 
-bool g_patched_once = false;
+// The front end has no minimum load time (its own script says so), so its map opens are not
+// scanned; that keeps the scan out of boot.
+constexpr char kFrontEndMap[] = "maps\\ce314ea5f3f1f99e.map";
+// Where the script data is allocated (both copies at 0xF5D8xxxx / 0xF97Exxxx in the boots measured).
+// Scanned first; the whole address space only if nothing is found there.
+constexpr u64 kLikelyStart = 0xE0000000ull;
 
 u32 Be32(const u8* p) {
   u32 v;
@@ -49,12 +55,10 @@ bool Readable(rex::kernel::GuestAddressSpace* space, u32 addr, u32 need_protect)
          (state & rex::kernel::kMemoryAllocationCommit) && (protect & need_protect) == need_protect;
 }
 
-// Zeroes every in-memory copy of the variable. Returns how many copies were set to 0 now.
-int PatchMinLoadTime(const char* when) {
+// Zeroes every in-memory copy of the variable in [begin, end). Counts what it found and set.
+void PatchRange(u64 begin, u64 end, int& found, int& patched) {
   auto* space = rex::kernel::ThreadState::Get()->GetAddressSpace();
-  int found = 0;
-  int patched = 0;
-  for (u64 page = 0x10000; page < 0xFFFF0000ull; page += kPage) {
+  for (u64 page = begin; page < end; page += kPage) {
     const u32 addr = static_cast<u32>(page);
     if (!Readable(space, addr, rex::kernel::kMemoryProtectRead)) {
       continue;
@@ -85,21 +89,22 @@ int PatchMinLoadTime(const char* when) {
       }
     }
   }
+}
+
+int PatchMinLoadTime(const char* when) {
+  int found = 0;
+  int patched = 0;
+  PatchRange(kLikelyStart, 0xFFFF0000ull, found, patched);
+  if (found == 0) {
+    PatchRange(0x10000, kLikelyStart, found, patched);
+  }
   REXLOG_INFO("eatlead: load_waits: LoadingMapMinTime ({}): {} copies, {} set from 2.0 to 0", when,
               found, patched);
   return patched;
 }
 
-void OnFrame() {
-  if (g_patched_once || !Settings().no_min_load_time.Get()) {
-    return;
-  }
-  g_patched_once = true;
-  PatchMinLoadTime("first frame");
-}
-
 void OnMap(const std::string& map) {
-  if (Settings().no_min_load_time.Get()) {
+  if (Settings().no_min_load_time.Get() && map != kFrontEndMap) {
     PatchMinLoadTime(map.c_str());
   }
 }
@@ -107,7 +112,6 @@ void OnMap(const std::string& map) {
 }  // namespace
 
 void Install() {
-  game_state::AddFrameCallback(OnFrame);
   game_state::AddMapCallback(OnMap);
 }
 
@@ -119,5 +123,16 @@ REX_HOOK_RAW(sub_8216C8C0) {
   __imp__sub_8216C8C0(ctx, base);
   if (eatlead::Settings().no_save_message_hold.Get()) {
     ctx.f1.f64 = 0.0;
+  }
+}
+
+// The save/profile worker's wait for that minimum (0x821672B0). Only timed for the debug log, so the
+// headless tests can see the hold come and go.
+REX_HOOK_RAW(sub_821672B0) {
+  const auto start = std::chrono::steady_clock::now();
+  __imp__sub_821672B0(ctx, base);
+  if (eatlead::game_state::LogEnabled()) {
+    REXLOG_INFO("eatlead: load_waits: save message held {:.3f} s",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
   }
 }

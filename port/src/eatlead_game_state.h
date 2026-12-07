@@ -35,6 +35,7 @@ bool CutsceneActive(bool* retail_skippable);
 bool InGameplayMap();      // the last map loaded is not the front end
 std::string CurrentMap();  // "maps\<hash>.map", lower case, empty before the first
 double SecondsSinceFirstFrame();
+bool LogEnabled();         // eatlead_debug.log_game_state, for the flow features' debug lines
 
 // Presses the buttons on the active pad for this many polls (any thread), via eatlead_pad_inject.
 // The game sees one press.

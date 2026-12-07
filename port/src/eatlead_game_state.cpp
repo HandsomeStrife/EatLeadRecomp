@@ -123,6 +123,10 @@ double SecondsSinceFirstFrame() {
   return std::chrono::duration<double>(Clock::now() - g_first_frame).count();
 }
 
+bool LogEnabled() {
+  return g_settings.log_game_state.Get();
+}
+
 void PressButtons(u16 buttons, int polls) {
   pad_inject::PressButtons(buttons, polls);
 }
