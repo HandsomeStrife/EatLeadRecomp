@@ -14,12 +14,14 @@
 #include "core/open_url.h"
 #include "core/preflight.h"
 #include "core/report.h"
+#include "core/uninstall.h"
 #include "core/paths.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
 #include "update_flow.h"
 #include "wizard_dialog.h"
 
+#include <cstdio>
 #include <format>
 
 namespace eatlead::launcher {
@@ -181,6 +183,13 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
 }
 
 int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
+  // The uninstaller runs "eatlead.exe --delete-game-files" before it removes the program: delete
+  // only what the install wizard copied, without opening a window.
+  if (args.Has("delete-game-files")) {
+    const std::string result = DeleteInstalledGame(CurrentPaths(), BuiltinManifest());
+    std::fprintf(stderr, "eatlead: %s\n", result.c_str());
+    return 0;
+  }
   if (!app.Init(args)) return app.Shutdown();
 
   auto& game_root = app.GetTitleRuntime().GetTitlePaths().game_root;

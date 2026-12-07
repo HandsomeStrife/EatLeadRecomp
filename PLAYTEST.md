@@ -127,10 +127,15 @@ shows what's new: click **Update**.
 It takes a few seconds and restarts by itself. Your saves, settings and game files are kept. If an update ever fails to
 start properly, the game offers to go back to the previous version.
 
+If your PC loses power in the middle of an update and the game won't start at all afterwards, run `EatLeadSetup.exe`
+again (download it from the Releases page if you need to). It repairs the program; your saves, settings and game files
+stay as they are.
+
 ## 9. Uninstalling
 
 Open **Settings → Apps → Installed apps**, find **Eat Lead PC port**, and choose **Uninstall**. It asks:
-- whether to delete the installed game files (about 6 GB);
+- whether to delete the installed game files (about 6 GB). Only the files the game installed are removed: anything else
+  you keep in that folder stays;
 - whether to delete your saves and settings. The answer is **No** unless you say otherwise.
 
 ---

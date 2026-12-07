@@ -73,6 +73,7 @@ add_library(eatlead_launcher_core STATIC
   core/report.cpp
   core/game_finder.cpp
   core/safe_path.cpp
+  core/uninstall.cpp
   core/wizard_model.cpp
   updater/semver.cpp
   updater/minisign.cpp

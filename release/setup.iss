@@ -67,6 +67,9 @@ Filename: "{app}\eatlead.exe"; WorkingDir: "{app}"; Description: "Start Eat Lead
 [UninstallDelete]
 ; The updater's downloads and the previous version kept for rollback.
 Type: filesandordirs; Name: "{app}\.update"
+; Program files an update added after this setup ran (they aren't in the uninstall log).
+Type: files; Name: "{app}\*.dll"
+Type: files; Name: "{app}\eatlead.exe"
 
 [Code]
 // After uninstalling, offer to remove the game files the install wizard copied and, separately,
@@ -96,16 +99,24 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   GamePath: String;
+  ResultCode: Integer;
 begin
-  if CurUninstallStep <> usPostUninstall then Exit;
-  GamePath := ReadInstallValue('game_path');
-  // Only a folder the wizard copied the game into carries the marker; never delete anything else.
-  if (ReadInstallValue('kind') = 'copy') and (GamePath <> '') and
-     FileExists(AddBackslash(GamePath) + '.eatlead-installed') then begin
-    if (not UninstallSilent) and (MsgBox('Also delete the installed game files (about 6 GB)?' + #13#10#13#10 + GamePath,
-                                         mbConfirmation, MB_YESNO) = IDYES) then
-      DelTree(GamePath, True, True, True);
+  if CurUninstallStep = usUninstall then begin
+    // Before the program files go: the game itself deletes only the files its install wizard
+    // copied (it knows the list), never the folder they're in or anything else there. The folder
+    // may be one like D:\Games that also holds other things.
+    GamePath := ReadInstallValue('game_path');
+    if (not UninstallSilent) and (ReadInstallValue('kind') = 'copy') and (GamePath <> '') and
+       FileExists(ExpandConstant('{app}\eatlead.exe')) then begin
+      if MsgBox('Also delete the Eat Lead game files (about 6 GB) in this folder?' + #13#10#13#10 +
+                GamePath + #13#10#13#10 +
+                'Only the files the game installed there are removed. Anything else in that folder is kept.',
+                mbConfirmation, MB_YESNO) = IDYES then
+        Exec(ExpandConstant('{app}\eatlead.exe'), '--delete-game-files', ExpandConstant('{app}'),
+             SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
   end;
+  if CurUninstallStep <> usPostUninstall then Exit;
   if not UninstallSilent then begin
     if MsgBox('Also delete your saves and settings?' + #13#10#13#10 +
               'Choose No to keep them for next time.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
@@ -113,6 +124,6 @@ begin
       DelTree(ExpandConstant('{localappdata}\EatLeadRecomp'), True, True, True);
     end;
   end;
-  // An empty program folder is left behind if the game files were kept inside it.
+  // The program folder goes only if it's empty (the game files may have been kept inside it).
   RemoveDir(ExpandConstant('{app}'));
 end;
