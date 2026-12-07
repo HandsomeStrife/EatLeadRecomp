@@ -687,3 +687,204 @@ The `explore` run (same build, no Y or START) reached the same cutscene and show
     tutorial dialog (`prompt-3-after-skip`).
   - The Intro FMV was skipped with A again (`returned 2`).
 - PC lock taken and released, game closed.
+
+---
+
+## Re-review 2: feature/installer at 862a870 (2026-12-07)
+
+**Scope:**
+- **The fixes:** `e6a7656` (R1 to R4) and `862a870` (V1 to V8).
+- **The milestone 2 commits, never reviewed before:**
+  - `012315c`: the release script, the Setup script and the docs
+  - `6bbd119`: PLAYTEST.md, and quick clicks on "More options"
+  - `740df42`: the unsigned dry run
+  - `af37134`: logging
+  - `e7cae6d`: UI scaling
+- **Build:** a clean export at 862a870 in this session's scratchpad (`inst3/`). **73 tests, 0
+  failures.** The worktree was not touched.
+
+### R1 to R4: fixed
+
+- **R1:**
+  - The target and space check runs on a worker thread (`ComputeTargetStatus` on a snapshot).
+  - The UI only reads it through `PeekTargetStatus`. The blocking `CanStart()` runs once, on the
+    Install click, and by then the result is normally cached.
+  - `DropProbe` waits for the job before releasing the probed source. The `std::async` future
+    is declared after `probe_`, so it also blocks in the destructor before `probe_` is freed.
+  - No use-after-free path found.
+- **R2:** opening an image only refuses names the reader can't handle (`IsReadableName`). Every
+  target path still goes through `ContainedPath`, and only manifest files are installed.
+- **R3:**
+  - `AcceptMissedClick` is a pure function with a test. My X6 mutation is killed.
+  - The rule is that a quick click lands on ordinary buttons. Destructive buttons (`DangerButton`,
+    which is both "Yes, delete…" buttons) also need the pointer to have rested on them.
+  - The other buttons are reversible. Even "Start over" only opens the confirmation.
+- **R4:**
+  - A cancelled repair's "Start over" now runs `DeleteResumeState`, which removes only the
+    `.partial` files and the journal, and says it keeps the game.
+  - `repairing_` survives a restart through the pending record.
+
+### V1 to V8: fixed, with one new edge case (Q1)
+
+**The write-ahead order is right.**
+- Each step is recorded and synced (`SaveJournal`, then `WriteFileAtomic`: write, `FlushFileBuffers`,
+  rename) before either of its moves.
+- `Undo` treats "the backup exists" as "the old file left", and it can be re-run from any
+  half-done state:
+  - a replace or remove whose backup exists: the new file is discarded and the backup goes back;
+  - a replace whose backup doesn't exist: the old file never left, so nothing happens;
+  - an add: the new file is discarded.
+- An interrupted recovery is also safe to re-run. After a discard but before the move back, the
+  backup still exists, so the next run moves it back.
+- **The power-cut test** cuts after every individual move, recovers, recovers again, and checks for
+  a whole 0.1.0. My X1 mutation (journal written after the moves) and X2 (restore without the
+  backup check) are both killed.
+
+**Windows durability, by reading:**
+- The journal's data is flushed before its rename.
+- The rename doesn't use `MOVEFILE_WRITE_THROUGH`. But NTFS logs metadata in order, so after a
+  crash the volume shows a prefix of the operations, and the journal step can't be lost while a
+  later move survives.
+- That ordering isn't promised on FAT32 or exFAT, for example a USB stick install. Passing
+  `MOVEFILE_WRITE_THROUGH` for the journal rename would make the guarantee explicit and cheap.
+- Directory sync only matters on Linux, where updates aren't built.
+
+**The other V fixes:**
+- V2 to V7 each have a test. X3 (the staged-file re-hash) and X5 (the valid-version guard) are
+  killed.
+- X4 (the second cancel check) survives. It is equivalent: it runs right after the first check,
+  with nothing between them that can change `cancel`.
+- V3: checks turned off means no cached offer. V8: the notes match the code.
+
+**Q1. Low/Medium: recovery can replace a good file with a stale backup.**
+- **Where:** `ApplyStaged` clears the backup folder with `RemoveQuietly`, which ignores errors,
+  then starts the swap.
+- **When:** a file of the previous update's backup survives the cleanup, for example because a
+  virus scanner has the old exe open. If the power then goes after that file's step is journaled
+  but before its first move, the backup's presence reads as "the old file left".
+- **What I ran:** a probe in the scratch export (since removed). Recovery reports `kRecovered`,
+  and `eatlead.exe` became the stale `exe 0.0.9`. The good 0.1.0 went to `discard`, which the next
+  start deletes. **So yes, recovery can delete a good file**, though only under that double
+  condition.
+- **Fix:** after the cleanup, refuse to start the swap unless `.update/backup` is gone ("can't clear
+  the previous backup; close other programs and try again"). Add a test with a backup file that
+  can't be removed.
+
+**Q2. Low, residual: the exe itself has a two-rename window.**
+- A power cut between `Move(eatlead.exe → backup)` and `Move(staged → eatlead.exe)` leaves no
+  `eatlead.exe`. The journal is correct, but nothing can start to read it, because the launcher is
+  that exe.
+- The V1 test calls `FinishPending` in-process, so it can't show this.
+- The window is two renames, so it's acceptable. But "Version X didn't install, run
+  EatLeadSetup.exe to repair it" is the only way out. Say so in PLAYTEST.md.
+- To narrow it, the exe could be swapped last, and with `ReplaceFileW`.
+
+### The release script and Setup (`012315c`, `740df42`)
+
+**What can be published:**
+- **Staging is an allowlist:** `eatlead.exe`, the `*.dll` files of the Release folder,
+  `gamecontrollerdb.txt`, the app-local CRT, LICENSE, notices and README.
+- **PDBs** go to `private\`. Map files and generated C++ are never copied.
+- **The release-only audit:** `eatlead-disc-tool audit-stage` runs over the stage and refuses game
+  data or debug files.
+- **The import check:** every DLL that is needed is either shipped or part of Windows.
+- **Uploads are an allowlist** of six named files. `private\` is never uploaded.
+- **Setup** packs only `{#StageDir}\*`.
+- **No XEX bytes are embedded:** the exe's `kPPCImageConfig` holds addresses and sizes only, and the
+  image is loaded from the player's disc at runtime.
+- **What the exe does contain** is the recompiled game code. That is the inherent model of a
+  recompiled port, like Unleashed Recompiled, and it's Dan's decision rather than a script defect.
+  It is the one thing the audit can't, and isn't meant to, catch.
+
+**The signing key:**
+- It's read from `EATLEAD_MINISIGN_KEY` or `%USERPROFILE%\.minisign\minisign.key`. Both are outside
+  the repo, and minisign prompts for the password.
+- Nothing copies or uploads the key.
+- There are no CI workflows or secrets.
+- The committed `tests/vectors/minisign/test.pub` and the keys in `tests/signing.h` are test keys
+  derived from a seed, not the release key.
+- `-Publish` refuses `-AllowUnsigned`, and it checks that both `.minisig` files exist before
+  uploading.
+
+**Q3. Medium: `release/out/` isn't gitignored, and neither are `*.key`, `*.pdb` or `*.map`.**
+- `.gitignore` covers `port/out/`, but the release script writes to `release/out/<version>/`:
+  - `private\*.pdb`, with full source paths and the symbols of the recompiled game code
+  - the Setup exe and the zip
+  - the signatures
+- So a single `git add -A`, or the IDE's "stage all", commits PDBs and binaries built from the
+  game, which breaks the repo's own rule against sharing derived material.
+- The secret key's default location is outside the repo. But nothing stops one named
+  `minisign.key` from being committed if someone follows a generic minisign guide inside
+  `release\`.
+- **Fix:** add `release/out/`, `*.key`, `*.pdb`, `*.map` and `*.minisig` (except the test vectors)
+  to `.gitignore`.
+
+**Q4. Medium: uninstalling can `DelTree` a folder that holds more than the game.**
+- **Where:** `setup.iss` (`CurUninstallStepChanged`). If `install.toml` says `kind = copy` and the
+  folder has the marker, a "Yes" to "Also delete the installed game files (about 6 GB)?" runs
+  `DelTree(GamePath)`, which deletes everything under it.
+- **Scenario:**
+  1. A player installs into an empty `D:\Games`, which the wizard accepts.
+  2. Later they put other games in `D:\Games\…`.
+  3. On uninstall, a "Yes" deletes all of `D:\Games`.
+- The launcher itself takes the opposite view: `DeletePartialInstall` says "Never anything else, so
+  a folder the player chose keeps their files". The two halves disagree.
+- **Fix:** have the uninstaller run `eatlead.exe --delete-game-files` before the files go
+  (`usUninstall`). That reuses the manifest-only `DeletePartialInstall`. Or ship the manifest's
+  file list with Setup and delete only those files and the folders left empty. At least make the
+  prompt name the folder and say "everything in it".
+
+**Q5. Low: the publish step rebuilds the artifacts that were tested.**
+- `-SkipBuild -Publish` restages, re-zips, re-runs Inno Setup and re-signs. The uploaded
+  `EatLeadSetup.exe` is a new build of the same inputs, not the file that was tested.
+- Nothing checks that the exe in `port\out\build\release` was built for this `-Version`. A
+  `-SkipBuild` run with another version would publish an exe whose `EATLEAD_VERSION` doesn't
+  match `update.toml`. Installed copies would then be offered the "new" version forever, because
+  the exe still reports the old one.
+- **Fix:**
+  - With `-Publish`, upload the existing `out\<version>` files, and verify their `.minisig` and
+    `SHA256SUMS` instead of rebuilding.
+  - Check the exe's embedded version, for example with a `--version` flag or the disc tool reading
+    a version resource.
+
+**Q6. Low (latent): `Compress-Archive` on Windows PowerShell 5.1 writes `\` in zip entry names.**
+- The stage is flat today, so nothing is affected yet.
+- The first release with a subfolder (`new\helper.dll`) would fail every update with "missing from
+  the package", because the updater matches entries exactly against the `/`-separated manifest
+  paths.
+- **Fix:** build the zip with `System.IO.Compression` and `/` names, or with `tar.exe -a -c`. Add
+  a check to the disc tool's `make-update`.
+
+**Q7. Info:**
+- **Files left behind:** files added by an update aren't in Inno Setup's uninstall log, so they are
+  left in `{app}` after an uninstall. An `[UninstallDelete]` of `{app}\*.dll` would cover the
+  usual case.
+- **Downgrades:** running an older `EatLeadSetup.exe` over an updated install downgrades it
+  (`ignoreversion`). The updater then offers the newer version again, which is acceptable.
+- **The UI scale** (`e7cae6d`) scales the bitmap font up to 3x. It's readable at 4K but soft. A
+  font loaded at the scaled pixel size would be crisp.
+- **The logging** (`af37134`) writes the GPU names, driver versions, OS and CPU. There's nothing
+  personal in it.
+
+### Mutation log, re-review 2 (scratch export only, all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| X1 | swap journal written after the moves (not write-ahead) | KILLED |
+| X2 | `Undo` restores without checking the backup exists | KILLED |
+| X3 | staged file not re-hashed before placing | KILLED |
+| X4 | second cancel check removed | SURVIVED (equivalent: duplicate of the first check) |
+| X5 | no valid-version guard | KILLED |
+| X6 | destructive missed click doesn't need the pointer to have rested | KILLED |
+| probe | stale backup, then a power cut after journaling | **reproduces Q1** |
+
+### Verdict: feature/installer at 862a870 - **merge after Q1, Q3 and Q4**
+
+- The R and V fixes hold up, and the swap journal rewrite is sound and well tested.
+- **Q1** is a one-check fix with a test.
+- **Q3** is a `.gitignore` change, and it should land before the first real release run.
+- **Q4** has to be fixed before any playtester can uninstall. It is the only path in the branch
+  that can delete a player's unrelated files.
+- Q5 and Q6 belong in the release script before the first non-playtest release.
+- After the Q4 fix, review the uninstall path again: it's a destructive operation, and as before,
+  fixes have been the riskiest changes in this branch.
