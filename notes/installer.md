@@ -1046,3 +1046,18 @@ corner of the game, or an unusual setting combination. Options:
   - SDL ignores a synthetic click without any mouse movement, so move a pixel while the button is
     held.
   - SDL maps keys by scan code, so send `MapVirtualKey` scan codes.
+
+### Re-review 3 fix (Q8)
+
+- **While a native picker is open, the wizard is modal to it.** It's drawn disabled (latched clicks
+  and Enter are blocked too), under a notice saying "A file window is open. Choose your file there,
+  or close it." The notice has two buttons:
+  - "Show it" brings the picker in front, which also covers Q8b.
+  - "Close it" cancels the picker.
+- **Stale results are dropped.** `WizardModel::BeginPick` records the page and a count of page
+  changes. `ApplyPickedSource` and `ApplyPickedTarget` drop a result once either has moved, so a
+  picker result can't land after Install, or after the player leaves a page and comes back.
+  `SetTargetChoice` works only on the Options page.
+- **Quit, Finished and closing the window are checked while a picker is open.** Each one closes the
+  picker (`WM_CLOSE` to its window) and leaves without waiting for it.
+- **Tests:** two new tests. All 5 mutations of the guards were killed.

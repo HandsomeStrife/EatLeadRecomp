@@ -29,8 +29,19 @@ class WizardDialog final : public LatchedDialog {
   PickRequest TakePickRequest();
   /** The link for kOpenLink. */
   std::string TakeLink();
-  /** Applies what the native picker returned (empty when cancelled). */
-  void ApplyPick(PickRequest request, const fs::path& path);
+  /**
+   * A native picker for `request` is opening. Until ApplyPick, the wizard is drawn disabled, with a
+   * notice whose buttons ask to bring the picker forward or close it.
+   */
+  void BeginPick(PickRequest request);
+  /**
+   * Applies what the native picker returned (empty when cancelled), unless the wizard has moved on
+   * since BeginPick: then the result is dropped. Returns whether it was applied.
+   */
+  bool ApplyPick(PickRequest request, const fs::path& path);
+  /** The notice's "Show it" and "Close it", cleared as they are taken. */
+  bool TakeShowPicker();
+  bool TakeClosePicker();
   /** Shows the result of writing a problem report. */
   void SetReportResult(std::string message);
   /** Locks the model against Draw. */
@@ -53,6 +64,7 @@ class WizardDialog final : public LatchedDialog {
   void DrawResume();
   void DrawDone();
   void DrawFooter();
+  void DrawPickerNotice();
   void DrawPathEntry(const char* label, PickRequest kind);
   bool BigButton(const char* label, bool enabled = true);
   bool LinkButton(const char* label);
@@ -67,6 +79,13 @@ class WizardDialog final : public LatchedDialog {
   bool confirm_cancel_ = false;
   std::string finish_error_;
   bool quit_ = false;
+  struct OpenPick {
+    PickRequest request;
+    WizardModel::PickToken token;
+  };
+  std::optional<OpenPick> open_pick_;
+  bool show_picker_ = false;
+  bool close_picker_ = false;
   bool text_focused_ = false;
   bool welcome_more_ = false;
   bool options_more_ = false;

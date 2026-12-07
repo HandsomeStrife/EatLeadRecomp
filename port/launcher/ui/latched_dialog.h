@@ -44,7 +44,9 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   /** A collapsing header whose open state is kept in `open`, toggled by missed clicks too. */
   bool Section(const char* label, bool& open);
   /** True once per Enter release that landed between frames. */
-  bool EnterThisFrame() const { return enter_this_frame_; }
+  bool EnterThisFrame() const { return enter_this_frame_ && !input_blocked_; }
+  /** While set, Clicked only reports ImGui's own clicks and Enter is never latched. */
+  void SetInputBlocked(bool blocked) { input_blocked_ = blocked; }
 
  private:
   std::atomic<bool> saw_down_{false};
@@ -52,6 +54,7 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   std::atomic<bool> enter_released_{false};
   bool click_this_frame_ = false;
   bool enter_this_frame_ = false;
+  bool input_blocked_ = false;
   std::atomic<int> suppress_frames_{0};
 };
 

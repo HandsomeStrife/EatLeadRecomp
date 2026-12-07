@@ -52,7 +52,7 @@ WizardModel::WizardModel(const DiscManifest& manifest, LauncherPaths paths,
         target_choice_ = existing_->game_path;
         source_path_ = existing_->source;
         repairing_ = existing_->files > 0;  // A repair keeps the old count in the pending record.
-        page_ = WizardPage::kResume;
+        SetPage(WizardPage::kResume);
       }
       break;
     case InstallHealth::kGameMissing:
@@ -76,7 +76,7 @@ WizardModel::~WizardModel() {
 
 void WizardModel::SetPreflight(std::vector<PreflightIssue> issues) {
   preflight_ = std::move(issues);
-  if (!preflight_.empty() && page_ == WizardPage::kWelcome) page_ = WizardPage::kPreflight;
+  if (!preflight_.empty() && page_ == WizardPage::kWelcome) SetPage(WizardPage::kPreflight);
 }
 
 bool WizardModel::PreflightBlocks() const {
@@ -84,7 +84,7 @@ bool WizardModel::PreflightBlocks() const {
 }
 
 void WizardModel::ContinueAfterPreflight() {
-  if (page_ == WizardPage::kPreflight) page_ = WizardPage::kWelcome;
+  if (page_ == WizardPage::kPreflight) SetPage(WizardPage::kWelcome);
 }
 
 void WizardModel::StartSearch(std::vector<fs::path> folders) {
@@ -109,12 +109,12 @@ void WizardModel::Reject(std::string headline, std::string detail) {
   DropProbe();
   resume_after_probe_ = false;
   verifying_.reset();
-  page_ = WizardPage::kWelcome;
+  SetPage(WizardPage::kWelcome);
 }
 
 void WizardModel::BeginVerify(const InstallRecord& installed) {
   verifying_ = installed;
-  page_ = WizardPage::kWelcome;
+  SetPage(WizardPage::kWelcome);
   PickSource(installed.game_path);
 }
 
@@ -127,7 +127,7 @@ void WizardModel::PickSource(const fs::path& path) {
   const DiscManifest* manifest = &manifest_;
   probing_ = std::async(std::launch::async,
                         [path, manifest] { return ProbeSource(path, *manifest); });
-  page_ = WizardPage::kChecking;
+  SetPage(WizardPage::kChecking);
 }
 
 void WizardModel::Tick() {
@@ -155,7 +155,7 @@ void WizardModel::Tick() {
       StartJob();
       return;
     }
-    page_ = WizardPage::kOptions;
+    SetPage(WizardPage::kOptions);
     return;
   }
   if (page_ == WizardPage::kInstalling && job_ &&
@@ -171,7 +171,35 @@ void WizardModel::SetChoice(InstallChoice choice) {
   choice_ = choice;
 }
 
-void WizardModel::SetTargetChoice(const fs::path& path) { target_choice_ = path; }
+void WizardModel::SetPage(WizardPage page) {
+  if (page != page_) ++page_changes_;
+  page_ = page;
+}
+
+bool WizardModel::SetTargetChoice(const fs::path& path) {
+  // Only while the player is choosing it: a picker result arriving after Install must not move an
+  // install that is already under way.
+  if (page_ != WizardPage::kOptions) return false;
+  target_choice_ = path;
+  return true;
+}
+
+WizardModel::PickToken WizardModel::BeginPick() const { return {page_, page_changes_}; }
+
+bool WizardModel::PickStillWanted(const PickToken& token) const {
+  return token.page == page_ && token.page_changes == page_changes_;
+}
+
+bool WizardModel::ApplyPickedSource(const PickToken& token, const fs::path& path) {
+  if (!PickStillWanted(token)) return false;
+  if (page_ != WizardPage::kWelcome && page_ != WizardPage::kResume) return false;
+  PickSource(path);
+  return true;
+}
+
+bool WizardModel::ApplyPickedTarget(const PickToken& token, const fs::path& path) {
+  return PickStillWanted(token) && SetTargetChoice(path);
+}
 
 namespace {
 
@@ -338,7 +366,7 @@ void WizardModel::StartJob() {
   job_ = std::make_unique<InstallJob>(std::move(plan));
   report_ = {};
   job_->Start();
-  page_ = WizardPage::kInstalling;
+  SetPage(WizardPage::kInstalling);
 }
 
 void WizardModel::OnJobEnded() {
@@ -346,17 +374,17 @@ void WizardModel::OnJobEnded() {
   report_ = job_->Report();
   switch (report_.state) {
     case JobState::kDone:
-      page_ = WizardPage::kDone;
+      SetPage(WizardPage::kDone);
       break;
     case JobState::kNeedsDecision:
-      page_ = WizardPage::kProblems;
+      SetPage(WizardPage::kProblems);
       break;
     case JobState::kCancelled:
-      page_ = WizardPage::kCancelled;
+      SetPage(WizardPage::kCancelled);
       break;
     case JobState::kFailed:
     default:
-      page_ = WizardPage::kFailed;
+      SetPage(WizardPage::kFailed);
       break;
   }
 }
@@ -404,7 +432,7 @@ void WizardModel::StartOver() {
       DeleteResumeState(target, manifest_);
       ++generation_;
       DropProbe();
-      page_ = WizardPage::kWelcome;
+      SetPage(WizardPage::kWelcome);
       return;
     }
     DeletePartialInstall(target, manifest_);
@@ -412,7 +440,7 @@ void WizardModel::StartOver() {
   fs::remove(paths_.InstallRecord(), ec);
   job_.reset();
   DropProbe();
-  page_ = WizardPage::kWelcome;
+  SetPage(WizardPage::kWelcome);
 }
 
 void WizardModel::BackToGame() {
@@ -427,7 +455,7 @@ void WizardModel::AcceptProblems() {
   if (page_ != WizardPage::kProblems || !job_) return;
   job_->AcceptProblems();
   report_ = job_->Report();
-  page_ = report_.state == JobState::kDone ? WizardPage::kDone : WizardPage::kFailed;
+  SetPage(report_.state == JobState::kDone ? WizardPage::kDone : WizardPage::kFailed);
 }
 
 void WizardModel::Back() {
@@ -440,7 +468,7 @@ void WizardModel::Back() {
       job_.reset();
       DropProbe();
       verifying_.reset();
-      page_ = WizardPage::kWelcome;
+      SetPage(WizardPage::kWelcome);
       break;
     default:
       break;

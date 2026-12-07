@@ -21,6 +21,7 @@
 #include "update_flow.h"
 #include "wizard_dialog.h"
 
+#include <atomic>
 #include <cstdio>
 #include <format>
 #include <future>
@@ -129,6 +130,40 @@ fs::path ShowWindowsPicker(PickRequest request, const fs::path& start) {
   CoUninitialize();
   return result;
 }
+
+struct PickerThread {
+  std::promise<fs::path> result;
+  std::atomic<DWORD> thread_id{0};
+};
+
+/** The picker's dialog window: the visible top-level window its thread made. */
+HWND PickerWindow(const PickerThread& picker) {
+  const DWORD thread = picker.thread_id.load();
+  if (thread == 0) return nullptr;
+  HWND found = nullptr;
+  EnumThreadWindows(
+      thread,
+      [](HWND window, LPARAM out) -> BOOL {
+        if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER) != nullptr) return TRUE;
+        *reinterpret_cast<HWND*>(out) = window;
+        return FALSE;
+      },
+      reinterpret_cast<LPARAM>(&found));
+  return found;
+}
+
+/** Cancels the picker, as its own close button would. */
+void ClosePicker(const PickerThread& picker) {
+  if (HWND window = PickerWindow(picker)) PostMessageW(window, WM_CLOSE, 0, 0);
+}
+
+/** Brings the picker back in front of the game window. */
+void BringPickerForward(const PickerThread& picker) {
+  if (HWND window = PickerWindow(picker)) {
+    ShowWindow(window, SW_RESTORE);
+    SetForegroundWindow(window);
+  }
+}
 #endif
 
 #ifndef _WIN32
@@ -202,23 +237,39 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
     } else if (request == PickRequest::kReport) {
       dialog.SetReportResult(WriteProblemReportForPlayer(paths, health.detail));
     } else if (request != PickRequest::kNone) {
+      dialog.BeginPick(request);
 #ifdef _WIN32
-      // The picker runs on its own thread while the wizard keeps drawing; picks made meanwhile are
-      // ignored.
-      auto promise = std::make_shared<std::promise<fs::path>>();
-      std::future<fs::path> picked = promise->get_future();
-      std::thread([promise, request, start = last_folder] {
-        promise->set_value(ShowWindowsPicker(request, start));
+      // The picker runs on its own thread while the wizard keeps drawing (disabled, with a notice
+      // that can bring the picker forward or close it).
+      auto picker = std::make_shared<PickerThread>();
+      std::future<fs::path> picked = picker->result.get_future();
+      std::thread([picker, request, start = last_folder] {
+        picker->thread_id = GetCurrentThreadId();
+        picker->result.set_value(ShowWindowsPicker(request, start));
       }).detach();
-      bool window_open = true;
+      bool leave = false;
       while (picked.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
         if (!app.RunFrame()) {
-          window_open = false;
+          ClosePicker(*picker);
+          leave = true;
           break;
         }
         (void)dialog.TakePickRequest();
+        bool stop = dialog.Quit();
+        {
+          auto lock = dialog.Lock();
+          stop = stop || model.Finished();
+        }
+        if (stop) {
+          // Quit doesn't wait for the picker: close it and go.
+          ClosePicker(*picker);
+          leave = true;
+          break;
+        }
+        if (dialog.TakeClosePicker()) ClosePicker(*picker);
+        if (dialog.TakeShowPicker()) BringPickerForward(*picker);
       }
-      if (!window_open) break;
+      if (leave) break;
       const fs::path chosen = picked.get();
 #else
       const fs::path chosen = ShowPicker(ui, request, last_folder);

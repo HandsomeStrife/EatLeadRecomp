@@ -58,20 +58,51 @@ void WizardDialog::OnUIEvent(const rex::ui::UIEvent& event) {
   }
 }
 
-void WizardDialog::ApplyPick(PickRequest request, const fs::path& path) {
+void WizardDialog::BeginPick(PickRequest request) {
   std::lock_guard lock(mutex_);
-  if (path.empty()) return;
-  switch (request) {
-    case PickRequest::kImage:
-    case PickRequest::kFolder:
-      model_.PickSource(path);
-      break;
-    case PickRequest::kTarget:
-      model_.SetTargetChoice(path);
-      break;
-    default:
-      break;
+  open_pick_ = OpenPick{request, model_.BeginPick()};
+  show_picker_ = close_picker_ = false;
+}
+
+bool WizardDialog::ApplyPick(PickRequest request, const fs::path& path) {
+  std::lock_guard lock(mutex_);
+  const std::optional<OpenPick> pick = std::exchange(open_pick_, std::nullopt);
+  if (path.empty()) return false;
+  bool applied = false;
+  if (pick && pick->request == request) {
+    switch (request) {
+      case PickRequest::kImage:
+      case PickRequest::kFolder:
+        applied = model_.ApplyPickedSource(pick->token, path);
+        break;
+      case PickRequest::kTarget:
+        applied = model_.ApplyPickedTarget(pick->token, path);
+        break;
+      default:
+        break;
+    }
   }
+  if (!applied) REXLOG_INFO("wizard: dropped a file choice made after the wizard moved on");
+  return applied;
+}
+
+bool WizardDialog::TakeShowPicker() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(show_picker_, false);
+}
+
+bool WizardDialog::TakeClosePicker() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(close_picker_, false);
+}
+
+void WizardDialog::DrawPickerNotice() {
+  Warning("A file window is open. Choose your file there, or close it.");
+  if (Button("Show it")) show_picker_ = true;
+  ImGui::SameLine();
+  if (Button("Close it")) close_picker_ = true;
+  ImGui::Spacing();
+  ImGui::Separator();
 }
 
 bool WizardDialog::BigButton(const char* label, bool enabled) {
@@ -97,7 +128,8 @@ bool WizardDialog::Draw(ImGuiIO& io) {
   std::lock_guard lock(mutex_);
   BeginLatchedFrame(io);
   model_.Tick();
-  if (dropped_) {
+  // A file dropped while a picker is open waits for the picker to close.
+  if (dropped_ && !open_pick_) {
     const fs::path path = *std::exchange(dropped_, std::nullopt);
     if (model_.Page() == WizardPage::kOptions) model_.Back();
     if (model_.Page() == WizardPage::kWelcome || model_.Page() == WizardPage::kResume) {
@@ -114,6 +146,11 @@ bool WizardDialog::Draw(ImGuiIO& io) {
   }
   BeginPanel(io, "##eatlead_wizard");
 
+  // While a native picker is open the wizard is modal to it: only the notice's buttons work.
+  const bool picking = open_pick_.has_value();
+  if (picking) DrawPickerNotice();
+  SetInputBlocked(picking);
+  ImGui::BeginDisabled(picking);
   switch (model_.Page()) {
     case WizardPage::kPreflight: DrawPreflight(); break;
     case WizardPage::kWelcome: DrawWelcome(); break;
@@ -127,6 +164,8 @@ bool WizardDialog::Draw(ImGuiIO& io) {
     case WizardPage::kDone: DrawDone(); break;
   }
   DrawFooter();
+  ImGui::EndDisabled();
+  SetInputBlocked(false);
 
   EndPanel();
   return !model_.Finished() && !quit_;

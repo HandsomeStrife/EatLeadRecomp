@@ -417,3 +417,62 @@ TEST(review_r4_start_over_during_a_repair_keeps_the_game) {
   auto pending = InstallRecord::Load(w.paths.InstallRecord());
   CHECK(pending && pending->files > 0);
 }
+
+// Re-review 3: Q8 ------------------------------------------------------------------------------------
+
+TEST(review_q8_a_late_target_pick_cant_move_an_install) {
+  WizardWorld w = MakeWizardWorld("q8_target");
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  wizard.SetFreeSpaceProvider({}, 0);
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  CHECK(wizard.Page() == WizardPage::kOptions);
+  const fs::path target = wizard.EffectiveTarget();
+  const fs::path elsewhere = w.paths.exe_dir / "elsewhere";
+  // "Change where it goes..." opens a picker; the player clicks Install while it is still open.
+  const WizardModel::PickToken pick = wizard.BeginPick();
+  wizard.CancelAfterFilesForTesting(2);
+  wizard.StartInstall();
+  TickWhile(wizard, WizardPage::kInstalling);
+  CHECK(wizard.Page() == WizardPage::kCancelled);
+  // Then they choose a folder: dropped, and so is a direct change off the Options page.
+  CHECK(!wizard.ApplyPickedTarget(pick, elsewhere));
+  CHECK(!wizard.SetTargetChoice(elsewhere));
+  CHECK(wizard.EffectiveTarget() == target);
+  // Start over still cleans up the copy that was made, where it was made.
+  CHECK(fs::exists(target / kJournalName));
+  wizard.RequestStartOver();
+  wizard.StartOver();
+  CHECK(!fs::exists(target / kJournalName));
+  CHECK(!fs::exists(elsewhere));
+}
+
+TEST(review_q8_picks_apply_only_where_they_were_opened) {
+  WizardWorld w = MakeWizardWorld("q8_source");
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  wizard.SetFreeSpaceProvider({}, 0);
+  // A picker opened on Welcome; meanwhile the player typed a path, went on, and came back.
+  const WizardModel::PickToken stale = wizard.BeginPick();
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  wizard.Back();
+  CHECK(wizard.Page() == WizardPage::kWelcome);
+  CHECK(!wizard.ApplyPickedSource(stale, w.disc.image));
+  CHECK(wizard.Page() == WizardPage::kWelcome);
+  // A picker opened here and now still works, for the source and then the target.
+  CHECK(wizard.ApplyPickedSource(wizard.BeginPick(), w.disc.image));
+  TickWhile(wizard, WizardPage::kChecking);
+  CHECK(wizard.Page() == WizardPage::kOptions);
+  const fs::path chosen = w.paths.exe_dir / "chosen";
+  CHECK(wizard.ApplyPickedTarget(wizard.BeginPick(), chosen));
+  CHECK(wizard.TargetChoice() == chosen);
+  // A target picker opened on Options, then Back and through Checking to Options again: the old
+  // picker's folder is dropped even though the page is the same.
+  const WizardModel::PickToken earlier = wizard.BeginPick();
+  wizard.Back();
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  CHECK(wizard.Page() == WizardPage::kOptions);
+  CHECK(!wizard.ApplyPickedTarget(earlier, w.paths.exe_dir / "late"));
+  CHECK(wizard.TargetChoice() == chosen);
+}

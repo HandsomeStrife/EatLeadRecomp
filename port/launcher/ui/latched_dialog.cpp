@@ -97,7 +97,7 @@ void LatchedDialog::EndPanel() {
 
 bool LatchedDialog::Clicked(bool imgui_clicked, bool destructive) {
   if (imgui_clicked) return true;
-  if (!click_this_frame_) return false;
+  if (!click_this_frame_ || input_blocked_) return false;
   const bool hovered_now = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
   const bool hovered_before =
       ImGui::GetItemID() != 0 && ImGui::GetCurrentContext()->HoveredIdPreviousFrame == ImGui::GetItemID();

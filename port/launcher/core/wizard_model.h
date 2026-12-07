@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -114,7 +115,23 @@ class WizardModel {
   void SetChoice(InstallChoice choice);
   /** The folder the player chose (the copy target is EffectiveTarget). */
   const fs::path& TargetChoice() const { return target_choice_; }
-  void SetTargetChoice(const fs::path& path);
+  /** Only on the Options page (false, and nothing changes, anywhere else). */
+  bool SetTargetChoice(const fs::path& path);
+
+  /**
+   * Where the wizard was when a native picker opened. The picker isn't modal on every platform, so
+   * the wizard may have moved on (or gone round to the same page again) by the time it returns.
+   */
+  struct PickToken {
+    WizardPage page = WizardPage::kWelcome;
+    uint64_t page_changes = 0;
+  };
+  PickToken BeginPick() const;
+  /** True while the wizard is still where the picker was opened. */
+  bool PickStillWanted(const PickToken& token) const;
+  /** Apply a picker's result, or drop it (false) when the wizard has moved on since. */
+  bool ApplyPickedSource(const PickToken& token, const fs::path& path);
+  bool ApplyPickedTarget(const PickToken& token, const fs::path& path);
   /** The folder files are copied into: the choice, or a new "Eat Lead" folder inside it when the
    * choice already holds other files. */
   fs::path EffectiveTarget() const;
@@ -159,6 +176,7 @@ class WizardModel {
   const std::optional<InstallRecord>& Record() const { return record_; }
 
  private:
+  void SetPage(WizardPage page);
   void StartJob();
   void OnJobEnded();
   std::string SourceStamp() const;
@@ -168,6 +186,7 @@ class WizardModel {
   const DiscManifest& manifest_;
   LauncherPaths paths_;
   WizardPage page_ = WizardPage::kWelcome;
+  uint64_t page_changes_ = 0;  // Every page change, so a stale picker result can be recognised.
   std::string notice_headline_;
   std::string notice_detail_;
 
