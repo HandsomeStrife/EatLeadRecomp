@@ -7,6 +7,7 @@
 #include "eatlead_quit_data.h"
 #include "generated/default/eatlead_funcs.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -43,9 +44,13 @@ std::atomic<bool> g_exit_to_dashboard{false};
 // Patched files: lower case disc-relative path -> guest address of "patch:\<path>".
 std::map<std::string, u32> g_redirects;
 u32 g_main_menu_show_dialog_pos = 0;
+u32 g_pause_show_dialog_pos = 0;
 
-// Reader streams of the two patched data files, and the objects recognised in them while they load.
-std::atomic<u32> g_front_end_stream{0}, g_game_stream{0};
+// The data reader (one stream object, reused for every file) and which patched file it last opened;
+// the objects the confirmations are recognised by are recorded while those files load.
+enum class DataFile : u8 { kOther, kFrontEnd, kGame };
+std::atomic<u32> g_data_stream{0};
+std::atomic<DataFile> g_data_file{DataFile::kOther};
 std::atomic<u32> g_main_menu_confirm{0}, g_pause_confirm{0}, g_yes_hide{0}, g_no_hide{0};
 enum class Confirm : u8 { kNone, kMainMenu, kPause };
 std::atomic<Confirm> g_confirm{Confirm::kNone};
@@ -76,9 +81,11 @@ std::string Lower(std::string s) {
   return s;
 }
 
-// "D:\Maps\X.map" or "game:\Maps\X.map" -> "maps\x.map"; empty for anything not on the disc.
+// "D:\Maps\X.map", "D:/Maps/X.map" or "game:\Maps\X.map" -> "maps\x.map"; empty for anything not
+// on the disc.
 std::string DiscRelative(const std::string& path) {
-  const std::string lower = Lower(path);
+  std::string lower = Lower(path);
+  std::replace(lower.begin(), lower.end(), '/', '\\');
   for (const char* prefix : {"d:\\", "game:\\"}) {
     const size_t n = std::strlen(prefix);
     if (lower.compare(0, n, prefix) == 0) {
@@ -109,8 +116,8 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_exit_to_dashboard = false;
   g_front_end_seen = false;
   g_debug_fired = false;
-  g_front_end_stream = 0;
-  g_game_stream = 0;
+  g_data_stream = 0;
+  g_data_file = DataFile::kOther;
   g_main_menu_confirm = 0;
   g_pause_confirm = 0;
   g_yes_hide = 0;
@@ -130,6 +137,7 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
     return {};
   }
   g_main_menu_show_dialog_pos = built->main_menu_show_dialog;
+  g_pause_show_dialog_pos = built->pause_show_dialog;
   if (auto mounted = fs.Mount({kPatchDevice, rex::filesystem::ProviderType::kHostDirectory,
                                built->dir, rex::filesystem::MountFlags::kNone, {}});
       !mounted) {
@@ -202,19 +210,18 @@ REX_HOOK_RAW(sub_82268A50) {
   __imp__sub_82268A50(ctx, base);
 }
 
-// Opens a data file by path and returns its reader stream. Remembers the streams of the two
-// patched data files so their objects can be found by position while they load.
+// Opens a data file by path ("D:/Games/...") and returns the reader stream. Remembers which file
+// the stream now reads, so objects of the two patched data files can be found by position.
 REX_HOOK_RAW(sub_82098860) {
   const std::string rel = DiscRelative(ReadGuestString(base, ctx.r3.u32));
   __imp__sub_82098860(ctx, base);
-  if (g_redirects.empty()) {
+  if (g_redirects.empty() || ctx.r3.u32 == 0) {
     return;
   }
-  if (rel == qdata::kFrontEndMap) {
-    g_front_end_stream = ctx.r3.u32;
-  } else if (rel == qdata::kGameData) {
-    g_game_stream = ctx.r3.u32;
-  }
+  g_data_stream = ctx.r3.u32;
+  g_data_file = rel == qdata::kFrontEndMap ? DataFile::kFrontEnd
+                : rel == qdata::kGameData  ? DataFile::kGame
+                                           : DataFile::kOther;
 }
 
 // Creates the next object of a data stream; its type id is at the stream position. Records the
@@ -229,15 +236,16 @@ REX_HOOK_RAW(sub_82099640) {
                Load32(base, stream + 0x10);
   }
   __imp__sub_82099640(ctx, base);
-  if (stream == 0) {
+  if (stream == 0 || stream != g_data_stream.load()) {
     return;
   }
   const u32 object = Load32(base, slot);
-  if (stream == g_front_end_stream.load() && position == g_main_menu_show_dialog_pos) {
+  const DataFile file = g_data_file.load();
+  if (file == DataFile::kFrontEnd && position == g_main_menu_show_dialog_pos) {
     g_main_menu_confirm = object;
     REXLOG_INFO("eatlead_quit: main menu Quit Game item loaded (confirmation {:08X})", object);
-  } else if (stream == g_game_stream.load()) {
-    if (position == qdata::kGamePauseQuitShowDialog) {
+  } else if (file == DataFile::kGame) {
+    if (position == g_pause_show_dialog_pos) {
       g_pause_confirm = object;
       REXLOG_INFO("eatlead_quit: pause Quit to Desktop item loaded (confirmation {:08X})",
                   object);
@@ -259,6 +267,10 @@ REX_HOOK_RAW(sub_82259630) {
     shown = Confirm::kPause;
   }
   g_confirm = shown;
+  if (shown != Confirm::kNone) {
+    REXLOG_INFO("eatlead_quit: {} confirmation shown",
+                shown == Confirm::kMainMenu ? "main menu" : "pause");
+  }
   __imp__sub_82259630(ctx, base);
 }
 
@@ -275,7 +287,9 @@ REX_HOOK_RAW(sub_82259258) {
       QuitGame(ctx, base, "pause Quit to Desktop");
     }
   } else if (self != 0 && self == g_no_hide.load()) {
-    g_confirm = Confirm::kNone;
+    if (g_confirm.exchange(Confirm::kNone) != Confirm::kNone) {
+      REXLOG_INFO("eatlead_quit: confirmation answered NO");
+    }
   }
   __imp__sub_82259258(ctx, base);
 }

@@ -11,6 +11,8 @@
 #include <array>
 #include <cstring>
 #include <format>
+#include <optional>
+#include <tuple>
 #include <fstream>
 #include <span>
 #include <string_view>
@@ -28,7 +30,7 @@ using Bytes = std::vector<u8>;
 constexpr u32 kBegin = 0xBBBBBBBB;
 constexpr u32 kEnd = 0xBEBEBEBE;
 // Bump when any patch below changes, so cached copies are rebuilt.
-constexpr char kPatchVersion[] = "eatlead-quit-1";
+constexpr char kPatchVersion[] = "eatlead-quit-6";
 
 struct PatchError {
   std::string what;
@@ -159,30 +161,28 @@ const Bytes kYesNoDialog = Hex("fde6d6727c8e6727");    // DG_YesNo
 
 // New string table entries: (hash, index). The hashes only need to be unused in their table.
 constexpr u16 kMainMenuLabelHash = 0x5171, kMainMenuLabelIndex = 12;
-constexpr u16 kMainMenuConfirmHash = 0x5173, kMainMenuConfirmIndex = 13;
+constexpr u16 kConfirmHash = 0x5173, kConfirmIndex = 13;  // in DG_MainMenu, used by both menus
 constexpr u16 kPauseLabelHash = 0x5175, kPauseLabelIndex = 7;
-constexpr u16 kPauseConfirmHash = 0x5177, kPauseConfirmIndex = 8;
 
 struct LanguageStrings {
   const char* folder;
   const char* main_menu_label;
-  const char* main_menu_confirm;
   const char* pause_label;
-  const char* pause_confirm;
+  const char* confirm;  // the question both items ask (DG_YesNo shows one default text)
 };
 
 // {nbsp} is the engine's own markup (the French tables use it).
 constexpr std::array<LanguageStrings, 5> kStrings{{
-    {"eng", "Quit Game", "Are you sure you want to quit the game?", "Quit to Desktop",
-     "Are you sure you wish to quit to the desktop?  All unsaved data will be lost."},
-    {"fre", "Quitter le jeu", "Voulez-vous vraiment quitter le jeu{nbsp}?", "Quitter vers le bureau",
+    {"eng", "Quit Game", "Quit to Desktop",
+     "Are you sure you want to quit to the desktop?  All unsaved data will be lost."},
+    {"fre", "Quitter le jeu", "Quitter vers le bureau",
      "Voulez-vous vraiment quitter vers le bureau{nbsp}? Toute donnée non sauvegardée sera "
      "perdue."},
-    {"ger", "Spiel beenden", "Spiel wirklich beenden?", "Spiel beenden",
+    {"ger", "Spiel beenden", "Spiel beenden",
      "Spiel wirklich beenden? Alle ungespeicherten Daten gehen verloren."},
-    {"ita", "Esci dal gioco", "Vuoi davvero uscire dal gioco?", "Esci al desktop",
-     "Uscire al desktop? Tutti i dati non salvati andranno perduti."},
-    {"spa", "Salir del juego", "¿Seguro que deseas salir del juego?", "Salir al escritorio",
+    {"ita", "Esci dal gioco", "Esci al desktop",
+     "Uscire dal gioco? Tutti i dati non salvati andranno perduti."},
+    {"spa", "Salir del juego", "Salir al escritorio",
      "¿Seguro que deseas salir al escritorio?  Se perderán los datos no guardados."},
 }};
 
@@ -265,88 +265,216 @@ void AddLocEntry(Bytes& d, const Bytes& guid, std::string_view text, u16 hash, u
 
 void PatchLoc(Bytes& d, const LanguageStrings& s) {
   AddLocEntry(d, kMainMenuTable, s.main_menu_label, kMainMenuLabelHash, kMainMenuLabelIndex);
-  AddLocEntry(d, kMainMenuTable, s.main_menu_confirm, kMainMenuConfirmHash,
-              kMainMenuConfirmIndex);
+  AddLocEntry(d, kMainMenuTable, s.confirm, kConfirmHash, kConfirmIndex);
   AddLocEntry(d, kPauseTable, s.pause_label, kPauseLabelHash, kPauseLabelIndex);
-  AddLocEntry(d, kPauseTable, s.pause_confirm, kPauseConfirmHash, kPauseConfirmIndex);
 }
 
-// Front end map: a "Quit Game" item cloned from "Options", below "Credits". It takes the handle
-// slot of the hidden, debug-only Btn_Debug (removed), because the dialog's handle table is sized by
-// a count elsewhere in the data. Its Select handler opens DG_YesNo instead of DG_Options; the
-// result is handled in code (eatlead_quit.cpp). Returns the position of its ShowDialog record.
+// Menu items are template widgets. After the base fields each holds four navigation handles
+// (left, right, up, down), two layout anchors (the items it is placed against), two u16 flags,
+// then a u8 (5), the position (x offset, draw order, vertical gap below its anchor), rotation,
+// scale, pivot and opacity. Handles are (salt << 16 | slot); slots index a per-dialog table sized
+// by a count in the data, so a new item reuses the slot of a removed debug-only widget.
+// "links" below are the 16 bytes up, down, anchor, anchor; they are unique within an item.
+struct Layout {
+  std::optional<float> x, order, gap, scale_y;
+};
+
+float GetF(const Bytes& d, size_t o) {
+  const u32 bits = Get32(d, o);
+  float f;
+  std::memcpy(&f, &bits, 4);
+  return f;
+}
+void PutF(Bytes& d, size_t o, float f) {
+  u32 bits;
+  std::memcpy(&bits, &f, 4);
+  Put32(d, o, bits);
+}
+
+// Finds the item's links in [lo, hi), optionally replaces them, and edits its layout.
+void EditItem(Bytes& d, size_t lo, size_t hi, const Bytes& links, const Bytes& new_links,
+              const Layout& layout, std::string_view what) {
+  const size_t at = ReplaceUnique(d, lo, hi, links, new_links.empty() ? links : new_links, what);
+  const size_t l = at + 20;  // u8 5, x, order, gap, rotation (12), scale x, y, z, pivot, opacity
+  Expect(d[l] == 5 && GetF(d, l + 25) == 1.0f && GetF(d, l + 29) == 1.0f,
+         std::format("{}: layout", what));
+  if (layout.x) PutF(d, l + 1, *layout.x);
+  if (layout.order) PutF(d, l + 5, *layout.order);
+  if (layout.gap) PutF(d, l + 9, *layout.gap);
+  if (layout.scale_y) PutF(d, l + 29, *layout.scale_y);
+}
+
+struct ItemClone {
+  size_t start, end;   // source item: type id .. block terminator + 4
+  size_t insert_at;    // destination: a child list position (before the next child's type id)
+  const char* old_name;
+  const char* new_name;
+  u32 old_handle, new_handle;
+  Bytes old_links, new_links;
+  Bytes old_label, new_label;  // string refs
+  Layout layout;
+  bool retarget_options = true;  // ShowDialog(DG_Options) -> DG_YesNo
+};
+
+Bytes DialogRef(const Bytes& guid, u32 size) {
+  Bytes out{0, 0, 0, 0x81};
+  out.insert(out.end(), guid.begin(), guid.end());
+  Append32(out, size);
+  return out;
+}
+
+// Copies the item (block ends relative to the copy; place it with Rebase): renamed, re-linked, relabelled, laid out, and with
+// its ShowDialog retargeted from DG_Options to DG_YesNo (no nested handlers: the answer is read in
+// eatlead_quit.cpp). Returns the copy and the offset of its ShowDialog record inside it.
+std::pair<Bytes, size_t> CloneItem(const Bytes& d, const ItemClone& c) {
+  Bytes item = Rebase(d, c.start, c.end, 0);  // block ends relative until it is placed
+  Expect(Get32(item, 0) == 0x6111CCDB, std::format("{}: not a template widget", c.old_name));
+  Bytes old_name{0, 0, 0, 0x24};
+  old_name.insert(old_name.end(), c.old_name, c.old_name + std::strlen(c.old_name) + 1);
+  const size_t name = Find(item, old_name, 0, item.size());
+  Expect(name == 0x28, std::format("{}: name", c.old_name));
+  const size_t len = std::strlen(c.new_name);
+  Expect(len < 0x24, "new item name");
+  std::fill(item.begin() + name + 4, item.begin() + name + 0x28, 0);
+  std::memcpy(item.data() + name + 4, c.new_name, len);
+  Put32(item, name + 0x28, (static_cast<u32>(len) << 16) | (Get32(item, name + 0x28) & 0xFFFF));
+  Expect(Get32(item, name + 0x2C) == kEnd && Get32(item, name + 0x34) == c.old_handle,
+         std::format("{}: handle", c.old_name));
+  Put32(item, name + 0x34, c.new_handle);
+  EditItem(item, 0, item.size(), c.old_links, c.new_links, c.layout, c.new_name);
+  ReplaceUnique(item, 0, item.size(), c.old_label, c.new_label, "item label");
+  if (c.retarget_options) {
+    ReplaceUnique(item, 0, item.size(), DialogRef(kOptionsDialog, 0x5CE8),
+                  DialogRef(kYesNoDialog, 0xB34), "item dialog");
+  }
+  const size_t show_dialog =
+      Find(item, Bytes{0, 0, 0, 0x8A, 0xBB, 0xBB, 0xBB, 0xBB}, 0, item.size());
+  Expect(show_dialog != std::string_view::npos, "item ShowDialog");
+  return {std::move(item), show_dialog};
+}
+
+// Removes a hidden, debug-only template widget whose handle slot the new item reuses, and
+// decrements its parent's child count (main menu only).
+void RemoveDebugWidget(Bytes& d, size_t start, size_t end, const char* name, size_t count_at,
+                       u32 count) {
+  Bytes tag{0, 0, 0, 0x24};
+  tag.insert(tag.end(), name, name + std::strlen(name) + 1);
+  Expect(Get32(d, start) == 0x6111CCDB &&
+             Find(d, tag, start, start + 0x40) != std::string_view::npos &&
+             Get32(d, end - 4) == kEnd && Get32(d, count_at) == count,
+         std::format("{} widget", name));
+  Erase(d, start, end - start);
+  Put32(d, count_at, count - 1);
+}
+
+// The frame behind the main menu rows is sized for four rows: stretch it down so the fifth fits
+// (its third scale component is vertical, retail 1.1) and move the footer bar ("A Select") down
+// with it. Values tuned by screenshot.
+constexpr float kFrameScale = 1.7f;
+// Extra instance bytes for a dialog that gains a row (see PatchGame).
+constexpr u32 kInstanceHeadroom = 0x1000;
+constexpr float kFooterDrop = 72.0f;
+
+// Front end map: "Quit Game" below "Credits", cloned from "Options". Returns the position of its
+// ShowDialog record.
 u32 PatchFrontEnd(Bytes& d) {
   Expect(d.size() == 38374376, "front end map size");
-  constexpr size_t kOptionsStart = 0x6459B8, kOptionsEnd = 0x645D18;  // type id .. terminator + 4
-  constexpr size_t kInsertAt = 0x647880;  // Group_Main child list terminator
-  constexpr size_t kDebugStart = 0x647B04, kDebugEnd = 0x647F18;  // Btn_Debug, last root child
   constexpr size_t kGroupMainCount = 0x5E0451, kRootCount = 0x51E5CD, kWidgetCount = 0x51E515;
-  Expect(Get32(d, kGroupMainCount) == 4 && Get32(d, kRootCount) == 8 &&
-             Get32(d, kWidgetCount) == 12,
-         "front end counts");
-
-  Bytes item = Rebase(d, kOptionsStart, kOptionsEnd, kInsertAt);
-  const Bytes options_name = {0, 0, 0, 0x24, 'O', 'p', 't', 'i', 'o', 'n', 's', 0};
-  const size_t name = Find(item, options_name, 0, item.size());
-  Expect(name == 0x28, "Options name");
-  std::fill(item.begin() + name + 4, item.begin() + name + 0x28, 0);
-  std::memcpy(item.data() + name + 4, "QuitGame", 8);
-  Put32(item, name + 0x28, (8u << 16) | (Get32(item, name + 0x28) & 0xFFFF));
-  Expect(Get32(item, name + 0x2C) == kEnd && Get32(item, name + 0x34) == 0x5C3D0006,
-         "Options handle");
-  Put32(item, name + 0x34, 0x618F000A);  // Btn_Debug's (salt, slot)
-  // Navigation: up Credits, down New (wraps), left/right as up.
-  ReplaceUnique(item, 0, item.size(), Hex("25c3000130d3000025c3000125c30001"),
-                Hex("6a69000b25c300016a69000b6a69000b"), "Options navigation");
-  ReplaceUnique(item, 0, item.size(), Hex("c080000042400000"), Hex("0000000042400000"),
-                "Options draw order");
-  ReplaceUnique(item, 0, item.size(), StringRef(kMainMenuTable, 0x358, 0x01A5, 2),
-                StringRef(kMainMenuTable, 0x358, kMainMenuLabelHash, kMainMenuLabelIndex),
-                "Options label");
-  Bytes old_target{0, 0, 0, 0x81}, new_target{0, 0, 0, 0x81};
-  old_target.insert(old_target.end(), kOptionsDialog.begin(), kOptionsDialog.end());
-  new_target.insert(new_target.end(), kYesNoDialog.begin(), kYesNoDialog.end());
-  Append32(old_target, 0x5CE8);
-  Append32(new_target, 0xB34);
-  ReplaceUnique(item, 0, item.size(), old_target, new_target, "Options dialog");
-  const size_t show_dialog = Find(item, Bytes{0, 0, 0, 0x8A, 0xBB, 0xBB, 0xBB, 0xBB}, 0, item.size());
-  Expect(show_dialog == 0xB8, "Options ShowDialog");
-
-  // Credits: down -> Quit Game. New/Play: up -> Quit Game.
-  ReplaceUnique(d, 0x5E045C, 0x5E0C18, Hex("30d3000025c3000130d3000030d30000"),
-                Hex("30d30000618f000a30d3000030d30000"), "Credits navigation");
-  ReplaceUnique(d, 0x645D1C, 0x64787C, Hex("6a69000b5c3d0006"), Hex("618f000a5c3d0006"),
-                "New navigation");
-
-  const Bytes debug_name = {0, 0, 0, 0x24, 'B', 't', 'n', '_', 'D', 'e', 'b', 'u', 'g', 0};
-  Expect(Get32(d, kDebugStart) == 0x6111CCDB &&
-             Find(d, debug_name, kDebugStart, kDebugStart + 0x40) != std::string_view::npos &&
-             Get32(d, kDebugEnd - 4) == kEnd && Get32(d, kDebugEnd) == kEnd,
-         "Btn_Debug");
-  Erase(d, kDebugStart, kDebugEnd - kDebugStart);
-  Put32(d, kRootCount, 7);
+  Expect(Get32(d, kGroupMainCount) == 4 && Get32(d, kWidgetCount) == 12, "front end counts");
+  const ItemClone c{
+      .start = 0x6459B8, .end = 0x645D18, .insert_at = 0x647880,
+      .old_name = "Options", .new_name = "QuitGame",
+      .old_handle = 0x5C3D0006, .new_handle = 0x618F000A,      // Btn_Debug's slot
+      .old_links = Hex("25c3000130d3000025c3000125c30001"),   // up New, down Select Map, anchor New
+      .new_links = Hex("6a69000b25c300016a69000b6a69000b"),   // up Credits, down New, anchor Credits
+      .old_label = StringRef(kMainMenuTable, 0x358, 0x01A5, 2),
+      .new_label = StringRef(kMainMenuTable, 0x358, kMainMenuLabelHash, kMainMenuLabelIndex),
+      .layout = {.x = 0.0f, .order = -0.5f},  // in front of the frame, behind Credits
+  };
+  auto [item, show_dialog] = CloneItem(d, c);
+  EditItem(d, 0x645D1C, 0x64787C, Hex("6a69000b5c3d00060000000000000000"),
+           Hex("618f000a5c3d00060000000000000000"), {}, "New");
+  EditItem(d, 0x5E045C, 0x5E0C18, Hex("30d3000025c3000130d3000030d30000"),
+           Hex("30d30000618f000a30d3000030d30000"), {}, "Credits");
+  // Frame (sprite) transform at 0x57F6CC, footer bar (FooterB) at 0x51E654: u8 5, then
+  // position x, depth, vertical; rotation; scale x, depth, vertical.
+  Expect(d[0x57F6CC] == 5 && GetF(d, 0x57F6CC + 33) == 1.1f, "frame scale");
+  PutF(d, 0x57F6CC + 33, kFrameScale);
+  Expect(d[0x51E654] == 5 && GetF(d, 0x51E654 + 9) < -196.0f && GetF(d, 0x51E654 + 9) > -197.0f,
+         "footer position");
+  PutF(d, 0x51E654 + 9, GetF(d, 0x51E654 + 9) - kFooterDrop);
+  Expect(Get32(d, 0x48E450) == 0x3554, "main menu instance size");
+  Put32(d, 0x48E450, 0x3554 + kInstanceHeadroom);
+  RemoveDebugWidget(d, 0x647B04, 0x647F18, "Btn_Debug", kRootCount, 8);
   Put32(d, kGroupMainCount, 5);
-  Insert(d, kInsertAt, item);
-  return static_cast<u32>(kInsertAt + show_dialog);
+  Insert(d, c.insert_at, Rebase(item, 0, item.size(), c.insert_at));
+  return static_cast<u32>(c.insert_at + show_dialog);
 }
 
-// Game data: same-length edits only, so every record keeps its position.
-void PatchGame(Bytes& d) {
+// Game data: "Quit to Desktop" below the pause menu's own "Quit" (which still quits to the main
+// menu), cloned from the pause "Options". Returns the position of its ShowDialog record.
+u32 PatchGame(Bytes& d) {
   Expect(d.size() == 68676540, "game data size");
-  // DG_YesNo's default text (every retail caller sets its own) becomes the main menu question.
+  // DG_YesNo's default text (every retail caller sets its own) becomes our question.
   ReplaceUnique(d, 0xA92720, 0xA9282C, StringRef(kPauseTable, 0x2F4, 0x3733, 4),
-                StringRef(kMainMenuTable, 0x358, kMainMenuConfirmHash, kMainMenuConfirmIndex),
+                StringRef(kMainMenuTable, 0x358, kConfirmHash, kConfirmIndex),
                 "DG_YesNo default text");
-  // Pause menu "Quit" becomes "Quit to Desktop": label and confirmation text.
-  ReplaceUnique(d, 0x265E4B4, 0x265E508, StringRef(kPauseTable, 0x2F4, 0x1925, 3),
-                StringRef(kPauseTable, 0x2F4, kPauseLabelHash, kPauseLabelIndex),
-                "pause Quit label");
-  ReplaceUnique(d, 0x2627408, 0x2627670, StringRef(kPauseTable, 0x2F4, 0x7B5F, 5),
-                StringRef(kPauseTable, 0x2F4, kPauseConfirmHash, kPauseConfirmIndex),
-                "pause Quit confirmation");
-  Expect(Get32(d, kGamePauseQuitShowDialog) == 0x8A && Get32(d, kGameYesNoYesHide) == 0xC9895DEF &&
-             Get32(d, kGameYesNoNoHide) == 0xC9895DEF,
-         "watched records");
+  Expect(Get32(d, kGameYesNoYesHide) == 0xC9895DEF && Get32(d, kGameYesNoNoHide) == 0xC9895DEF,
+         "DG_YesNo answers");
+
+  // The pause dialog's own Debug widget cannot be removed (its load then fails), so the new row
+  // gets a new handle slot and the dialog's slot count grows by one.
+  constexpr size_t kGroupMainCount = 0x25C643D, kWidgetCount = 0x25C4E4C;
+  Expect(Get32(d, kGroupMainCount) == 6 && Get32(d, kWidgetCount) == 12, "pause counts");
+  // Pause rows, top to bottom: Options, Restart, Quit (Resume sits apart).
+  const Bytes quit_links = Hex("1b3b0008047b0009000000001b3b0008");  // up Restart, down Options
+  // The new row continues the column: same x offset and gap as Quit has below Restart.
+  const size_t quit_at = Find(d, quit_links, 0x2627198, 0x265E50C);
+  Expect(quit_at != std::string_view::npos && d[quit_at + 20] == 5, "Quit layout");
+  const float quit_x = GetF(d, quit_at + 21), quit_gap = GetF(d, quit_at + 29);
+  // Cloned from "Restart": in game, DG_YesNo needs the caller's own handlers (text, focus,
+  // answer), which Restart has. Its text becomes our question and its YES actions (restart the
+  // level) are dropped; the answer is read in eatlead_quit.cpp.
+  const ItemClone c{
+      .start = 0x265E510, .end = 0x265F268, .insert_at = 0x265F5C8,
+      .old_name = "Restart", .new_name = "QuitToDesktop",
+      .old_handle = 0x1B3B0008, .new_handle = 0x5175000C,       // a new slot (12)
+      .old_links = Hex("047b00092cd1000a047b0009047b0009"),    // up Options, down Quit, below Options
+      .new_links = Hex("2cd1000a047b0009000000002cd1000a"),    // up Quit, down Options, below Quit
+      .old_label = StringRef(kPauseTable, 0x2F4, 0x26A7, 1),
+      .new_label = StringRef(kPauseTable, 0x2F4, kPauseLabelHash, kPauseLabelIndex),
+      .layout = {.x = quit_x, .gap = quit_gap},
+      .retarget_options = false,
+  };
+  auto [item, show_dialog] = CloneItem(d, c);
+  ReplaceUnique(item, 0, item.size(), StringRef(kPauseTable, 0x2F4, 0x3733, 4),
+                StringRef(kMainMenuTable, 0x358, kConfirmHash, kConfirmIndex), "question");
+  {
+    // The YES branch's fade-complete actions: a list of five (gcDoFunction first). Keep the list,
+    // drop its contents.
+    Bytes pattern;
+    Append32(pattern, 5);
+    Append32(pattern, 0x73);
+    Append32(pattern, kBegin);
+    const size_t count = Find(item, pattern, 0, item.size());
+    Expect(count != std::string_view::npos && IsBlock(item, count - 12), "YES actions");
+    const size_t list_end = Get32(item, count - 8);
+    Expect(Get32(item, list_end) == kEnd, "YES actions end");
+    Erase(item, count + 4, list_end - (count + 4));
+    Put32(item, count, 0);
+  }
+  EditItem(d, 0x2627198, 0x265E50C, quit_links, Hex("1b3b00085175000c000000001b3b0008"), {},
+           "Quit");
+  EditItem(d, 0x265F268, 0x265F5C8, Hex("2cd1000a1b3b00080000000000000000"),
+           Hex("5175000c1b3b00080000000000000000"), {}, "Options");
+  Put32(d, kWidgetCount, 13);
+  // A dialog's instance is allocated with a size stored in its record (+0x58 of the template);
+  // without room for the extra row, the pause menu corrupts memory when it opens a sub-dialog.
+  Expect(Get32(d, 0x9B1B18) == 0x37C8, "pause instance size");
+  Put32(d, 0x9B1B18, 0x37C8 + kInstanceHeadroom);
+  Insert(d, c.insert_at, Rebase(item, 0, item.size(), c.insert_at));
+  Put32(d, kGroupMainCount, 7);
+  return static_cast<u32>(c.insert_at + show_dialog);
 }
 
 rex::Result<Bytes> ReadDisc(rex::filesystem::IFileSystem& fs, const std::string& rel) {
@@ -407,7 +535,7 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
 
   try {
     built.main_menu_show_dialog = PatchFrontEnd(sources[0].data);
-    PatchGame(sources[1].data);
+    built.pause_show_dialog = PatchGame(sources[1].data);
     for (size_t i = 0; i < kStrings.size(); ++i) {
       PatchLoc(sources[2 + i].data, kStrings[i]);
     }
