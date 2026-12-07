@@ -195,6 +195,7 @@ fixed and re-reviewed. Pushed to the fork.
   | rtv2x-hold (1st) | 3613/3613, 0 failed | 370 ms | 594 ms | +2.1 s | 30 / 36 | none |
   | rtv2x-hold (2nd) | 3613/3613, 0 failed | ~230 ms | 230 ms | +1.7 s | 31 / 36 | none |
   | rtv3x-hold "cold" | 3613/3613, 0 failed | 1152 ms | 1338 ms | +2.7 s | 32 / 36 | none |
+  | rtv2x-nohold | 3613/3613, 0 failed | 880 ms (in background) | no hold | +1.4 s | 30 / 36 | none |
   | rtv4x-nohold "cold" | 3613/3613, 0 failed | 1153 ms (in background) | no hold | +1.4 s | 31 / 36 | none |
 
   - Progress reached the subscriber from the creation threads in about 50 ms steps, phases 0, 1, 2, 3 in order, and `held` went false
@@ -202,7 +203,9 @@ fixed and re-reviewed. Pushed to the fork.
   - **"Cold" wasn't really cold.** A fresh cache root at 3x/4x took about 1.15 s against 0.37 s warm: NVIDIA's own driver shader cache
     still held most of the compiled code. A first install on a clean driver cache will be slower. Measuring it would mean clearing the
     driver cache, which is a system change I didn't make; the installer's first run on a clean machine is the real test.
-  - The `rtv2x-nohold` run (2x without the hold) was queued afterwards to complete the set.
+  - **Without the hold** the title starts at once and reaches the menu sooner (+1.4 s against +1.7 to +2.7 s), with creation finishing
+    in the background. Menu fps is the same either way. With a warm driver cache the hold costs under 1.5 s, so it only matters on a
+    first run, which is when the installer's screen shows it.
 - **Port side:** once the branch is merged into `eatlead/main` and the submodule pin moves, add `gpu.xenos.precompile_hold_title=true`
   to `kTitleSettingDefaults` in `port/src/main.cpp`, and the screen to the settings overlay.
 
