@@ -89,8 +89,13 @@ std::strong_ordering Version::operator<=>(const Version& other) const {
   return prerelease.size() <=> other.prerelease.size();
 }
 
+// Lets the release script read which version an exe was built as (eatlead-disc-tool exe-version).
+extern "C" const char eatlead_version_marker[] = "EATLEAD_VERSION=" EATLEAD_VERSION;
+
 const Version& CurrentVersion() {
   static const Version version = [] {
+    // Keeps the marker in the binary whatever the linker's dead-data removal does.
+    (void)*static_cast<const volatile char*>(eatlead_version_marker);
     auto parsed = Version::Parse(EATLEAD_VERSION);
     return parsed ? *parsed : Version{};
   }();

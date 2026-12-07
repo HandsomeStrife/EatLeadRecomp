@@ -13,13 +13,15 @@
     notes.md                             this version's CHANGELOG section
     private\                             PDBs and logs for crash reports: NEVER uploaded
 
-  Without -Publish nothing leaves the PC. With -Publish it creates the GitHub release (marked
+  Without -Publish nothing leaves the PC. -Publish never rebuilds: it checks the files in
+  out\<version> (checksums, signatures, the version built into eatlead.exe) and uploads exactly
+  those. It creates the GitHub release (marked
   pre-release for versions like 0.1.0-playtest.1) and refreshes the "beta-channel" feed that
   playtest builds check for updates. It asks you to type the version first.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.1
-  powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.1 -SkipBuild -Publish -Commit <sha>
+  powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.1 -Publish -Commit <sha>
 #>
 param(
   [Parameter(Mandatory = $true)] [string]$Version,
@@ -51,6 +53,17 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { Fail "'$Version' i
 $Prerelease = $Version.Contains('-')
 $Channel = if ($Prerelease) { 'beta' } else { 'stable' }
 if ($Publish -and $AllowUnsigned) { Fail '-AllowUnsigned is for dry runs; a published release must be signed' }
+
+# Release output, keys, PDBs and map files must never be in git (see .gitignore).
+if (Test-Path (Join-Path $Root '.git')) {
+  if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail 'git is needed to check nothing secret is tracked' }
+  $ErrorActionPreference = 'Continue'
+  $tracked = & git -C $Root ls-files -- 'release/out' '*.key' '*.pdb' '*.map' '*.minisig' 2>$null
+  $ErrorActionPreference = 'Stop'
+  if ($LASTEXITCODE -ne 0) { Fail "can't list the files git tracks in $Root" }
+  $tracked = $tracked | Where-Object { $_ -notlike 'port/launcher/tests/vectors/*' }
+  if ($tracked) { $tracked | ForEach-Object { Write-Host "   tracked: $_" }; Fail 'release output, keys or debug files are tracked in git; remove them first' }
+}
 
 $Changelog = Join-Path $Root 'CHANGELOG.md'
 if (-not (Test-Path $Changelog)) { Fail 'CHANGELOG.md is missing' }
@@ -99,6 +112,70 @@ if (-not $minisign -and -not $AllowUnsigned) { Fail 'minisign not found; see rel
 # 'Stop'. Every native step below checks $LASTEXITCODE instead.
 $ErrorActionPreference = 'Continue'
 
+$DiscTool = Join-Path $BuildDir 'launcher\Release\eatlead-disc-tool.exe'
+$ZipName = "EatLeadRecomp-$Version-win-x64.zip"
+$NotesFile = Join-Path $Out 'notes.md'
+
+function Get-ExeVersion([string]$Exe) {
+  $v = & $DiscTool exe-version $Exe
+  if ($LASTEXITCODE -ne 0) { return '' }
+  return "$v".Trim()
+}
+
+function Publish-Release {
+  Step "Publishing $Version to github.com/$Repo"
+  if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail 'the GitHub CLI (gh) is needed to publish' }
+  if (-not $Commit) {
+    $Commit = (& git -C $Root rev-parse HEAD 2>$null)
+    if (-not $Commit) { Fail 'pass -Commit <sha>: this folder is not a git checkout' }
+  }
+  foreach ($f in 'update.toml.minisig', 'SHA256SUMS.minisig') { if (-not (Test-Path (Join-Path $Out $f))) { Fail "$f is missing" } }
+  $answer = Read-Host "Type $Version to publish it (commit $Commit)"
+  if ($answer -ne $Version) { Fail 'not confirmed' }
+  $assets = 'EatLeadSetup.exe', $ZipName, 'update.toml', 'update.toml.minisig', 'SHA256SUMS', 'SHA256SUMS.minisig' | ForEach-Object { Join-Path $Out $_ }
+  $title = if ($Prerelease) { "Eat Lead PC port $Version (playtest)" } else { "Eat Lead PC port $Version" }
+  $flags = @('--repo', $Repo, '--target', $Commit, '--title', $title, '--notes-file', $NotesFile)
+  if ($Prerelease) { $flags += '--prerelease' }
+  & gh release create "v$Version" @assets @flags
+  if ($LASTEXITCODE -ne 0) { Fail 'gh release create failed' }
+  if ($Prerelease) {
+    # Playtest builds look for updates here (GitHub's "latest" link skips pre-releases).
+    & gh release view beta-channel --repo $Repo *> $null
+    if ($LASTEXITCODE -ne 0) {
+      & gh release create beta-channel --repo $Repo --target $Commit --prerelease --title 'Playtest update feed' `
+        --notes 'Used by playtest builds to find updates. Download the installer from the newest playtest release, not from here.'
+      if ($LASTEXITCODE -ne 0) { Fail 'could not create the beta-channel release' }
+    }
+    & gh release upload beta-channel (Join-Path $Out 'update.toml') (Join-Path $Out 'update.toml.minisig') --repo $Repo --clobber
+    if ($LASTEXITCODE -ne 0) { Fail 'could not update the beta-channel feed' }
+  }
+  Ok "published: https://github.com/$Repo/releases/tag/v$Version"
+}
+
+if ($Publish) {
+  # --- Publish exactly what was built and tested (no rebuild) ------------------------------------
+  Step "Checking the tested files in $Out"
+  if (-not (Test-Path $DiscTool)) { Fail "no $DiscTool (build this version first, without -Publish)" }
+  $assetNames = 'EatLeadSetup.exe', $ZipName, 'update.toml', 'update.toml.minisig', 'SHA256SUMS', 'SHA256SUMS.minisig'
+  foreach ($f in $assetNames + 'notes.md') { if (-not (Test-Path (Join-Path $Out $f))) { Fail "$f is missing; run without -Publish first" } }
+  foreach ($line in Get-Content (Join-Path $Out 'SHA256SUMS')) {
+    $hash, $name = $line -split '\s+', 2
+    if ((Get-FileHash (Join-Path $Out $name) -Algorithm SHA256).Hash.ToLower() -ne $hash) { Fail "$name changed since it was signed" }
+  }
+  foreach ($f in 'update.toml', 'SHA256SUMS') {
+    & $DiscTool verify-sig $PublicKey (Join-Path $Out $f) (Join-Path $Out "$f.minisig")
+    if ($LASTEXITCODE -ne 0) { Fail "$f.minisig doesn't verify against release\minisign.pub" }
+  }
+  $toml = Get-Content (Join-Path $Out 'update.toml') -Raw
+  if ($toml -notmatch "version = '$([regex]::Escape($Version))'") { Fail "update.toml is not for $Version" }
+  $exe = Join-Path $Stage 'eatlead.exe'
+  if ((Get-ExeVersion $exe) -ne $Version) { Fail "the staged eatlead.exe was built as '$(Get-ExeVersion $exe)', not $Version" }
+  if ($toml -notmatch (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()) { Fail 'the staged eatlead.exe is not the one in update.toml' }
+  Ok 'the files match what was built, signed and tested'
+  Publish-Release
+  exit 0
+}
+
 # --- Build ---------------------------------------------------------------------------------------
 New-Item -ItemType Directory -Force -Path $Out, $Private | Out-Null
 if (-not $SkipBuild) {
@@ -114,7 +191,6 @@ if (-not $SkipBuild) {
   Ok 'built'
 }
 $Bin = Join-Path $BuildDir 'Release'
-$DiscTool = Join-Path $BuildDir 'launcher\Release\eatlead-disc-tool.exe'
 if (-not (Test-Path "$Bin\eatlead.exe")) { Fail "no $Bin\eatlead.exe" }
 if (-not (Test-Path $DiscTool)) { Fail "no $DiscTool" }
 
@@ -135,6 +211,11 @@ Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
 Copy-Item (Join-Path $Root 'THIRD_PARTY_NOTICES.txt') $Stage
 Copy-Item (Join-Path $PSScriptRoot 'README.txt') $Stage
 Ok "$((Get-ChildItem $Stage).Count) files"
+
+if ((Get-ExeVersion (Join-Path $Stage 'eatlead.exe')) -ne $Version) {
+  Fail "eatlead.exe was built as '$(Get-ExeVersion (Join-Path $Stage 'eatlead.exe'))', not $Version (build without -SkipBuild)"
+}
+Ok "eatlead.exe reports $Version"
 
 # --- Audits --------------------------------------------------------------------------------------
 Step 'Checking nothing from the game is included'
@@ -160,11 +241,19 @@ Ok 'all imports resolved'
 
 # --- Package -------------------------------------------------------------------------------------
 Step 'Packaging'
-$ZipName = "EatLeadRecomp-$Version-win-x64.zip"
 $Zip = Join-Path $Out $ZipName
 if (Test-Path $Zip) { Remove-Item $Zip }
 Set-Content -Path (Join-Path $Stage 'portable.txt') -Value 'Keeps settings, saves and the game next to eatlead.exe. Delete this file to use AppData instead.' -Encoding ASCII
-Compress-Archive -Path "$Stage\*" -DestinationPath $Zip -CompressionLevel Optimal
+# Entry names must use '/' (the updater matches them exactly); Compress-Archive on Windows
+# PowerShell 5.1 writes '\'.
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::Open($Zip, [IO.Compression.ZipArchiveMode]::Create)
+try {
+  Get-ChildItem $Stage -Recurse -File | ForEach-Object {
+    $name = $_.FullName.Substring($Stage.Length + 1).Replace('\', '/')
+    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $_.FullName, $name, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+  }
+} finally { $archive.Dispose() }
 Remove-Item (Join-Path $Stage 'portable.txt')
 Ok $ZipName
 
@@ -172,7 +261,6 @@ Ok $ZipName
 if ($LASTEXITCODE -ne 0) { Fail 'Inno Setup failed' }
 Ok 'EatLeadSetup.exe'
 
-$NotesFile = Join-Path $Out 'notes.md'
 Set-Content -Path $NotesFile -Value $NotesText -Encoding UTF8
 $UpdateToml = Join-Path $Out 'update.toml'
 $url = "https://github.com/$Repo/releases/download/v$Version/$ZipName"
@@ -203,35 +291,8 @@ Write-Host "   Private files (never upload): $Private"
 if (-not $Publish) {
   Write-Host ''
   Write-Host 'Nothing was published. Test EatLeadSetup.exe on a clean Windows user, then publish with:' -ForegroundColor Yellow
-  Write-Host "   powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version $Version -SkipBuild -Publish -Commit <the commit you built>"
+  Write-Host "   powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version $Version -Publish -Commit <the commit you built>"
+  Write-Host '   (-Publish uploads exactly these files after checking them; it never rebuilds.)'
   exit 0
 }
 
-# --- Publish -------------------------------------------------------------------------------------
-Step "Publishing $Version to github.com/$Repo"
-if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail 'the GitHub CLI (gh) is needed to publish' }
-if (-not $Commit) {
-  $Commit = (& git -C $Root rev-parse HEAD 2>$null)
-  if (-not $Commit) { Fail 'pass -Commit <sha>: this folder is not a git checkout' }
-}
-foreach ($f in 'update.toml.minisig', 'SHA256SUMS.minisig') { if (-not (Test-Path (Join-Path $Out $f))) { Fail "$f is missing" } }
-$answer = Read-Host "Type $Version to publish it (commit $Commit)"
-if ($answer -ne $Version) { Fail 'not confirmed' }
-$assets = 'EatLeadSetup.exe', $ZipName, 'update.toml', 'update.toml.minisig', 'SHA256SUMS', 'SHA256SUMS.minisig' | ForEach-Object { Join-Path $Out $_ }
-$title = if ($Prerelease) { "Eat Lead PC port $Version (playtest)" } else { "Eat Lead PC port $Version" }
-$flags = @('--repo', $Repo, '--target', $Commit, '--title', $title, '--notes-file', $NotesFile)
-if ($Prerelease) { $flags += '--prerelease' }
-& gh release create "v$Version" @assets @flags
-if ($LASTEXITCODE -ne 0) { Fail 'gh release create failed' }
-if ($Prerelease) {
-  # Playtest builds look for updates here (GitHub's "latest" link skips pre-releases).
-  & gh release view beta-channel --repo $Repo *> $null
-  if ($LASTEXITCODE -ne 0) {
-    & gh release create beta-channel --repo $Repo --target $Commit --prerelease --title 'Playtest update feed' `
-      --notes 'Used by playtest builds to find updates. Download the installer from the newest playtest release, not from here.'
-    if ($LASTEXITCODE -ne 0) { Fail 'could not create the beta-channel release' }
-  }
-  & gh release upload beta-channel (Join-Path $Out 'update.toml') (Join-Path $Out 'update.toml.minisig') --repo $Repo --clobber
-  if ($LASTEXITCODE -ne 0) { Fail 'could not update the beta-channel feed' }
-}
-Ok "published: https://github.com/$Repo/releases/tag/v$Version"

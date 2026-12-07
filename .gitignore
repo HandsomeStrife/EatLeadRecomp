@@ -24,3 +24,12 @@ recomp/
 
 PM-NOTES.md
 .claude/
+
+# Release output and secrets: never commit (release.ps1 refuses to run if any are tracked).
+release/out/
+*.key
+*.pdb
+*.map
+*.minisig
+minisign.key
+!port/launcher/tests/vectors/minisign/*.minisig

@@ -108,7 +108,7 @@ target_compile_definitions(eatlead_launcher_core PUBLIC EATLEAD_VERSION="${EATLE
 
 # Command line tool: manifest, probe, extract, verify, update feed checks.
 add_executable(eatlead-disc-tool cli/disc_tool.cpp)
-target_link_libraries(eatlead-disc-tool PRIVATE eatlead_launcher_core)
+target_link_libraries(eatlead-disc-tool PRIVATE eatlead_launcher_core eatlead_miniz)
 
 if (EATLEAD_LAUNCHER_STANDALONE)
   enable_testing()
@@ -120,7 +120,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_wizard.cpp
     tests/test_updater.cpp
     tests/test_playtest.cpp
-    tests/test_review.cpp)
+    tests/test_review.cpp
+    tests/test_uninstall.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)

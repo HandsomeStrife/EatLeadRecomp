@@ -14,6 +14,7 @@
 #include "core/install_job.h"
 #include "core/install_state.h"
 #include "core/probe.h"
+#include "miniz.h"
 #include "updater/minisign.h"
 #include "updater/update_manifest.h"
 
@@ -33,7 +34,8 @@ int Usage() {
       "  eatlead-disc-tool verify-sig <key.pub> <file> <file.minisig>  check a minisign signature\n"
       "  eatlead-disc-tool make-update <staged dir> <package.zip> <version> <min_from> <channel>\n"
       "                    <notes.md> <out update.toml> [--url=https://...] [removed paths...]\n"
-      "  eatlead-disc-tool audit-stage <staged dir>      refuse game data in a release (exit 1)\n",
+      "  eatlead-disc-tool audit-stage <staged dir>      refuse game data in a release (exit 1)\n"
+      "  eatlead-disc-tool exe-version <eatlead.exe>     the version an exe was built as\n",
       stderr);
   return 2;
 }
@@ -193,6 +195,7 @@ std::expected<Sha256Digest, std::string> FileSha256(const fs::path& path, uint64
 int MakeUpdate(char** argv, int argc) {
   const fs::path staged = PathFromUtf8(argv[2]);
   const fs::path zip = PathFromUtf8(argv[3]);
+  const fs::path& zip_path_for_check = zip;
   UpdateManifest manifest;
   const auto version = Version::Parse(argv[4]);
   const auto min_from = Version::Parse(argv[5]);
@@ -238,6 +241,35 @@ int MakeUpdate(char** argv, int argc) {
     manifest.files.push_back(std::move(file));
   }
   for (int i = first_removed; i < argc; ++i) manifest.remove.emplace_back(argv[i]);
+  // The package must hold every file under exactly its manifest path ('/' separators): the updater
+  // matches entry names exactly. (Windows PowerShell 5.1's Compress-Archive writes '\'.)
+  {
+    mz_zip_archive zip{};
+    if (!mz_zip_reader_init_file(&zip, PathToUtf8(zip_path_for_check).c_str(), 0)) {
+      std::fprintf(stderr, "error: the package isn't a readable zip\n");
+      return 1;
+    }
+    std::unordered_set<std::string> names;
+    for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); ++i) {
+      mz_zip_archive_file_stat stat;
+      if (mz_zip_reader_file_stat(&zip, i, &stat) && !stat.m_is_directory) names.insert(stat.m_filename);
+    }
+    mz_zip_reader_end(&zip);
+    int problems = 0;
+    for (const std::string& name : names) {
+      if (name.find('\\') != std::string::npos) {
+        std::fprintf(stderr, "error: zip entry '%s' uses '\\' (must be '/')\n", name.c_str());
+        ++problems;
+      }
+    }
+    for (const UpdateFile& file : manifest.files) {
+      if (!names.contains(file.path)) {
+        std::fprintf(stderr, "error: '%s' is not in the package under that exact name\n", file.path.c_str());
+        ++problems;
+      }
+    }
+    if (problems) return 1;
+  }
   const std::string text = manifest.Serialize();
   // Parse it back: anything the app would refuse fails the release here.
   if (auto parsed = UpdateManifest::Parse(text); !parsed) {
@@ -257,6 +289,29 @@ int MakeUpdate(char** argv, int argc) {
  * Release check: nothing in a staged release may be game data. Refuses any file whose XXH3-128 is
  * in the disc manifest, any XEX, any file type that only the disc has, debug symbols and map files.
  */
+int ExeVersion(const fs::path& exe) {
+  auto data = ReadWholeFile(exe, 1ull << 31);
+  if (!data) {
+    std::fprintf(stderr, "error: %s\n", data.error().c_str());
+    return 1;
+  }
+  const std::string_view text(reinterpret_cast<const char*>(data->data()), data->size());
+  // The marker is "EATLEAD_VERSION=" then a version, which starts with a digit (the bare text also
+  // appears in this tool's own code).
+  size_t at = text.find("EATLEAD_VERSION=");
+  while (at != std::string_view::npos && !(at + 16 < text.size() && text[at + 16] >= '0' && text[at + 16] <= '9')) {
+    at = text.find("EATLEAD_VERSION=", at + 1);
+  }
+  if (at == std::string_view::npos) {
+    std::fprintf(stderr, "error: no version marker in %s\n", PathToUtf8(exe).c_str());
+    return 1;
+  }
+  const size_t start = at + 16;
+  const size_t end = text.find('\0', start);
+  std::printf("%.*s\n", static_cast<int>(end - start), text.data() + start);
+  return 0;
+}
+
 int AuditStage(const fs::path& staged) {
   const DiscManifest& manifest = BuiltinManifest();
   std::unordered_set<std::string> disc_hashes;
@@ -311,6 +366,7 @@ int main(int argc, char** argv) {
   if (command == "verify") return Install(path, nullptr);
   if (command == "check") return Check(path);
   if (command == "audit-stage") return AuditStage(path);
+  if (command == "exe-version") return ExeVersion(path);
   if (command == "make-update" && argc >= 9) return MakeUpdate(argv, argc);
   if (command == "verify-sig" && argc == 5) return VerifySignature(path, PathFromUtf8(argv[3]), PathFromUtf8(argv[4]));
   return Usage();

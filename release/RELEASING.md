@@ -24,16 +24,26 @@ sees the game. One command does everything; publishing is a separate, confirmed 
    ```
    powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.2
    ```
-   - **Refusals:** it stops if `default.xex` isn't the supported one, if any game file or `.pdb`
-     would be included, or if a DLL would be missing on a player's PC.
+   - **Refusals:** it stops if:
+     - `default.xex` isn't the supported one
+     - any game file or `.pdb` would be included
+     - a DLL would be missing on a player's PC
+     - the exe wasn't built as this version
+     - release output, a key, a `.pdb` or a map file is tracked in git
    - **Output** goes to `release\out\<version>\`. `private\` holds PDBs for crash reports; never
      upload it.
 3. Install `EatLeadSetup.exe` as a normal Windows user and check it. Then test updating from the
    previous version.
 4. Publish:
    ```
-   powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.2 -SkipBuild -Publish -Commit <sha>
+   powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.2 -Publish -Commit <sha>
    ```
+   - **`-Publish` never rebuilds.** It uploads the files in `release\out\<version>\` that you
+     tested, after checking:
+     - their checksums against the signed `SHA256SUMS`
+     - both signatures against `release\minisign.pub`
+     - that `update.toml` is for this version
+     - that the staged `eatlead.exe` was built as this version and is the one `update.toml` lists
    - Versions with a `-` (`0.1.0-playtest.2`) are GitHub pre-releases.
    - It also refreshes the `beta-channel` release, the feed playtest builds check for updates.
    - Stable versions are found through `releases/latest`.
