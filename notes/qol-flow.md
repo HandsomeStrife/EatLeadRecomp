@@ -309,3 +309,103 @@ Building blocks (all found statically; nothing is implemented):
   instruction later, to 0x820AE730 (same r29/r30), so it sees injected presses like real ones. It is used by the tests
   (`eatlead_debug.pad_script`, debug only) and later by the flow features.
 - Still required before merge: the Windows check in the Sonny Tang cutscene, as the review says.
+## Flow (feature/flow, 2026-12-07)
+
+### Settings (registered, with help text for the PC Settings menu)
+| Setting | Type | Default | Applies | Description |
+|-|-|-|-|-|
+| `eatlead.no_min_load_time` | bool | true | after a restart | Faster level loads: drop the 2 second minimum the game holds every loading screen |
+| `eatlead.no_save_message_hold` | bool | true | immediately | Faster saves: drop the 1 second the game holds the saving message after the save is done |
+| `eatlead.pause_on_focus_loss` | bool | true | immediately | Pause when the window loses focus (opens the game's pause menu) |
+| `apu.mute_unfocused` (SDK) | bool | **true** (port default, title layer) | immediately | Mute while the window does not have focus. The port only changes the default; config/CLI still win |
+| `eatlead_debug.pad_script` | string | "" | `kDebugOnly` | Synthetic pad presses `"secs:button,..."` (from feature/skips' eatlead_pad_inject) |
+| `eatlead_debug.log_game_state` | bool | false | `kDebugOnly` | Log map loads and pause changes |
+| `eatlead_focus.debug_fake_focus_loss_s` | i32 0-3600 | 0 | `kDebugOnly` | Act as if focus was lost N s after the first frame |
+
+### `eatlead_game_state.cpp/.h` (shared state, for the flow features)
+Its own mid hooks, at addresses no other feature uses:
+- 0x8225E06C (world tick, r31 = paused): paused flag and world-tick heartbeat.
+- 0x8225DBD0 (PlayMovie loop head): movie heartbeat.
+- 0x82268A50 (CreateFileA body; the quit feature's REX_HOOK_RAW calls it): current map (`maps\<hash>.map`) and map-open callbacks.
+- Synthetic presses (the focus pause's START) go through `eatlead_pad_inject` (feature/skips), which also runs the debug
+  `eatlead_debug.pad_script`. (Before the rebase onto the reviewed skips, game_state had its own copy at the converter, 0x820AE758.)
+- Reads the cine manager the same way the cutscene feature does. The front end map is `maps\ce314ea5f3f1f99e.map`.
+
+### a) Load waits (`eatlead_load_waits.cpp`)
+- **LoadingMapMinTime.** In memory the variable is a script object:
+  - the 0x24-byte name `LoadingMapMinTime`
+  - `+0x24` name hash `00112149`
+  - `+0x28` type id `1103E121 83615D92`
+  - `+0x50` the float value (2.0)
+
+  There are 2 copies (0xF5D8D5C0 and 0xF97E0D30 in a headless boot). **The game resets one copy to 2.0 on every map load**,
+  so the patch scans committed guest pages (`BaseHeap::QueryProtect`, about 0.2 s) on the first frame and on every map open, and writes 0.0
+  only where the name, hash, type and the value 2.0 all match.
+- **Save message hold.** `REX_HOOK_RAW(sub_8216C8C0)` returns 0.0 instead of 1.0 for the minimum the save/profile worker spins in 0x821672B0.
+- **Measured** (headless, same build, setting on vs off):
+
+  | | on | off |
+  |-|-|-|
+  | LoadMap → Intro movie (map `3e7adf58…`) | 1.22-1.48 s | 3.08-3.12 s |
+  | Intro skip → level 1 HUD (map `342be9db…`) | 2.28 s | 3.45 s |
+  | save worker spin wait | 0.000 s | 0.98-1.00 s |
+
+### b) Focus (`eatlead_focus.cpp`)
+- **Pause:** a frame callback watches `IUISystem::IsFocused()`. Focus lost → pause pending. When it is pending and it is safe, the port presses START once
+  (2 polls), and the game's own pause menu opens. Safe means:
+  - in a level (not the front end map)
+  - the world tick is running (not loading, not a modal loop)
+  - not already paused
+  - no movie
+  - not in a cutscene the content marks skippable, where START would skip
+
+  Focus regained before it was safe → nothing happens. The player resumes from the pause menu.
+- **Mute:** the SDK already does it (`apu.mute_unfocused` → `IAudioSystem::SetFocused`). The port makes it default on, at the title layer.
+- **KBM pointer capture: no code needed, checked in the SDK and feature/kbm.**
+  - On `kFocusLost`, `InputSystem` clears focus, so `IsActive()` is false and `GetPointerModeToApply()` returns `kFree`.
+  - `UISystem` runs `RefreshCapture()` on every focus event, which frees the pointer.
+  - On `kFocusGained` the same path re-applies the `requested_mode` that feature/kbm last set with `SetPointerMode` (`kLocked` while KBM is active).
+  - feature/kbm itself drops input while unfocused (`UiAllowsInput`: `IsFocused && !IsExclusiveInputActive`).
+  - One interaction for the KBM owner: after a focus pause the pause menu is open, and KBM decides whether the pointer is locked in menus (kbm.md 7.2).
+
+### c) Resume on launch: NOT implemented, blocked on a question for Dan
+What headless runs showed (the debug pad script drives the menus; dialog names logged from ShowDialog 0x82259630 → 0x822459A8):
+- Boot → `DG_Splash`.
+- START → save op 12, `DG_AutosaveMessage`, then `DG_MainMenu` (items **New, Continue, Options**; Play Demo and AI TEST are debug).
+- The first A on the main menu → `DG_MemCardWait` and save ops 13 + 3 (with a save) or 13 + 14 (first run: creates `Profile1` and `Save1.sav`).
+  The menu stays on New.
+- New + A → `DG_YesNo` (overwrite?) with a save, or `DG_Difficulty` without one. A → save ops 6 + 1, load screen, map `3e7adf58b645e78e`
+  (Intro movie, `DG_Tutorial`), then `342be9db1b25fc10` (level 1, `DG_HUD`, `DG_BackgroundSave`, game save ops 0 + 5).
+- **Continue never takes focus.** Down from New goes straight to Options (and up from Options back to New), both with a save made headless in
+  level 1 and with **a read-only copy of Dan's current save** (`run\user`, copied at 20:48). Pressing down before the storage check is ignored.
+  So Continue looks disabled on this port. A likely cause is that the profile/save check behind it runs at START (op 12), before
+  a storage device is picked (the first A, op 13). That would also mean Dan can't Continue on Windows.
+- Next step: **ask Dan whether Continue is selectable on his main menu.**
+  - If it is, the headless storage state differs from Windows: log the ops when Dan presses Continue (the logging hooks are ready).
+  - If it isn't, it's a port bug to fix first (likely in the storage/profile flow). Resume-on-launch would then sit on the fixed Continue path, with
+    `eatlead.resume_on_launch` default off as asked.
+
+### Verification (Linux, headless, null GPU)
+- `flowsuite.sh`: 14 checks over 4 runs, all PASS. The runs are:
+  - level with defaults and focus loss
+  - everything off
+  - front end with focus loss
+  - player paused first
+
+  The level path goes New → difficulty → Intro (skipped with A) → level 1, about 25 s after boot.
+- The feature/skips suite (12 checks) also passes on this build.
+- Guard mutations, all KILLED, with every file restored byte-identical:
+
+  | Mutation | Caught by |
+  |-|-|
+  | focus "in a level" guard removed | START pressed on the front end |
+  | focus setting check removed | the off run's log |
+  | "already paused" guard removed | an extra START unpauses the player |
+  | min-load setting check removed | patched while off, fast load |
+  | save-hold setting check removed | no 1 s hold while off |
+  | min-load value check broken | not patched, slow load |
+
+- The load-time and save-hold numbers come from a temporary probe that is **not committed**. It logged LoadMap, ShowDialog and the
+  spin-wait time. It's kept in the session scratchpad as `eatlead_probe.cpp`. Without it, the committed code still logs every patch and focus decision.
+- **One unexplained headless hang:** in about 30 boots, one stopped after the front end load screen, before `DG_Splash`, with
+  `no_min_load_time=false` (so no scan was running). The rerun and 6 more boots were fine. Watch for it. It may predate these changes.
