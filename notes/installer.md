@@ -977,3 +977,64 @@ corner of the game, or an unusual setting combination. Options:
   - Closing the window exited the game with code 0.
   - The installer engine copied all 11,265 files on Windows in 115 s (CLI, from the extracted
     folder).
+
+### Re-review 2 fixes (Q1, Q3-Q6)
+
+- **Q4, uninstall.** `setup.iss` no longer deletes any folder. On a "Yes" it runs
+  `eatlead.exe --delete-game-files` before the program files go. That calls `DeleteInstalledGame`,
+  which runs only for a wizard-made copy (`kind = copy`, with our marker or journal present) and
+  deletes through `DeletePartialInstall`: manifest files, `.partial` files, the journal and marker,
+  then folders left empty. A player's own folder or disc image is never touched, and neither is
+  anything else in the install folder. The prompt names the folder and says what's kept.
+  `[UninstallDelete]` also removes program DLLs an update added (Q7).
+- **Q1, stale backup.** `ApplyStaged` refuses to start a swap while `.update/backup` still exists
+  after the cleanup.
+- **Q3, secrets.** `.gitignore` covers `release/out/`, `*.key`, `*.pdb`, `*.map` and `*.minisig`
+  (except the test vectors). `release.ps1` refuses to run if any of them is tracked, or if git
+  can't be asked.
+- **Q5, publishing.** `-Publish` never rebuilds. It verifies the files in `out/<version>` and
+  uploads exactly those:
+  - checksums against the signed `SHA256SUMS`
+  - both signatures
+  - `update.toml` is for this version and lists the staged exe
+  - the exe's built-in version
+  
+  Every build also checks the exe's version (`eatlead-disc-tool exe-version` reads an
+  `EATLEAD_VERSION=` marker string).
+- **Q6, zip names.** The zip is written with `System.IO.Compression` using `/` names, and
+  `make-update` refuses a package whose entries don't match the manifest paths exactly.
+- **Q2** is documented in PLAYTEST.md (run Setup again to repair). Swapping the exe last with
+  `ReplaceFileW` is not done; the updater code stays as reviewed.
+
+### Fresh-install test on Dan's PC (2026-12-07, 0.1.0-playtest.1, unsigned dry run)
+
+- **Setup:**
+  - It installed to `%LOCALAPPDATA%\Programs\EatLeadRecomp` in about 3 s, with the desktop
+    shortcut ticked by default.
+  - Finish started the wizard. There's no Welcome page (Inno 6's default), so the first page is the
+    shortcut task.
+- **Wizard, on D3D12 at 1.5x scale:**
+  - Preflight found 0 issues.
+  - **"Find my game file..." hung the wizard on Windows.** The picker was called from the title
+    thread, and no dialog ever appeared. Fixed: the picker now runs on the UI thread through
+    `RunSynchronous`, so the SDK parents it to the window and pumps on the right thread.
+  - The pasted-path fallback (More options) worked. The real ISO was accepted, and the copy of
+    11,265 files plus verification took about 3 min.
+- **Game:** the next start went straight to the title screen. Start (Enter with `hid.mnk_mode`)
+  led into the game.
+- **Uninstall, with decoy files placed in the game folder:**
+  - `eatlead.exe --delete-game-files` removed the 11,266 installed files and the emptied folders,
+    kept all 3 decoys, and removed `install.toml`.
+  - The uninstaller then removed the program files, `.update`, both shortcuts and the uninstall
+    key.
+  - Left behind by design: settings, cache and logs, plus the player's own files.
+- **Not verified this run:**
+  - The new Q4 prompt wording, on screen.
+  - The uninstaller's GUI prompts. After the hung picker process was killed, new message boxes in
+    the desktop session stopped appearing: the uninstaller's first phase and Setup's "Exit Setup"
+    both hung invisibly. The same uninstaller ran normally outside the desktop session (SSH), and
+    its GUI had worked at 22:43 before the hang. The last uninstall was run with `/VERYSILENT`.
+- **Automation notes:**
+  - SDL ignores a synthetic click without any mouse movement, so move a pixel while the button is
+    held.
+  - SDL maps keys by scan code, so send `MapVirtualKey` scan codes.

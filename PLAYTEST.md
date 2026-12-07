@@ -57,8 +57,13 @@ for a signing certificate.
 
 Then click **Next** until it finishes.
 - It installs just for you, so it won't ask for an administrator password.
-- It puts an **Eat Lead** shortcut on your desktop.
-- Leave **"Start Eat Lead and set up the game"** ticked, and click **Finish**.
+- It puts an **Eat Lead** shortcut on your desktop:
+
+![Setup: the desktop shortcut](docs/playtest/setup-1-shortcut.png)
+
+- Leave **"Start Eat Lead and set up the game"** ticked, and click **Finish**:
+
+![Setup: finished](docs/playtest/setup-2-finish.png)
 
 ## 5. Set up the game
 
@@ -71,6 +76,7 @@ The first time the game starts, it asks for your game file.
 **If it doesn't find it**, you have two options:
 - Click **Find my game file...** and choose your `.iso`.
 - Or **drag the `.iso` file onto the window**.
+- Or click **More options**, paste where the file is into the box, and click **Use**.
 
 Next, it checks the file is the right game. Click **Install**:
 
