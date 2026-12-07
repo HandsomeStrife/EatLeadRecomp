@@ -99,6 +99,10 @@ target_link_libraries(eatlead_launcher_core PUBLIC Threads::Threads)
 if (NOT EATLEAD_VERSION)
   set(EATLEAD_VERSION "0.0.0-dev")
 endif ()
+# A version the updater can't read would turn off its downgrade protection: refuse it here.
+if (NOT EATLEAD_VERSION MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$")
+  message(FATAL_ERROR "EATLEAD_VERSION '${EATLEAD_VERSION}' is not a version like 0.1.0 or 0.1.0-playtest.1")
+endif ()
 target_compile_definitions(eatlead_launcher_core PUBLIC EATLEAD_VERSION="${EATLEAD_VERSION}")
 
 # Command line tool: manifest, probe, extract, verify, update feed checks.

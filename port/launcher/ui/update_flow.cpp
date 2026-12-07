@@ -165,7 +165,7 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, UpdateDialog& dialog,
 
   // An update found by an earlier check.
   const auto cached = LoadCachedCheck(context);
-  if (cached && cached->available && cached->version != settings.skipped_version.Get()) {
+  if (ShouldOfferCachedUpdate(cached, settings.check_on_startup.Get(), settings.skipped_version.Get())) {
     const bool in_place = CanWriteTo(paths.exe_dir);
     show();
     dialog.ShowOffer(cached->version, cached->notes, in_place);
@@ -177,32 +177,36 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, UpdateDialog& dialog,
       (void)OpenUrl(kReleasesPage);
     } else if (choice == UpdateDialog::Choice::kUpdate) {
       // Fetch the signed manifest again (the cache only says something was available), then
-      // download, check and swap on a worker thread.
+      // download, check and swap on a worker thread. Closing the window cancels the download;
+      // a swap that has started finishes, but the game is only restarted if the window is open.
       std::atomic<bool> finished{false};
-      std::string error;
+      std::atomic<bool> cancel{false};
+      UpdateRun run;
       dialog.ShowWorking("Checking the update...", 0, 0);
       std::jthread worker([&] {
         CheckResult check = CheckFeeds(context);
         if (check.status != CheckStatus::kAvailable) {
-          error = check.error.empty() ? "The update is no longer available." : check.error;
+          run.error = check.error.empty() ? "The update is no longer available." : check.error;
         } else {
           const std::string version = check.manifest->version.ToString();
-          auto staged = DownloadAndStage(context, check, [&](uint64_t done, uint64_t total) {
+          run = DownloadAndApply(context, check, cancel, [&](uint64_t done, uint64_t total) {
             dialog.ShowWorking(std::format("Downloading version {}...", version), done, total);
-            return true;
           });
-          if (!staged) {
-            error = staged.error();
-          } else {
-            dialog.ShowWorking(std::format("Installing version {}...", version), 1, 1);
-            if (auto applied = ApplyStaged(context, *check.manifest); !applied) error = applied.error();
-          }
         }
         finished = true;
       });
-      Wait(app, dialog, [&] { return finished.load(); });
+      bool window_open = true;
+      while (!finished) {
+        if (!app.RunFrame()) {
+          window_open = false;
+          cancel = true;
+          break;
+        }
+      }
       worker.join();
-      if (error.empty()) return Restart(args);
+      if (!window_open) return false;  // Quitting; an applied update starts next time.
+      if (run.outcome == UpdateOutcome::kApplied) return Restart(args);
+      const std::string error = run.error.empty() ? std::string("The update was stopped.") : run.error;
       REXLOG_ERROR("updater: {}", error);
       dialog.ShowFailed(error);
       Wait(app, dialog, never);

@@ -340,10 +340,11 @@ TEST(review_r2_odd_extra_names_dont_reject_a_good_image) {
 
 TEST(review_r1_target_check_runs_off_the_ui_thread_and_only_on_change) {
   WizardWorld w = MakeWizardWorld("r1");
-  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  // Declared before the wizard: its background check may still be using them when it is destroyed.
   std::atomic<int> calls{0};
   std::atomic<bool> on_caller_thread{false};
   const auto caller = std::this_thread::get_id();
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
   wizard.SetFreeSpaceProvider([&](const fs::path&) {
     ++calls;
     if (std::this_thread::get_id() == caller) on_caller_thread = true;

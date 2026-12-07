@@ -130,6 +130,16 @@ std::expected<void, std::string> Move(const fs::path& from, const fs::path& to) 
 }
 
 /** Reverses recorded steps, newest first. Keeps going past errors and reports the first. */
+/**
+ * Reverses recorded steps, newest first, from whatever state a power cut left them in. Steps are
+ * journaled before their moves (write-ahead), so a step may be recorded but only half done:
+ *   replace: nothing moved / target moved to backup / staged file also moved in.
+ *   add:     nothing moved / staged file moved in.
+ *   remove:  nothing moved / target moved to backup.
+ * The backup is the old file: if it exists it goes back over whatever is at the target; if it
+ * doesn't, the old file never left. Each step can run any number of times. Keeps going past errors
+ * and reports the first.
+ */
 std::expected<void, std::string> Undo(const UpdaterContext& context, const std::vector<Step>& steps) {
   std::expected<void, std::string> first_error;
   std::error_code ec;
@@ -139,14 +149,14 @@ std::expected<void, std::string> Undo(const UpdaterContext& context, const std::
     std::expected<void, std::string> result;
     switch (it->kind) {
       case StepKind::kReplace:
-        if (fs::exists(target, ec)) result = Discard(context, target);
-        if (result) result = Move(backup, target);
+      case StepKind::kRemove:
+        if (fs::exists(backup, ec)) {
+          if (fs::exists(target, ec)) result = Discard(context, target);
+          if (result) result = Move(backup, target);
+        }
         break;
       case StepKind::kAdd:
         if (fs::exists(target, ec)) result = Discard(context, target);
-        break;
-      case StepKind::kRemove:
-        result = Move(backup, target);
         break;
     }
     if (!result && first_error) first_error = result;
@@ -195,6 +205,8 @@ CheckResult CheckForUpdate(const UpdaterContext& context, const std::string& fee
     return result;
   };
   if (context.key.key == std::array<uint8_t, 32>{}) return fail("this build has no release key");
+  // Without a real version, "newer" means nothing: an old signed release could be replayed.
+  if (context.current == Version{}) return fail("this build has no valid version number");
   auto manifest_text = context.transport->Fetch(ResolveUrl(feed_url, "update.toml"), kMaxManifestSize);
   if (!manifest_text) return fail(manifest_text.error());
   auto signature = context.transport->Fetch(ResolveUrl(feed_url, "update.toml.minisig"), kMaxSignatureSize);
@@ -337,35 +349,46 @@ std::expected<void, std::string> ApplyStaged(const UpdaterContext& context,
     return std::unexpected(error);
   };
 
+  // Write-ahead: each step is in the synced journal before either of its moves, so a power cut
+  // at any point leaves a journal that FinishPending can undo (see Undo).
+  const auto record = [&](const std::string& path, StepKind kind) -> std::expected<void, std::string> {
+    journal.steps.push_back({path, kind});
+    return SaveJournal(context, journal);
+  };
+  const auto moved = [&](std::string_view what, const std::string& path) {
+    if (context.after_move) context.after_move(what, path);
+  };
   for (const UpdateFile& file : manifest.files) {
     const fs::path target = context.program_dir / PathFromUtf8(file.path);
     const fs::path source = staged / PathFromUtf8(file.path);
+    const fs::path backup = BackupDir(context) / PathFromUtf8(file.path);
     StepKind kind = StepKind::kAdd;
     if (fs::exists(target, ec)) {
       uint64_t size = 0;
       if (auto hash = HashFileSha256(target, &size); hash && size == file.size && *hash == file.sha256) {
         continue;  // Unchanged in this release.
       }
-      if (auto moved = Move(target, BackupDir(context) / PathFromUtf8(file.path)); !moved) {
-        return abort(moved.error());
-      }
       kind = StepKind::kReplace;
     }
-    if (auto moved = Move(source, target); !moved) {
-      if (kind == StepKind::kReplace) {
-        (void)Move(BackupDir(context) / PathFromUtf8(file.path), target);
-      }
-      return abort(moved.error());
+    // The staged file is checked again just before it goes in, not only its size.
+    uint64_t staged_size = 0;
+    if (auto hash = HashFileSha256(source, &staged_size); !hash || staged_size != file.size || *hash != file.sha256) {
+      return abort(std::format("'{}' changed after it was checked", file.path));
     }
-    journal.steps.push_back({file.path, kind});
-    if (auto saved = SaveJournal(context, journal); !saved) return abort(saved.error());
+    if (auto saved = record(file.path, kind); !saved) return abort(saved.error());
+    if (kind == StepKind::kReplace) {
+      if (auto done = Move(target, backup); !done) return abort(done.error());
+      moved("backup", file.path);
+    }
+    if (auto done = Move(source, target); !done) return abort(done.error());
+    moved("place", file.path);
   }
   for (const std::string& path : manifest.remove) {
     const fs::path target = context.program_dir / PathFromUtf8(path);
     if (!fs::exists(target, ec)) continue;
-    if (auto moved = Move(target, BackupDir(context) / PathFromUtf8(path)); !moved) return abort(moved.error());
-    journal.steps.push_back({path, StepKind::kRemove});
-    if (auto saved = SaveJournal(context, journal); !saved) return abort(saved.error());
+    if (auto saved = record(path, StepKind::kRemove); !saved) return abort(saved.error());
+    if (auto done = Move(target, BackupDir(context) / PathFromUtf8(path)); !done) return abort(done.error());
+    moved("remove", path);
   }
   journal.state = "swapped";
   if (auto saved = SaveJournal(context, journal); !saved) return abort(saved.error());
@@ -484,6 +507,39 @@ bool CheckIsDue(const UpdaterContext& context, int hours, int64_t now) {
   const auto cached = LoadCachedCheck(context);
   if (!cached) return true;
   return now < cached->checked_at || now - cached->checked_at >= int64_t(hours) * 3600;
+}
+
+UpdateRun DownloadAndApply(const UpdaterContext& context, const CheckResult& check,
+                           const std::atomic<bool>& cancel,
+                           const std::function<void(uint64_t, uint64_t)>& progress) {
+  UpdateRun run;
+  auto staged = DownloadAndStage(context, check, [&](uint64_t done, uint64_t total) {
+    if (progress) progress(done, total);
+    return !cancel.load();
+  });
+  if (cancel) {
+    run.outcome = UpdateOutcome::kCancelled;
+    return run;
+  }
+  if (!staged) {
+    run.error = staged.error();
+    return run;
+  }
+  if (cancel) {  // The last moment to stop: past here the swap runs to the end.
+    run.outcome = UpdateOutcome::kCancelled;
+    return run;
+  }
+  if (auto applied = ApplyStaged(context, *check.manifest); !applied) {
+    run.error = applied.error();
+    return run;
+  }
+  run.outcome = UpdateOutcome::kApplied;
+  return run;
+}
+
+bool ShouldOfferCachedUpdate(const std::optional<CachedCheck>& cached, bool checks_enabled,
+                             std::string_view skipped_version) {
+  return checks_enabled && cached && cached->available && cached->version != skipped_version;
 }
 
 bool RestartProgram(const fs::path& exe, const std::vector<std::string>& args) {

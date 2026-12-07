@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "core/file_io.h"
+#include "core/safe_path.h"
 
 #define TOML_EXCEPTIONS 0
 #include "toml.hpp"
@@ -34,18 +35,15 @@ bool IsAllowedUpdatePath(std::string_view path) {
   if (path.find('\\') != std::string_view::npos || path.find(':') != std::string_view::npos) {
     return false;
   }
-  // Every component must be a plain name.
+  // Every component must be a plain name, portable to Windows (no device names such as "nul",
+  // no trailing dots), and not an 8.3 short name ("GAME~1"), which could alias a protected folder.
   std::string_view rest = path;
   while (!rest.empty()) {
     const size_t slash = rest.find('/');
     const std::string_view part = rest.substr(0, slash);
-    if (part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ') {
-      return false;
-    }
-    for (char c : part) {
-      if (static_cast<unsigned char>(c) < 0x20 || std::string_view("<>\"|?*").find(c) != std::string_view::npos) {
-        return false;
-      }
+    if (!IsSafeName(part)) return false;
+    for (size_t i = 0; i + 1 < part.size(); ++i) {
+      if (part[i] == '~' && part[i + 1] >= '0' && part[i + 1] <= '9') return false;
     }
     rest.remove_prefix(slash == std::string_view::npos ? rest.size() : slash + 1);
   }

@@ -412,3 +412,161 @@ TEST(update_refuses_a_package_missing_a_listed_file) {
   CHECK(!staged.has_value());
   CHECK(!staged || staged.error().find("missing") != std::string::npos);
 }
+
+// Updater review fixes (notes/review-updater.md) ---------------------------------------------------
+
+namespace {
+
+struct PowerCut {};
+
+/** Install 0.1.0, stage 0.2.0 (replace the exe, add a DLL, keep one, remove one). */
+Install StagedUpdate(const std::string& name, const test::SigningKey& key, CheckResult* check) {
+  Install install = MakeInstall(name, key, "0.1.0");
+  const fs::path feed = install.program.parent_path() / "feed";
+  PublishRelease(feed, key, "0.2.0", V2Files(), {"old.dll"});
+  *check = CheckForUpdate(install.context, FileUrl(feed), false);
+  CHECK(check->status == CheckStatus::kAvailable);
+  CHECK(DownloadAndStage(install.context, *check, {}).has_value());
+  return install;
+}
+
+bool IsVersion1(const Install& install) {
+  return Text(test::ReadBytes(install.program / "eatlead.exe")) == "exe 0.1.0" &&
+         Text(test::ReadBytes(install.program / "rexbase.dll")) == "same dll" &&
+         Text(test::ReadBytes(install.program / "old.dll")) == "dropped in 0.2" &&
+         !fs::exists(install.program / "new" / "helper.dll");
+}
+
+}  // namespace
+
+TEST(updater_v1_power_cut_after_any_move_recovers_the_old_version) {
+  const auto key = test::SigningKey::Make(20);
+  // Every individual move of the swap, in the order ApplyStaged makes them.
+  const std::vector<std::pair<std::string, std::string>> cuts = {
+      {"backup", "eatlead.exe"}, {"place", "eatlead.exe"}, {"place", "new/helper.dll"}, {"remove", "old.dll"}};
+  int index = 0;
+  for (const auto& [what, path] : cuts) {
+    CheckResult check;
+    Install install = StagedUpdate("v1_cut" + std::to_string(index++), key, &check);
+    install.context.after_move = [&, what = what, path = path](std::string_view done, const std::string& file) {
+      if (done == what && file == path) throw PowerCut{};
+    };
+    bool cut = false;
+    try {
+      (void)ApplyStaged(install.context, *check.manifest);
+    } catch (const PowerCut&) {
+      cut = true;
+    }
+    CHECK(cut);
+    // The next start (still the old exe, or what's on disk) recovers.
+    install.context.after_move = {};
+    const StartupReport report = FinishPending(install.context);
+    CHECK(report.state == StartupState::kRecovered);
+    CHECK(IsVersion1(install));
+    CHECK(Unchanged(install));
+    // Recovering again is harmless.
+    CHECK(FinishPending(install.context).state == StartupState::kNone);
+    CHECK(IsVersion1(install));
+    if (!IsVersion1(install)) std::fprintf(stderr, "  after cut at %s %s\n", what.c_str(), path.c_str());
+  }
+}
+
+TEST(updater_v1_a_failed_rollback_step_never_loses_the_file) {
+  // Undo of a replace whose backup is missing (the cut came before the first move) leaves the
+  // file alone instead of discarding it.
+  const auto key = test::SigningKey::Make(21);
+  CheckResult check;
+  Install install = StagedUpdate("v1_nobackup", key, &check);
+  // Simulate "journaled, nothing moved yet": cut at the very first move, then put the file back
+  // as if that move had never happened.
+  install.context.after_move = [](std::string_view done, const std::string& file) {
+    if (done == "backup" && file == "eatlead.exe") throw PowerCut{};
+  };
+  try {
+    (void)ApplyStaged(install.context, *check.manifest);
+  } catch (const PowerCut&) {
+  }
+  fs::rename(install.program / ".update" / "backup" / "eatlead.exe", install.program / "eatlead.exe");
+  install.context.after_move = {};
+  CHECK(FinishPending(install.context).state == StartupState::kRecovered);
+  CHECK(IsVersion1(install));
+}
+
+TEST(updater_v2_a_same_size_package_with_other_bytes_is_refused) {
+  const auto key = test::SigningKey::Make(22);
+  Install install = MakeInstall("v2", key, "0.1.0");
+  const fs::path feed = install.program.parent_path() / "feed";
+  PublishRelease(feed, key, "0.2.0", V2Files());
+  CheckResult check = CheckForUpdate(install.context, FileUrl(feed), false);
+  // Same size, same files inside, different bytes: the first entry's modification time.
+  const fs::path zip = feed / check.manifest->package_url;
+  auto bytes = test::ReadBytes(zip);
+  CHECK(bytes.size() > 30 && bytes[0] == 'P' && bytes[1] == 'K' && bytes[2] == 3 && bytes[3] == 4);
+  bytes[10] ^= 0x01;
+  test::WriteBytes(zip, bytes);
+  auto staged = DownloadAndStage(install.context, check, {});
+  CHECK(!staged.has_value());
+  CHECK(!staged || staged.error().find("signed checksum") != std::string::npos);
+}
+
+TEST(updater_v3_no_cached_offer_when_checks_are_off) {
+  CachedCheck found;
+  found.available = true;
+  found.version = "0.4.0";
+  CHECK(ShouldOfferCachedUpdate(found, true, ""));
+  CHECK(!ShouldOfferCachedUpdate(found, false, ""));  // The player turned update checks off.
+  CHECK(!ShouldOfferCachedUpdate(found, true, "0.4.0"));
+  CHECK(!ShouldOfferCachedUpdate(std::nullopt, true, ""));
+  found.available = false;
+  CHECK(!ShouldOfferCachedUpdate(found, true, ""));
+}
+
+TEST(updater_v4_cancelling_never_swaps) {
+  const auto key = test::SigningKey::Make(23);
+  Install install = MakeInstall("v4", key, "0.1.0");
+  const fs::path feed = install.program.parent_path() / "feed";
+  PublishRelease(feed, key, "0.2.0", V2Files(), {"old.dll"});
+  CheckResult check = CheckForUpdate(install.context, FileUrl(feed), false);
+  // Cancelled while downloading (the window closed).
+  std::atomic<bool> cancel{false};
+  UpdateRun run = DownloadAndApply(install.context, check, cancel, [&](uint64_t, uint64_t) { cancel = true; });
+  CHECK(run.outcome == UpdateOutcome::kCancelled);
+  CHECK(IsVersion1(install));
+  CHECK(!fs::exists(install.context.JournalPath()));
+  // Not cancelled: applied.
+  std::atomic<bool> go{false};
+  run = DownloadAndApply(install.context, check, go, {});
+  CHECK(run.outcome == UpdateOutcome::kApplied);
+  CHECK(Text(test::ReadBytes(install.program / "eatlead.exe")) == "exe 0.2.0");
+}
+
+TEST(updater_v5_staged_files_are_rehashed_before_the_swap) {
+  const auto key = test::SigningKey::Make(24);
+  CheckResult check;
+  Install install = StagedUpdate("v5", key, &check);
+  // Same size, different bytes, after staging checked it.
+  const fs::path staged = install.program / ".update" / "staged" / "0.2.0" / "eatlead.exe";
+  test::WriteBytes(staged, Bytes("exe 6.6.6"));
+  auto applied = ApplyStaged(install.context, *check.manifest);
+  CHECK(!applied.has_value());
+  CHECK(IsVersion1(install));
+}
+
+TEST(updater_v6_no_checks_without_a_valid_version) {
+  const auto key = test::SigningKey::Make(25);
+  Install install = MakeInstall("v6", key, "0.1.0");
+  const fs::path feed = install.program.parent_path() / "feed";
+  PublishRelease(feed, key, "0.2.0", V2Files());
+  install.context.current = Version{};  // What an unparsable EATLEAD_VERSION used to become.
+  const CheckResult check = CheckForUpdate(install.context, FileUrl(feed), false);
+  CHECK(check.status == CheckStatus::kError);
+  CHECK(check.error.find("valid version") != std::string::npos);
+}
+
+TEST(updater_v7_short_names_and_devices_are_refused) {
+  for (const char* bad : {"GAME~1/default.xex", "PROGRA~1/x.dll", "con", "nul.dll", "data/aux.txt", "LPT1"}) {
+    CHECK(!IsAllowedUpdatePath(bad));
+  }
+  CHECK(IsAllowedUpdatePath("eatlead.exe"));
+  CHECK(IsAllowedUpdatePath("data/shaders~list.bin"));  // A tilde not followed by a digit is fine.
+}

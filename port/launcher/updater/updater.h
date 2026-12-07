@@ -3,9 +3,10 @@
 // Everything lives in <program>/.update/, on the same volume as the program, so every swap is a
 // rename. Windows lets a process rename its own running exe and DLLs, so no helper is needed:
 //   1. Write journal.toml (state "swapping").
-//   2. Per file: move the current file to .update/backup/<old version>/, move the staged file in,
-//      and record the step in the journal.
-//   3. On any failure, undo the recorded steps in reverse and keep running the old version.
+//   2. Per file, write-ahead: record the step in the (synced) journal first, re-check the staged
+//      file's SHA-256, then move the current file to .update/backup/ and the staged file in.
+//   3. On any failure, or at the next start after a power cut, undo the recorded steps in reverse.
+//      Undo works from any half-done state of a step, so the old version always comes back whole.
 //   4. State "swapped"; the launcher restarts into the new exe.
 //   5. The new exe sees "swapped" and counts boots ("verifying") until the title has run for a
 //      while (MarkHealthy, state "done"). Two failed boots in a row offer a rollback.
@@ -35,6 +36,8 @@ struct UpdaterContext {
   MinisignPublicKey key;
   Transport* transport = nullptr;
   Version current;
+  /** Tests only: called after each file move of a swap ("backup", "place", "remove"). */
+  std::function<void(std::string_view what, const std::string& path)> after_move;
 
   fs::path StateDir() const { return program_dir / kUpdateDirName; }
   fs::path JournalPath() const { return StateDir() / "journal.toml"; }
@@ -99,6 +102,21 @@ bool CanRollback(const UpdaterContext& context, std::string* version = nullptr);
 /** Puts the previous version back. The caller restarts the program afterwards. */
 std::expected<void, std::string> Rollback(const UpdaterContext& context);
 
+enum class UpdateOutcome { kApplied, kCancelled, kFailed };
+
+struct UpdateRun {
+  UpdateOutcome outcome = UpdateOutcome::kFailed;
+  std::string error;
+};
+
+/**
+ * Download, check and swap in one go, for the "Update" button. Setting `cancel` stops the
+ * download, and once it is set the swap never starts; a swap that has started always finishes.
+ */
+UpdateRun DownloadAndApply(const UpdaterContext& context, const CheckResult& check,
+                           const std::atomic<bool>& cancel,
+                           const std::function<void(uint64_t, uint64_t)>& progress);
+
 /** The last background check, kept so the next start can offer the update without waiting. */
 struct CachedCheck {
   int64_t checked_at = 0;  ///< Unix seconds.
@@ -111,6 +129,13 @@ std::optional<CachedCheck> LoadCachedCheck(const UpdaterContext& context);
 void SaveCachedCheck(const UpdaterContext& context, const CheckResult& result, int64_t now);
 /** True when no check ran in the last `hours` (or the clock went backwards). */
 bool CheckIsDue(const UpdaterContext& context, int hours, int64_t now);
+
+/**
+ * Whether to offer a cached update at startup: only when update checks are on (a player who turned
+ * them off is never asked), something newer was found, and it isn't the version they skipped.
+ */
+bool ShouldOfferCachedUpdate(const std::optional<CachedCheck>& cached, bool checks_enabled,
+                             std::string_view skipped_version);
 
 /** Starts the program again with the given arguments (after an update or rollback). */
 bool RestartProgram(const fs::path& exe, const std::vector<std::string>& args);

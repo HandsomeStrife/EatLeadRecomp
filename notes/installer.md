@@ -264,85 +264,115 @@ turn up.
   is the well-trodden path and is what all our testing uses.
 
 ## 5. The updater
+*Rewritten to match the code after the updater security review (`notes/review-updater.md`). Code:
+`port/launcher/updater/`, startup flow in `port/launcher/ui/update_flow.cpp`.*
 
 ### 5.1 Check
-- **Setting:** `updater.check_on_startup = true`.
-  - It is shown on the wizard's Done page and in the PC settings overlay.
-  - Other settings: `updater.channel = "stable" | "beta"` and `updater.skipped_version`.
-  - The only request goes to GitHub. There is no telemetry.
-- **Stable channel:**
-  `GET https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest/download/update.json`
-  and `.../update.json.minisig`. GitHub redirects this to the asset of the newest non-prerelease
-  release.
-  - **No API call**, so no 60-requests-per-hour limit and no JSON from GitHub to parse.
-- **Beta channel:** `GET api.github.com/repos/HandsomeStrife/EatLeadRecomp/releases?per_page=10`
-  with a `User-Agent` header and an ETag cache. It picks the newest release, including
-  prereleases, that has a signed `update.json`.
-- **HTTP:** WinHTTP. It is built into Windows, uses system TLS and system proxy settings, and adds
-  no dependency.
+- **Settings:**
+  - `updater.check_on_startup` (default on; the wizard's Done page has the tick box)
+  - `updater.channel` (`stable` or `beta`), `updater.check_interval_hours` (6)
+  - `updater.keep_previous_version`, `updater.rollback_on_next_start`
+  - `updater.skipped_version` and `updater.feed_url` (debug only)
+- **Feeds:** `update.toml` plus `update.toml.minisig`, fetched from a folder URL.
+  - **Stable:** `https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest/download/`.
+    This is GitHub's redirect to the newest non-prerelease, with no API call and no JSON.
+  - **Beta / playtest:** a fixed prerelease named `beta-channel`, whose `update.toml` the release
+    script replaces.
+  - A build on the beta channel, **or any prerelease build** (playtest builds are prereleases),
+    checks both feeds and takes the newer release. GitHub's `latest` link skips prereleases, so
+    playtesters would otherwise never be offered an update.
+- **Transport:** WinHTTP on Windows (system TLS and proxy, https only, no https→http redirects,
+  status 200 only); `file://` for tests. Linux builds have no https updater.
 - **When:**
-  - On a background thread at startup, with a 5 s timeout. At most once every 6 hours.
-  - The result is cached in `%LOCALAPPDATA%\...\updates\check.json`.
-  - It **never blocks startup or interrupts play**. If the result arrives while the game is
-    running, a small toast reads "Update 0.4.0 available. You'll be asked next time you start."
-  - The **next launch shows the prompt** before the title starts:
-    **What's new** (release notes), **Update now**, **Later**, **Skip this version**.
+  - Not at startup. The check runs on a detached background thread once the title has launched,
+    at most every `check_interval_hours`, and only when `check_on_startup` is on.
+  - The result goes to `<program>/.update/check.toml`.
+  - **The next start** offers it before the title, with **Update**, **Later** and **Skip this
+    version**, and the release notes.
+  - No cached offer is shown while `check_on_startup` is off (V3).
+  - Dev mode (`--title.game_root`) skips the updater entirely.
+- **Fails closed:**
+  - **No release key compiled in:** `release/minisign.pub` is missing, so the key is all zero and
+    every check is refused.
+  - **No valid version:** CMake refuses a malformed `EATLEAD_VERSION`, and a check is refused when
+    the version reads as 0.0.0 (V6).
 
 ### 5.2 Verify
-- **`update.json`** (schema 1) carries:
-  - `version`, `channel`, `released` and `min_from`
-  - `package`: the URL, size and SHA-256 of the zip
-  - `files`: path, size and SHA-256 for every file in the zip
-  - `remove`: files to delete
-  - `notes`: short release notes
-- **Signature:** minisign (Ed25519, prehashed `ED` mode with BLAKE2b-512).
-  - Both the file signature and the trusted-comment signature are checked.
-  - The public key is compiled into the exe and printed in the README.
-  - Verification uses **Monocypher** (BSD-2 or CC0, two .c files: BLAKE2b, plus Ed25519 from
-    `optional/monocypher-ed25519`). No libsodium.
+- **`update.toml`** (TOML, schema 1) carries:
+  - `version`, `channel`, `released`, `min_from` and `notes`
+  - `[package]`: `url`, `size`, `sha256`
+  - `[[file]]` entries: `path`, `size`, `sha256`
+  - `[remove] paths`
+- **Signature:** minisign Ed25519, prehashed (`ED`) or legacy (`Ed`), checked with Monocypher,
+  together with the trusted-comment signature.
+  - The key is compiled in from `release/minisign.pub` and must be made with `minisign -G -E`.
+    minisign 2.x defaults to SLH-DSA keys, which this code doesn't read; `release.ps1` checks.
+  - The signature is checked over the fetched bytes before they are parsed. The trusted comment
+    is not compared to the manifest: the version check uses the signed TOML itself.
 - **Checks before anything is downloaded:**
-  - The signature is valid.
-  - `version` > the current version (semver compare). This blocks replay of an old signed
-    manifest.
-  - `min_from` ≤ the current version.
-  - The package URL is https on `github.com` / `objects.githubusercontent.com`.
-  - Every `files`/`remove` path is relative, has no `..`, no drive or UNC prefix, and is **not
-    under `game\`, `user\`, `mods\`, `cache\`, `logs\` or `updates\`**. Anything else rejects
-    the whole update.
-- **Download:** the zip goes to `updates\<version>\package.zip`, with resume via HTTP Range. Its
-  SHA-256 is checked with BCrypt, then it is extracted to `updates\<version>\staged\` and every
-  file's SHA-256 is checked against the manifest.
-- **Note on SmartScreen:** files our updater downloads get **no Mark-of-the-Web**, so updated exes
-  never trigger SmartScreen. That makes this signature check the **only** gate on what runs.
-  It must be mutation-tested: break the check and a test must go red.
+  - `version` > the current version (this blocks replays) and `min_from` ≤ the current version.
+  - Prereleases only on the beta channel or for prerelease builds.
+  - The package URL is a bare name next to `update.toml`, or `https://github.com/...`. GitHub's
+    CDN is reached by redirect.
+  - Every file and remove path passes `IsAllowedUpdatePath`:
+    - relative, with every part `IsSafeName` (no device names, trailing dots or Windows-invalid
+      characters)
+    - no `~<digit>` 8.3 short names (V7)
+    - not under `game/`, `user/`, `mods/`, `cache/`, `logs/`, `updates/` or `.update/`, and not
+      `eatlead.toml`, `install.toml` or `portable.txt`
+- **Download:**
+  - The zip goes to `.update/download/<version>.zip`. It **restarts from zero** (no HTTP Range;
+    packages are about 15 MB) and is capped at the signed size.
+  - **SHA-256** (in-tree, not BCrypt) and size must match the signed values before miniz ever
+    parses the zip. A same-size zip with other bytes is refused (V2 test).
+  - Only entries listed in the manifest are extracted, each into
+    `.update/staged/<version>/<manifest path>`. Each file's SHA-256 and size are checked, and the
+    POSIX execute bit is kept.
+- **SmartScreen:** files the updater downloads get no Mark-of-the-Web, so this signature check is
+  the only gate on what runs.
 
-### 5.3 Apply (atomic swap, no separate helper)
-Windows lets a process **rename** its own running exe and loaded DLLs on the same volume. It
-can't delete or overwrite them. So:
-1. Write `updates\journal.json` with the version, the file list and `state: swapping`.
-2. For each file: move the current `X` to `updates\backup\<oldversion>\X`. This is a same-volume
-   rename, which works while running. Then move `staged\X` to `X`. `remove` entries are moved to
-   backup only.
-3. If any step fails, undo the completed steps in reverse order, set the journal to
-   `rolled_back`, and show the error. The old version keeps running.
-4. Set the journal to `swapped`, start the new exe with `--updated-from=<old>`, and exit.
-5. On startup the new exe sees `swapped` and:
-   - writes `state: verifying`
-   - deletes the staging folder
-   - keeps **one** backup version
-- If the program folder isn't writable (an admin or Program Files install), it falls back.
-  It downloads the signed `Setup.exe`, verifies it the same way, runs it with UAC, and exits.
-- Inno Setup's uninstall registry entry (`HKCU\...\Uninstall\{AppId}_is1`, `DisplayVersion`) is
-  updated so Apps & Features shows the right version.
+### 5.3 Apply (rename swap with a write-ahead journal, no helper)
+Windows lets a process rename its own running exe and DLLs on the same volume, and everything lives
+in `<program>/.update/`, so every move is a rename.
+1. **Start:** remove the previous backup (one version is kept), and write `journal.toml` with state
+   `swapping`.
+2. **For each changed file:**
+   1. **Re-hash the staged file**, size and SHA-256 (V5).
+   2. **Append the step** (`replace`, `add` or `remove`) to the journal and sync it.
+   3. Only then make the moves: the current file to `.update/backup/`, then the staged file into
+      place.
+   - Files whose SHA-256 already matches are skipped.
+3. **Any failure:** undo the recorded steps in reverse. Then state `rolled_back`, and the old
+   version keeps running.
+4. State `swapped`. The launcher restarts the program with the same arguments, minus one-shot
+   flags. The exe path is captured before the swap, because Linux's `/proc/self/exe` follows the
+   rename.
+5. **Undo is idempotent from any half-done state:**
+   - If a step's backup exists, it goes back over whatever is at the target.
+   - If there's no backup, the old file never left, so it's left alone.
+   - An `add` just removes the new file.
+   - A power cut after *any* single move therefore recovers to a complete old version at the next
+     start (`FinishPending` reports `kRecovered`). There's a test that cuts after each move (V1).
+- **The "Update" button** runs `DownloadAndApply` on a worker:
+  - Closing the window cancels the download.
+  - A swap is never started after a cancel, and one that has started always finishes.
+  - The game is only restarted if the window is still open (V4).
+- **A folder the game can't write to** (for example Program Files): the offer becomes **Open the
+  download page**. There's no automatic Setup.exe with UAC.
 
 ### 5.4 Rollback
-- **Health marker:** `state: verifying` changes to `state: done` after the title has run for 60
-  seconds, or after the first level loads.
-- **Crash detection:** if the new version starts twice and dies before reaching `done`, the next
-  launch asks: **"Version X didn't start properly. Go back to version Y?"**
-- **Manual rollback:** a **Roll back to previous version** button in the settings overlay runs
-  the same swap from `updates\backup\`.
-- **Rollback is local only.** The server never offers older versions.
+- The first start of the new version moves `swapped` to `verifying`, and each start counts a boot.
+- After **60 seconds from `LaunchTitle`** the health timer marks it `done`. Staging and the
+  download are cleaned up; the backup is kept unless `keep_previous_version` is off.
+  - A version that crashes later (say, at the first level) is still marked healthy. The manual
+    rollback covers that.
+- **Three starts without reaching `done`** offer "Version X didn't start properly. Go back to Y?".
+  "Keep" marks it healthy, so the question isn't repeated.
+- `updater.rollback_on_next_start` (in the settings menu) runs the same idempotent undo from the
+  backup, then restarts.
+- Rollback is local only: the server never offers an older version.
+- **Re-review needed:** the write-ahead journal and its undo are new code. The review asked for a
+  second look after V1.
 
 ### 5.5 Mods and fixes folder
 - **`<program>\fixes\`**: official data fixes, owned and replaced by the updater.
