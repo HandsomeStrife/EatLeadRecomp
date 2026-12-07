@@ -47,18 +47,18 @@ uint32_t TiledOffset(int x, int y, int pitch) {
 
 namespace {
 
-// Texel bytes in guest memory: B, A, R, G.
+// Texel bytes in guest memory: A, B, G, R (k_8_8_8_8 fetched with an 8in32 swap).
 void ReadTexel(const uint8_t* p, uint8_t* rgba) {
-  rgba[0] = p[2];
-  rgba[1] = p[3];
-  rgba[2] = p[0];
-  rgba[3] = p[1];
+  rgba[0] = p[3];
+  rgba[1] = p[2];
+  rgba[2] = p[1];
+  rgba[3] = p[0];
 }
 void WriteTexel(const uint8_t* rgba, uint8_t* p) {
-  p[0] = rgba[2];
-  p[1] = rgba[3];
-  p[2] = rgba[0];
-  p[3] = rgba[1];
+  p[0] = rgba[3];
+  p[1] = rgba[2];
+  p[2] = rgba[1];
+  p[3] = rgba[0];
 }
 
 Image DecodeLevel(std::span<const uint8_t> level, int size) {

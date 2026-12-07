@@ -184,8 +184,10 @@ constexpr rex::hid::BindingConfig kBindingConfigs[kBindCount] = {
      .description = "Walk while held (pushes the left stick only part way)"},
 };
 
-// Never freed: the set must not outlive the input system, and static destruction runs after it.
+// Freed by Shutdown (App::OnShutdown), while the input system and the settings registry still exist:
+// the set must not outlive the input system, and the registry ends its session after OnShutdown.
 rex::hid::IBindingSet* g_bindings = nullptr;
+rex::ScopeGuard* g_listener_guard = nullptr;
 std::array<std::vector<rex::InputSource>, kBindCount> g_sources;  // game thread
 u32 g_sources_generation = ~0u;
 
@@ -1125,6 +1127,15 @@ std::vector<std::pair<std::string, std::string>> ControlsList() {
   };
 }
 
+void Shutdown() {
+  delete std::exchange(g_listener_guard, nullptr);
+  if (g_bindings) {
+    g_bindings->Unregister();
+    delete std::exchange(g_bindings, nullptr);
+  }
+  g_input = nullptr;
+}
+
 void OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_view.emplace(title.GetGuestMemory().GetView());
 }
@@ -1140,8 +1151,7 @@ rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui) {
   pad::AddFilter(PadFilter);
   g_bindings = input.CreateBindingSet(kBindingConfigs, "eatlead_keys").release();
   REX_TRY_VOID(g_bindings->Register(REX_SETTINGS()));
-  // Kept for the life of the process, like the binding set.
-  new rex::ScopeGuard(ui.AddEventListener(g_listener));
+  g_listener_guard = new rex::ScopeGuard(ui.AddEventListener(g_listener));
   REXLOG_INFO("eatlead_kbm: mode {}, aim {}, {} bindings", g_settings.mode.Get(),
               g_settings.aim.Get(), g_bindings->GetCount());
   return {};

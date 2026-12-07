@@ -82,6 +82,9 @@ KbmSettings& Settings();
 // starts listening to window input.
 rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui);
 
+// App::OnShutdown (the title has stopped; the input system and settings still exist): removes the
+// key bindings and the window listener.
+void Shutdown();
 // TitleApp::OnTitleLaunch: guest memory for checking the camera before raw aim writes it.
 void OnTitleLaunch(rex::kernel::TitleRuntime& title);
 // Any thread. True while keyboard and mouse are the device in use (prompts show keys).

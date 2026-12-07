@@ -1,12 +1,13 @@
 // eatlead - keyboard and mouse button prompts at run time. See eatlead_glyphs.h and notes/kbm.md 7.
 //
 // The game's button sprite sheet (UI_Buttons_X360) is a texture in guest physical memory. The port
-// reads the original from the disc, finds every copy in memory by its contents (an incremental scan
-// on the game thread, repeated so a level load that re-uploads or moves it is picked up), and keeps
-// each copy holding the keyboard and mouse sheet while those are in use, the original otherwise.
-// It only ever writes over memory that holds exactly the game's sheet or exactly what it last wrote
-// there. Writes go through GuestMemory, so the GPU's write watch sees them and re-uploads the
-// texture.
+// finds it through the game's own asset table (the texture object "ui_x360buttons" and the texture
+// fetch constant inside it, which gives the texture's address, size and format), takes the original
+// from memory the first time it sees it, and keeps the texture holding the keyboard and mouse sheet
+// while those are in use, the original otherwise. The fetch constant is read again every second, so
+// a level load that moves or re-uploads the texture is followed. It only ever writes over memory
+// that holds exactly the game's sheet or exactly what it last wrote there. Writes go through
+// GuestMemory, so the GPU's write watch sees them and re-uploads the texture.
 
 #include "eatlead_glyphs.h"
 
@@ -16,7 +17,10 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <cctype>
+#include <cstdint>
 #include <cstring>
+#include <format>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -29,9 +33,6 @@
 
 #include <imgui.h>
 
-#include <rex/filesystem/file.h>
-#include <rex/filesystem/file_open.h>
-#include <rex/filesystem/file_system.h>
 #include <rex/kernel/guest_memory.h>
 #include <rex/kernel/memory_view.h>
 #include <rex/kernel/title_runtime.h>
@@ -42,37 +43,28 @@
 
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_kbm.h"
+#include "eatlead_pad.h"
 
 namespace eatlead::glyphs {
 
 namespace {
 
-constexpr char kGamePath[] = "game:\\Games\\0000000100000001.gam";
-constexpr char kSheetName[] = "ui_x360buttons";  // the texture record's name, NUL included below
-constexpr uint32_t kTexelsAfterName = 0x60;       // texel block starts 0x60 after the name
-constexpr uint32_t kSearchBytes = 8u << 20;       // the record sits in the first MB of the file
-
-// Where copies can be: the physical views at 0xA0000000 (64 KB pages) and 0xE0000000 (4 KB pages).
-// Texture bases are 4 KB aligned.
-struct ScanRange {
-  u32 start, end;
-};
-constexpr ScanRange kScanRanges[] = {{0xA0000000u, 0xC0000000u}, {0xE0000000u, 0xFFFF0000u}};
-constexpr u32 kPage = 0x1000;
-constexpr u32 kPagesPerTick = 4096;     // 16 MB of address space per frame
-constexpr int kRescanFrames = 600;      // a fresh pass every ~10 s while a copy is known
+constexpr char kSheetName[] = "ui_x360buttons";  // the texture object's name
+constexpr u32 kAssetTable = 0x82420300;           // u32[0x10000]: index = id & 0xFFFF (0x8209E068)
+constexpr u32 kAssetCount = 0x10000;
+constexpr u32 kAssetNameOffset = 8;               // the object's name, inline
+constexpr u32 kAssetSearchBytes = 0x400;          // where to look for the fetch constant
+constexpr int kLookupFrames = 60;                 // read the fetch constant again once a second
 constexpr int kVerifyFrames = 15;
 
 struct Copy {
   u32 address = 0;
-  u32 physical = 0;
   std::shared_ptr<const std::vector<uint8_t>> written;  // what the port last wrote, or null
 };
 
 rex::kernel::GuestMemory* g_memory = nullptr;
 std::optional<rex::kernel::MemoryView> g_view;
-std::vector<uint8_t> g_original;  // the game's texture block, from the disc
-std::shared_ptr<const std::vector<uint8_t>> g_original_shared;
+std::shared_ptr<const std::vector<uint8_t>> g_original;  // the game's sheet, from memory
 std::vector<uint8_t> g_font_ttf;
 bool g_ready = false;
 
@@ -80,23 +72,18 @@ bool g_ready = false;
 std::mutex g_build_mutex;
 std::shared_ptr<const std::vector<uint8_t>> g_kbm_texture;
 GlyphSet g_built_for{};
+const std::vector<uint8_t>* g_built_from = nullptr;
 bool g_building = false;
-GlyphSet g_requested{};
-bool g_requested_valid = false;
 
 // Game thread state.
-std::vector<Copy> g_copies;
-std::vector<Copy> g_pass_found;
-size_t g_scan_range = 0;
-u32 g_scan_cursor = kScanRanges[0].start;
-bool g_scanning = true;
-int g_frames_since_pass = 0;
+std::optional<Copy> g_copy;
+std::optional<u32> g_asset_index;
 int g_frame = 0;
 bool g_last_want = false;
-bool g_logged_no_copy = false;
+bool g_logged_missing = false;
 
-u32 PhysicalOf(u32 address) {
-  return address >= 0xE0000000u ? address - 0xE0000000u + 0x1000u : address & 0x1FFFFFFFu;
+u32 Be32(const uint8_t* p) {
+  return (u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | p[3];
 }
 
 std::span<const uint8_t> Readable(u32 address, u32 length) {
@@ -108,6 +95,61 @@ std::span<const uint8_t> Readable(u32 address, u32 length) {
     return {};
   }
   return {reinterpret_cast<const uint8_t*>(span->data()), span->size()};
+}
+
+// The texture address from the sheet's asset object, or 0. A texture fetch constant: dword 0 type 2
+// (texture) and tiled, dword 1 format 6 (8:8:8:8) and the base address, dword 2 256 x 256.
+u32 SheetAddressIn(u32 object) {
+  const uint8_t* p = g_view->TryTranslateVirtual<const uint8_t*>(object);
+  if (!p || !g_view->TryTranslateVirtual<const uint8_t*>(object + kAssetSearchBytes - 1)) {
+    return 0;
+  }
+  const char* name = reinterpret_cast<const char*>(p + kAssetNameOffset);
+  if (strnlen(name, sizeof(kSheetName)) != sizeof(kSheetName) - 1 ||
+      std::memcmp(name, kSheetName, sizeof(kSheetName) - 1) != 0) {
+    return 0;
+  }
+  for (u32 off = 0; off + 12 <= kAssetSearchBytes; off += 4) {
+    const u32 w0 = Be32(p + off), w1 = Be32(p + off + 4), w2 = Be32(p + off + 8);
+    const bool texture = (w0 & 3) == 2 && (w0 >> 31) == 1 && (w1 & 0x3F) == 6;
+    const bool size = (w2 & 0x1FFF) == kSheetSize - 1 && ((w2 >> 13) & 0x1FFF) == kSheetSize - 1;
+    if (texture && size && (w1 & 0xFFFFF000u) != 0) {
+      return w1 & 0xFFFFF000u;
+    }
+  }
+  return 0;
+}
+
+// Where the sheet texture is now, through the asset table; 0 while it is not loaded.
+u32 LocateSheet() {
+  const uint8_t* table = g_view->TryTranslateVirtual<const uint8_t*>(kAssetTable);
+  if (!table || !g_view->TryTranslateVirtual<const uint8_t*>(kAssetTable + kAssetCount * 4 - 1)) {
+    return 0;
+  }
+  if (g_asset_index) {
+    if (const u32 address = SheetAddressIn(Be32(table + *g_asset_index * 4))) {
+      return address;
+    }
+    g_asset_index.reset();
+  }
+  for (u32 i = 0; i < kAssetCount; ++i) {
+    const u32 object = Be32(table + i * 4);
+    if (object == 0) {
+      continue;
+    }
+    if (const u32 address = SheetAddressIn(object)) {
+      g_asset_index = i;
+      return address;
+    }
+  }
+  return 0;
+}
+
+bool LooksLikeTheSheet(std::span<const uint8_t> texture) {
+  // The A button is opaque in the middle, the bottom right corner is empty.
+  const Image sheet = DecodeBaseLevel(texture);
+  auto alpha = [&](int x, int y) { return sheet.rgba[(y * kSheetSize + x) * 4 + 3]; };
+  return alpha(23, 22) > 200 && alpha(250, 250) == 0;
 }
 
 std::filesystem::path FindFont() {
@@ -149,45 +191,7 @@ std::vector<uint8_t> ReadHostFile(const std::filesystem::path& path) {
   return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), {});
 }
 
-// The texel block of UI_Buttons_X360 from the disc's .gam.
-std::vector<uint8_t> ReadOriginal(rex::filesystem::IFileSystem& fs) {
-  auto opened = fs.Open(kGamePath, rex::filesystem::OpenOptions{});
-  if (!opened) {
-    REXLOG_WARN("eatlead_glyphs: cannot open {}: {}", kGamePath, opened.error().message);
-    return {};
-  }
-  std::vector<uint8_t> head(kSearchBytes);
-  auto read = opened->file->Read(head, 0);
-  if (!read) {
-    REXLOG_WARN("eatlead_glyphs: cannot read {}: {}", kGamePath, read.error().message);
-    return {};
-  }
-  head.resize(*read);
-  const auto name = std::span(kSheetName, sizeof(kSheetName));  // with the NUL
-  const auto it = std::search(head.begin(), head.end(), name.begin(), name.end());
-  if (it == head.end()) {
-    REXLOG_WARN("eatlead_glyphs: no {} record in {}", kSheetName, kGamePath);
-    return {};
-  }
-  const u64 offset = static_cast<u64>(it - head.begin()) + kTexelsAfterName;
-  std::vector<uint8_t> texture(kTextureBytes);
-  auto texels = opened->file->Read(texture, offset);
-  if (!texels || *texels != kTextureBytes) {
-    REXLOG_WARN("eatlead_glyphs: short read of the sheet at {:#x}", offset);
-    return {};
-  }
-  // Sanity: the A button is opaque in the middle, the sheet's bottom right corner is empty.
-  const Image sheet = DecodeBaseLevel(texture);
-  auto alpha = [&](int x, int y) { return sheet.rgba[(y * kSheetSize + x) * 4 + 3]; };
-  if (alpha(23, 22) < 200 || alpha(250, 250) != 0) {
-    REXLOG_WARN("eatlead_glyphs: the sheet at {:#x} does not look like the button sheet", offset);
-    return {};
-  }
-  REXLOG_INFO("eatlead_glyphs: button sheet read from {} at {:#x}", kGamePath, offset);
-  return texture;
-}
-
-void StartBuild(const GlyphSet& glyphs) {
+void StartBuild(const GlyphSet& glyphs, std::shared_ptr<const std::vector<uint8_t>> original) {
   {
     std::lock_guard lock(g_build_mutex);
     if (g_building) {
@@ -196,137 +200,123 @@ void StartBuild(const GlyphSet& glyphs) {
     g_building = true;
   }
   // Pure CPU work on its own thread: no guest memory, so nothing to stop at exit.
-  std::thread([glyphs, original = g_original, ttf = g_font_ttf] {
+  std::thread([glyphs, original = std::move(original), ttf = g_font_ttf] {
     const Font font = ttf.empty() ? Font() : Font(ttf);
-    const Image sheet = BuildSheet(DecodeBaseLevel(original), glyphs, font);
-    auto texture = std::make_shared<const std::vector<uint8_t>>(EncodeTexture(sheet, original));
+    const Image sheet = BuildSheet(DecodeBaseLevel(*original), glyphs, font);
+    auto texture = std::make_shared<const std::vector<uint8_t>>(EncodeTexture(sheet, *original));
     std::lock_guard lock(g_build_mutex);
     g_kbm_texture = std::move(texture);
     g_built_for = glyphs;
+    g_built_from = original.get();
     g_building = false;
   }).detach();
 }
 
-std::shared_ptr<const std::vector<uint8_t>> BuiltTexture(GlyphSet* built_for) {
-  std::lock_guard lock(g_build_mutex);
-  if (built_for) {
-    *built_for = g_built_for;
+// The built sheet when it matches the bindings and the original, else null (and a build starts).
+std::shared_ptr<const std::vector<uint8_t>> CurrentKbmTexture(const GlyphSet& glyphs) {
+  bool stale = false;
+  std::shared_ptr<const std::vector<uint8_t>> texture;
+  {
+    std::lock_guard lock(g_build_mutex);
+    stale = !g_kbm_texture || g_built_for != glyphs || g_built_from != g_original.get();
+    texture = g_kbm_texture;
   }
-  return g_kbm_texture;
-}
-
-bool KnownPhysical(const std::vector<Copy>& copies, u32 physical) {
-  return std::ranges::any_of(copies, [physical](const Copy& c) { return c.physical == physical; });
-}
-
-// One slice of the scan for copies of the sheet (the original or our sheet).
-void ScanStep(const std::shared_ptr<const std::vector<uint8_t>>& kbm) {
-  for (u32 n = 0; n < kPagesPerTick; ++n) {
-    if (g_scan_cursor >= kScanRanges[g_scan_range].end) {
-      if (++g_scan_range == std::size(kScanRanges)) {
-        // A pass is complete: keep what it found plus what is still verified.
-        for (Copy& found : g_pass_found) {
-          if (!KnownPhysical(g_copies, found.physical)) {
-            REXLOG_INFO("eatlead_glyphs: button sheet at {:08X} (physical {:08X})", found.address,
-                        found.physical);
-            g_copies.push_back(found);
-          }
-        }
-        g_pass_found.clear();
-        g_scan_range = 0;
-        g_scan_cursor = kScanRanges[0].start;
-        g_scanning = false;
-        g_frames_since_pass = 0;
-        if (g_copies.empty() && !g_logged_no_copy) {
-          g_logged_no_copy = true;
-          REXLOG_INFO("eatlead_glyphs: no copy of the button sheet in memory yet");
-        }
-        return;
-      }
-      g_scan_cursor = kScanRanges[g_scan_range].start;
-    }
-    const u32 address = g_scan_cursor;
-    g_scan_cursor += kPage;
-    const uint8_t* page = g_view->TryTranslateVirtual<const uint8_t*>(address);
-    if (!page) {
-      continue;
-    }
-    const bool original = std::memcmp(page, g_original.data(), 64) == 0;
-    const bool ours = kbm && std::memcmp(page, kbm->data(), 64) == 0;
-    if (!original && !ours) {
-      continue;
-    }
-    const u32 physical = PhysicalOf(address);
-    if (KnownPhysical(g_copies, physical) || KnownPhysical(g_pass_found, physical)) {
-      continue;
-    }
-    const std::span<const uint8_t> current = Readable(address, kReplacedBytes);
-    if (current.empty()) {
-      continue;
-    }
-    Copy copy{address, physical, nullptr};
-    if (Classify(current, g_original, kbm ? std::span<const uint8_t>(*kbm)
-                                          : std::span<const uint8_t>()) == Content::kWritten) {
-      copy.written = kbm;  // ours from before the copy was lost track of
-    }
-    if (copy.written || Classify(current, g_original, {}) == Content::kOriginal) {
-      g_pass_found.push_back(std::move(copy));
-    }
+  if (stale) {
+    StartBuild(glyphs, g_original);
   }
+  return texture;
 }
 
 // Right before a write: the first and last 4 KB still hold what the full compare found.
-bool StillHolds(u32 address, Content content, const Copy& copy) {
+bool StillHolds(const Copy& copy, Content content) {
   const std::vector<uint8_t>* expected =
-      content == Content::kOriginal ? &g_original : copy.written.get();
+      content == Content::kOriginal ? g_original.get() : copy.written.get();
   if (!expected) {
     return false;
   }
   constexpr u32 kEdge = 0x1000;
-  const std::span<const uint8_t> head = Readable(address, kEdge);
-  const std::span<const uint8_t> tail = Readable(address + kReplacedBytes - kEdge, kEdge);
+  const std::span<const uint8_t> head = Readable(copy.address, kEdge);
+  const std::span<const uint8_t> tail = Readable(copy.address + kReplacedBytes - kEdge, kEdge);
   return head.size() == kEdge && tail.size() == kEdge &&
          std::memcmp(head.data(), expected->data(), kEdge) == 0 &&
          std::memcmp(tail.data(), expected->data() + kReplacedBytes - kEdge, kEdge) == 0;
 }
 
-// Keeps every known copy holding `desired`, forgetting copies that no longer hold the sheet.
+// Keeps the texture holding `desired`; forgets it when it no longer holds the sheet.
 void Apply(const std::shared_ptr<const std::vector<uint8_t>>& desired) {
-  for (auto it = g_copies.begin(); it != g_copies.end();) {
-    const std::span<const uint8_t> current = Readable(it->address, kReplacedBytes);
-    const Content content =
-        current.empty() ? Content::kOther
-                        : Classify(current, g_original,
-                                   it->written ? std::span<const uint8_t>(*it->written)
-                                               : std::span<const uint8_t>());
-    if (content == Content::kOther) {
-      REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} is gone, scanning again",
-                  it->address);
-      it = g_copies.erase(it);
-      g_scanning = true;
-      continue;
-    }
-    if (ShouldWrite(content, current, *desired) && !StillHolds(it->address, content, *it)) {
-      // Something started writing the memory between the compare and now: leave it.
-      REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} changed under us, scanning again",
-                  it->address);
-      it = g_copies.erase(it);
-      g_scanning = true;
-      continue;
-    }
-    if (ShouldWrite(content, current, *desired)) {
-      auto written = g_memory->CopyTo(
-          it->address, std::as_bytes(std::span(desired->data(), kReplacedBytes)));
-      if (!written) {
-        REXLOG_WARN("eatlead_glyphs: cannot write the sheet at {:08X}: {}", it->address,
-                    written.error().message);
-        it = g_copies.erase(it);
-        continue;
-      }
-      it->written = desired;
-    }
-    ++it;
+  if (!g_copy || !desired) {
+    return;
   }
+  Copy& copy = *g_copy;
+  const std::span<const uint8_t> current = Readable(copy.address, kReplacedBytes);
+  const Content content =
+      current.empty() ? Content::kOther
+                      : Classify(current, *g_original,
+                                 copy.written ? std::span<const uint8_t>(*copy.written)
+                                              : std::span<const uint8_t>());
+  if (content == Content::kOther) {
+    REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} no longer holds the sheet", copy.address);
+    g_copy.reset();
+    return;
+  }
+  if (!ShouldWrite(content, current, *desired)) {
+    return;
+  }
+  if (!StillHolds(copy, content)) {
+    REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} changed under us", copy.address);
+    g_copy.reset();
+    return;
+  }
+  auto written =
+      g_memory->CopyTo(copy.address, std::as_bytes(std::span(desired->data(), kReplacedBytes)));
+  if (!written) {
+    REXLOG_WARN("eatlead_glyphs: cannot write the sheet at {:08X}: {}", copy.address,
+                written.error().message);
+    g_copy.reset();
+    return;
+  }
+  copy.written = desired;
+}
+
+// Follows the texture through the asset table; takes the original the first time.
+void Track(const std::shared_ptr<const std::vector<uint8_t>>& kbm) {
+  const u32 address = LocateSheet();
+  if (g_copy && g_copy->address == address) {
+    return;
+  }
+  if (g_copy) {
+    REXLOG_INFO("eatlead_glyphs: the button sheet moved from {:08X} to {:08X}", g_copy->address,
+                address);
+    g_copy.reset();
+  }
+  if (address == 0) {
+    if (!g_logged_missing) {
+      g_logged_missing = true;
+      REXLOG_INFO("eatlead_glyphs: the button sheet is not loaded yet");
+    }
+    return;
+  }
+  const std::span<const uint8_t> current = Readable(address, kTextureBytes);
+  if (current.empty()) {
+    return;
+  }
+  Copy copy{address, nullptr};
+  if (kbm && Classify(current, g_original ? *g_original : std::vector<uint8_t>(), *kbm) ==
+                 Content::kWritten) {
+    copy.written = kbm;  // ours from before (the address changed back)
+  } else if (!g_original || Classify(current, *g_original, {}) != Content::kOriginal) {
+    // The game's sheet, first seen (or reloaded with other bytes): it becomes the original.
+    std::vector<uint8_t> texture(current.begin(), current.end());
+    if (!LooksLikeTheSheet(texture)) {
+      REXLOG_WARN("eatlead_glyphs: the texture at {:08X} does not look like the button sheet",
+                  address);
+      return;
+    }
+    g_original = std::make_shared<const std::vector<uint8_t>>(std::move(texture));
+  }
+  g_copy = copy;
+  REXLOG_INFO("eatlead_glyphs: button sheet at {:08X} (asset {:04X})", address,
+              g_asset_index.value_or(0));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -438,6 +428,23 @@ std::array<u8, kOpKeyBytes> OpBytes(u8* base, u32 op) {
   return bytes;
 }
 
+// The game's Hide ops do not name their dialog ("<Initiator>.Hide("), so the Controller Layout screen
+// counts as closed on the inputs that leave it (B, BACK, START, as the game sees them after the
+// keyboard is merged in) or when another dialog is shown.
+uint16_t g_previous_buttons = 0;  // polling thread
+
+void LayoutPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
+  if (user != 0 || !connected) {
+    return;
+  }
+  constexpr uint16_t kLeave = 0x2000 /* B */ | 0x0020 /* BACK */ | 0x0010 /* START */;
+  const uint16_t pressed = static_cast<uint16_t>(pad.buttons & ~g_previous_buttons);
+  g_previous_buttons = pad.buttons;
+  if ((pressed & kLeave) && g_layout_shown.exchange(false)) {
+    REXLOG_INFO("eatlead_glyphs: Controller Layout left (button {:04X})", pressed & kLeave);
+  }
+}
+
 bool IsLayoutOp(PPCContext& ctx, u8* base, u32 op, const char* what) {
   {
     std::lock_guard lock(g_op_mutex);
@@ -468,9 +475,10 @@ void InitUi(rex::ui::IUISystem& ui) {
 }
 
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
+  // After the keyboard and mouse filter (added in OnInit), so Esc / Backspace count as START / BACK.
+  pad::AddFilter(LayoutPadFilter);
   g_memory = &title.GetGuestMemory();
   g_view.emplace(g_memory->GetView());
-  g_original = ReadOriginal(title.GetFileSystem());
   const std::filesystem::path font = FindFont();
   if (!font.empty()) {
     g_font_ttf = ReadHostFile(font);
@@ -481,8 +489,7 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   }
   REXLOG_INFO("eatlead_glyphs: key label font {}",
               g_font_ttf.empty() ? std::string("built-in pixel font") : font.string());
-  g_original_shared = std::make_shared<const std::vector<uint8_t>>(g_original);
-  g_ready = !g_original.empty();
+  g_ready = true;
   return {};
 }
 
@@ -493,45 +500,30 @@ void Tick() {
   ++g_frame;
   const bool want = kbm::Settings().prompt_icons.Get() && kbm::PromptsWantKbm();
   UpdatePanel(want);
+  const bool changed = want != g_last_want;
 
-  // Keep a keyboard and mouse sheet built for the current bindings (checked twice a second).
-  if (g_frame % 30 == 1) {
-    const GlyphSet glyphs = kbm::CurrentGlyphSet();
-    if (!g_requested_valid || glyphs != g_requested) {
-      g_requested = glyphs;
-      g_requested_valid = true;
-    }
-    GlyphSet built_for{};
-    if (!BuiltTexture(&built_for) || built_for != g_requested) {
-      StartBuild(g_requested);
-    }
-  }
-  const auto kbm_texture = BuiltTexture(nullptr);
-
-  // Find the copies: continuously until one is found, then a fresh pass every ~10 s so a texture
-  // that a level load re-created somewhere else is picked up too.
-  if (!g_scanning && ++g_frames_since_pass >= kRescanFrames) {
-    g_scanning = true;
-  }
-  // Nothing to look for while prompts stay on the pad and nothing of ours is in memory.
-  const bool any_written = std::ranges::any_of(g_copies, [](const Copy& c) { return c.written != nullptr; });
-  if ((want || any_written) && (g_scanning || g_copies.empty())) {
-    g_scanning = true;
-    ScanStep(kbm_texture);
-  }
-
-  if (want != g_last_want || g_frame % kVerifyFrames == 0) {
-    if (want && kbm_texture) {
-      Apply(kbm_texture);
-    } else if (!want) {
-      Apply(g_original_shared);
-    }
-    if (want != g_last_want) {
-      REXLOG_INFO("eatlead_glyphs: prompts show {} ({} copies)",
-                  want ? "keyboard and mouse" : "the pad", g_copies.size());
-    }
+  // Nothing to do while prompts stay on the pad and nothing of ours is in memory.
+  if (!want && !(g_copy && g_copy->written)) {
     g_last_want = want;
+    return;
   }
+  std::shared_ptr<const std::vector<uint8_t>> kbm_texture;
+  if (g_original) {
+    kbm_texture = CurrentKbmTexture(kbm::CurrentGlyphSet());
+  }
+  if (changed || g_frame % kLookupFrames == 0 || !g_copy) {
+    if (changed || g_frame % kLookupFrames == 0) {
+      Track(kbm_texture);
+    }
+  }
+  if (g_copy && (changed || g_frame % kVerifyFrames == 0)) {
+    Apply(want ? kbm_texture : g_original);
+  }
+  if (changed) {
+    REXLOG_INFO("eatlead_glyphs: prompts show {}{}", want ? "keyboard and mouse" : "the pad",
+                g_copy ? "" : " (sheet not found yet)");
+  }
+  g_last_want = want;
 }
 
 }  // namespace eatlead::glyphs
@@ -540,9 +532,8 @@ using namespace eatlead::glyphs;
 
 // gcDoUIShowDialog::Execute / gcDoUIHideDialog::Execute: notice the Controller Layout screen.
 REX_HOOK_RAW(sub_82259630) {
-  if (IsLayoutOp(ctx, base, ctx.r3.u32, "show")) {
-    g_layout_shown.store(true);
-  }
+  // Showing the layout opens the panel; showing anything else closes it.
+  g_layout_shown.store(IsLayoutOp(ctx, base, ctx.r3.u32, "show"));
   __imp__sub_82259630(ctx, base);
 }
 

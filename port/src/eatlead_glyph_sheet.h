@@ -19,7 +19,9 @@
 namespace eatlead::glyphs {
 
 inline constexpr int kSheetSize = 256;
-// The texture block: mips 256, 128, 64 and 32, then a packed tail (16 and smaller) left as it is.
+// The texture block as it sits in guest memory (the port reads it there, through the texture's
+// fetch constant): mips 256, 128, 64 and 32, then a packed tail (16 and
+// smaller) left as it is. Texels are A, B, G, R bytes, Xenos 2D tiled.
 inline constexpr uint32_t kMipOffsets[] = {0x0, 0x40000, 0x50000, 0x54000};
 inline constexpr int kMipSizes[] = {256, 128, 64, 32};
 inline constexpr uint32_t kTextureBytes = 0x56000;

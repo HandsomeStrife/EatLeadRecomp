@@ -9,6 +9,7 @@
 
 #include "eatlead_glyph_sheet.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -116,8 +117,8 @@ void TestRoundTrip() {
   one.rgba[3] = 0x44;  // A
   const std::vector<uint8_t> t1 = EncodeTexture(one, original);
   const uint32_t o = TiledOffset(0, 0, 256);
-  Check(t1[o] == 0x33 && t1[o + 1] == 0x44 && t1[o + 2] == 0x11 && t1[o + 3] == 0x22,
-        "texel bytes are B, A, R, G");
+  Check(t1[o] == 0x44 && t1[o + 1] == 0x33 && t1[o + 2] == 0x22 && t1[o + 3] == 0x11,
+        "texel bytes are A, B, G, R");
   // Mips are filled: the 128 level of a uniform image is that colour.
   Image flat{kSheetSize, kSheetSize, std::vector<uint8_t>(kSheetSize * kSheetSize * 4)};
   for (size_t i = 0; i < flat.rgba.size(); i += 4) {
@@ -128,10 +129,10 @@ void TestRoundTrip() {
   }
   const std::vector<uint8_t> t2 = EncodeTexture(flat, original);
   const uint32_t m = 0x40000 + TiledOffset(5, 7, 128);
-  Check(t2[m] == 50 && t2[m + 1] == 255 && t2[m + 2] == 200 && t2[m + 3] == 100,
+  Check(t2[m] == 255 && t2[m + 1] == 50 && t2[m + 2] == 100 && t2[m + 3] == 200,
         "128 mip is written");
   const uint32_t m32 = 0x54000 + TiledOffset(31, 31, 32);
-  Check(t2[m32 + 1] == 255, "32 mip is written");
+  Check(t2[m32] == 255, "32 mip is written");
 }
 
 void TestWriteGuard() {
@@ -249,14 +250,20 @@ void WriteTga(const std::string& path, const Image& image) {
   }
 }
 
-// The sheet's texel block inside the .gam: after the "ui_x360buttons" record name (as the port
-// finds it at run time, eatlead_glyphs.cpp).
+// For the preview only: the sheet's texels from the .gam, in the form they take in guest memory
+// (0x5E after the "ui_x360buttons" record name, each 32-bit word byte swapped). The port itself
+// takes the sheet from memory (eatlead_glyphs.cpp), never from the disc.
 std::vector<uint8_t> TextureFromGam(const std::string& path) {
   const std::vector<uint8_t> gam = ReadFile(path);
   static const char kName[] = "ui_x360buttons";
-  for (size_t i = 0; i + sizeof(kName) + 0x60 + kTextureBytes < gam.size() && i < (8u << 20); ++i) {
+  for (size_t i = 0; i + sizeof(kName) + 0x5E + kTextureBytes < gam.size() && i < (8u << 20); ++i) {
     if (std::memcmp(&gam[i], kName, sizeof(kName)) == 0) {
-      return std::vector<uint8_t>(gam.begin() + i + 0x60, gam.begin() + i + 0x60 + kTextureBytes);
+      std::vector<uint8_t> t(gam.begin() + i + 0x5E, gam.begin() + i + 0x5E + kTextureBytes);
+      for (size_t k = 0; k + 4 <= t.size(); k += 4) {
+        std::swap(t[k], t[k + 3]);
+        std::swap(t[k + 1], t[k + 2]);
+      }
+      return t;
     }
   }
   return {};

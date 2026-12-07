@@ -37,6 +37,11 @@ class EatleadApp : public rex::app::TitleApp {
     return eatlead::quit::OnTitleLaunch(title);
   }
 
+  void OnShutdown() override {
+    eatlead::kbm::Shutdown();
+    TitleApp::OnShutdown();
+  }
+
   // Close straight away only when the player chose our quit item; anything else gets the stock
   // "Title exited" prompt.
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
