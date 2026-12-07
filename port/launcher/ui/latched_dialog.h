@@ -50,6 +50,10 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   std::atomic<int> suppress_frames_{0};
 };
 
+/** The wizard's size factor for this frame (1 at 720 lines), and its normal text scale. */
+float UiScale();
+float BaseFontScale();
+
 /** Shared text helpers. */
 void Heading(const char* text);
 void Wrapped(const std::string& text);

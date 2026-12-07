@@ -13,13 +13,20 @@ namespace eatlead::launcher {
 namespace {
 
 constexpr float kPanelWidth = 760.0f;
+constexpr float kBaseFontScale = 1.15f;
+// The wizard is laid out for a 720-line window and grows with the window, so the text stays
+// readable at 1080p and 4K (the built-in font is small).
+float g_ui_scale = 1.0f;
 
 }  // namespace
 
+float UiScale() { return g_ui_scale; }
+float BaseFontScale() { return kBaseFontScale * g_ui_scale; }
+
 void Heading(const char* text) {
-  ImGui::SetWindowFontScale(1.6f);
+  ImGui::SetWindowFontScale(1.6f * g_ui_scale);
   ImGui::TextUnformatted(text);
-  ImGui::SetWindowFontScale(1.15f);
+  ImGui::SetWindowFontScale(BaseFontScale());
   ImGui::Separator();
   ImGui::Spacing();
 }
@@ -63,17 +70,18 @@ void LatchedDialog::BeginLatchedFrame(ImGuiIO& io) {
 }
 
 float LatchedDialog::BeginPanel(ImGuiIO& io, const char* id) {
+  g_ui_scale = std::clamp(io.DisplaySize.y / 720.0f, 1.0f, 3.0f);
   ImGui::SetNextWindowPos(ImVec2(0, 0));
   ImGui::SetNextWindowSize(io.DisplaySize);
   ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.07f, 0.08f, 1.0f));
   ImGui::Begin(id, nullptr,
                ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
-  const float width = std::min(kPanelWidth, io.DisplaySize.x - 32.0f);
+  const float width = std::min(kPanelWidth * g_ui_scale, io.DisplaySize.x - 32.0f);
   ImGui::SetCursorPos(
       ImVec2((io.DisplaySize.x - width) * 0.5f, std::max(24.0f, io.DisplaySize.y * 0.08f)));
   ImGui::BeginChild("##panel", ImVec2(width, 0), ImGuiChildFlags_AutoResizeY);
-  ImGui::SetWindowFontScale(1.15f);
+  ImGui::SetWindowFontScale(BaseFontScale());
   ImGui::PushTextWrapPos(0.0f);
   return width;
 }
@@ -107,7 +115,7 @@ void LatchedDialog::SuppressLatchedClicks() {
 
 bool LatchedDialog::Button(const char* label, bool enabled) {
   ImGui::BeginDisabled(!enabled);
-  const bool pressed = Clicked(ImGui::Button(label, ImVec2(0, 34))) && enabled;
+  const bool pressed = Clicked(ImGui::Button(label, ImVec2(0, 34 * g_ui_scale))) && enabled;
   ImGui::EndDisabled();
   return pressed;
 }

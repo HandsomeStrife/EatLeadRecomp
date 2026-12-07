@@ -29,7 +29,7 @@ void Good(const std::string& text) {
 void FileList(const char* title, const std::vector<std::string>& files) {
   if (files.empty()) return;
   ImGui::Text("%s (%zu):", title, files.size());
-  ImGui::BeginChild(title, ImVec2(0, 110), ImGuiChildFlags_Borders);
+  ImGui::BeginChild(title, ImVec2(0, 110 * UiScale()), ImGuiChildFlags_Borders);
   for (const std::string& file : files) ImGui::TextUnformatted(file.c_str());
   ImGui::EndChild();
 }
@@ -75,12 +75,13 @@ void WizardDialog::ApplyPick(PickRequest request, const fs::path& path) {
 }
 
 bool WizardDialog::BigButton(const char* label, bool enabled) {
-  ImGui::SetWindowFontScale(1.4f);
+  const float scale = UiScale();
+  ImGui::SetWindowFontScale(1.4f * scale);
   ImGui::BeginDisabled(!enabled);
-  const float width = std::max(220.0f, ImGui::CalcTextSize(label).x + 48.0f);
-  const bool pressed = Clicked(ImGui::Button(label, ImVec2(width, kBigButtonHeight))) && enabled;
+  const float width = std::max(220.0f * scale, ImGui::CalcTextSize(label).x + 48.0f * scale);
+  const bool pressed = Clicked(ImGui::Button(label, ImVec2(width, kBigButtonHeight * scale))) && enabled;
   ImGui::EndDisabled();
-  ImGui::SetWindowFontScale(1.15f);
+  ImGui::SetWindowFontScale(BaseFontScale());
   return pressed;
 }
 
@@ -144,7 +145,7 @@ void WizardDialog::DrawFooter() {
 
 void WizardDialog::DrawPathEntry(const char* label, PickRequest kind) {
   ImGui::TextDisabled("%s", label);
-  ImGui::SetNextItemWidth(-120.0f);
+  ImGui::SetNextItemWidth(-120.0f * UiScale());
   const bool focused_before = text_focused_;
   ImGui::PushID(static_cast<int>(kind));
   bool entered = ImGui::InputText("##typed_path", typed_path_.data(), typed_path_.size(),
@@ -154,7 +155,7 @@ void WizardDialog::DrawPathEntry(const char* label, PickRequest kind) {
   entered = entered || (EnterThisFrame() && (focused_before || text_focused_));
   if (Clicked(false)) ImGui::SetKeyboardFocusHere(-1);
   ImGui::SameLine();
-  if ((Clicked(ImGui::Button("Use", ImVec2(110, 0))) || entered) && typed_path_[0]) {
+  if ((Clicked(ImGui::Button("Use", ImVec2(110 * UiScale(), 0))) || entered) && typed_path_[0]) {
     const fs::path path = PathFromUtf8(typed_path_.data());
     if (kind == PickRequest::kTarget) {
       model_.SetTargetChoice(path);
@@ -283,9 +284,9 @@ void WizardDialog::DrawInstalling() {
                   : "This takes about a minute.");
   const uint64_t total = std::max<uint64_t>(1, job->BytesTotal());
   const float fraction = static_cast<float>(double(job->BytesDone()) / double(total));
-  ImGui::SetWindowFontScale(1.4f);
-  ImGui::ProgressBar(fraction, ImVec2(-1, 40), std::format("{:.0f}%", fraction * 100.0f).c_str());
-  ImGui::SetWindowFontScale(1.15f);
+  ImGui::SetWindowFontScale(1.4f * UiScale());
+  ImGui::ProgressBar(fraction, ImVec2(-1, 40 * UiScale()), std::format("{:.0f}%", fraction * 100.0f).c_str());
+  ImGui::SetWindowFontScale(BaseFontScale());
   ImGui::TextDisabled("%s of %s", Gb(job->BytesDone()).c_str(), Gb(job->BytesTotal()).c_str());
   ImGui::Spacing();
   if (!confirm_cancel_) {

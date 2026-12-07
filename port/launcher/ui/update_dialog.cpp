@@ -66,7 +66,7 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
       if (!notes_.empty()) {
         ImGui::Spacing();
         ImGui::TextDisabled("What's new");
-        ImGui::BeginChild("##notes", ImVec2(0, 220), ImGuiChildFlags_Borders);
+        ImGui::BeginChild("##notes", ImVec2(0, 220 * UiScale()), ImGuiChildFlags_Borders);
         ImGui::TextWrapped("%s", notes_.c_str());
         ImGui::EndChild();
       }
@@ -85,7 +85,7 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
       Heading("Updating");
       const float fraction = total_ ? static_cast<float>(double(done_) / double(total_)) : -1.0f *
                                           static_cast<float>(ImGui::GetTime());
-      ImGui::ProgressBar(fraction, ImVec2(-1, 28), total_ ? std::format("{:.0f}%", fraction * 100).c_str() : "");
+      ImGui::ProgressBar(fraction, ImVec2(-1, 28 * UiScale()), total_ ? std::format("{:.0f}%", fraction * 100).c_str() : "");
       Wrapped(status_);
       break;
     }
