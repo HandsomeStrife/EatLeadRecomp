@@ -17,12 +17,14 @@
 
 #include <imgui.h>
 
+#include <rex/kernel/heap.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory/mapped_ptr.h>
 #include <rex/ppc/midasm.h>
 #include <rex/ui/ui_system.h>
 
+#include "eatlead_cutscenes_logic.h"
 #include "eatlead_settings.h"
 
 namespace eatlead::cutscenes {
@@ -42,41 +44,21 @@ constexpr u32 kActivePad = 0x82419364;        // i32, -1 when none
 
 // XINPUT_STATE in guest memory: u32 dwPacketNumber, then u16 wButtons.
 constexpr u32 kXInputButtons = 4;
-constexpr u16 kButtonB = 0x2000;
-constexpr u16 kButtonY = 0x8000;
-constexpr u16 kButtonsAny = 0xF3FF;
 
-// Polls we hold B down for to close the pause menu. The menu acts on the press, the release follows.
-constexpr int kCloseMenuPolls = 2;
-// The world tick stops running while a modal menu has its own loop. Gaps longer than this count as
-// paused.
-constexpr auto kWorldTickGap = std::chrono::milliseconds(150);
-constexpr auto kCloseMenuTimeout = std::chrono::seconds(2);
-// CinematicSkip waits until 1.5 s into the cutscene, so a pending skip lives a little longer.
-constexpr auto kSkipPendingTimeout = std::chrono::seconds(3);
-constexpr auto kHintDuration = std::chrono::seconds(4);
+// A movie frame within this window means PlayMovie's loop is running.
+constexpr auto kMovieWindow = std::chrono::milliseconds(150);
 constexpr auto kMoviePromptDelay = std::chrono::milliseconds(1500);
 constexpr auto kMoviePromptLinger = std::chrono::milliseconds(250);
 
-enum class SkipState { kIdle, kClosingMenu, kSkipPending };
-
-enum class Prompt : int { kNone, kPauseThenY, kYInPause, kStartSkips, kMovieSkip };
-
-// Guest main thread only.
-SkipState g_state = SkipState::kIdle;
-Clock::time_point g_state_since{};
-bool g_paused = false;
-bool g_was_in_cutscene = false;
-u16 g_last_buttons = 0;
-int g_close_menu_polls = 0;
-Clock::time_point g_hint_until{};
+// Guest main thread only (the world tick, the pad poll and CinematicSkip all run on it).
+SkipMachine g_machine;
 Clock::time_point g_movie_started{};
 bool g_movie_skippable = false;
+bool g_logged_bad_index = false;
 
 // Shared with the UI thread.
 std::atomic<int> g_prompt{static_cast<int>(Prompt::kNone)};
 std::atomic<Clock::rep> g_prompt_until{0};
-std::atomic<Clock::rep> g_last_world_tick{0};
 std::atomic<Clock::rep> g_last_movie_frame{0};
 
 struct HookCounts {
@@ -101,17 +83,49 @@ u8 Load8(u8* base, u32 addr) {
   return *rex::memory::GuestPtr<const u8*>(base, addr);
 }
 
-// The running cinematic's manager, 0 when no in-engine cutscene plays.
+// True when [addr, addr + size) is committed, readable guest memory.
+bool Readable(u32 addr, u32 size) {
+  auto* space = rex::kernel::ThreadState::Get()->GetAddressSpace();
+  for (u32 page : {addr, addr + size - 1}) {
+    rex::kernel::BaseHeap* heap = space->LookupHeap(page);
+    u32 protect = 0;
+    u32 state = 0;
+    if (!heap || !heap->QueryProtect(page, &protect, &state) ||
+        !(state & rex::kernel::kMemoryAllocationCommit) ||
+        !(protect & rex::kernel::kMemoryProtectRead)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The running cinematic's manager, 0 when no in-engine cutscene plays. The pointer is checked before
+// it is read, because this runs on every frame, level unloads included.
 u32 ActiveCineManager(u8* base) {
   const u32 index = Load32(base, kCineManagerIndex);
   if (index > 1) {
+    if (!g_logged_bad_index) {
+      g_logged_bad_index = true;
+      REXLOG_WARN("eatlead: cutscenes: unexpected cine manager index {}", index);
+    }
     return 0;
   }
   const u32 manager = Load32(base, kCineManagers + index * 4);
-  if (manager == 0 || Load32(base, manager + kCineController) == 0) {
+  if (manager == 0 || !Readable(manager, kCineController + 4) ||
+      Load32(base, manager + kCineController) == 0) {
     return 0;
   }
   return manager;
+}
+
+int64_t NowMs(Clock::time_point now) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+}
+
+void LogTransition() {
+  if (const char* why = g_machine.TakeTransition()) {
+    REXLOG_INFO("eatlead: cutscenes: {} -> state {}", why, static_cast<int>(g_machine.state()));
+  }
 }
 
 u32 ActivePad(u8* base) {
@@ -126,12 +140,6 @@ bool Recent(const std::atomic<Clock::rep>& stamp, Clock::time_point now, Clock::
 void ShowPrompt(Prompt prompt, Clock::time_point until) {
   g_prompt = static_cast<int>(prompt);
   g_prompt_until = until.time_since_epoch().count();
-}
-
-void SetState(SkipState state, Clock::time_point now, const char* why) {
-  g_state = state;
-  g_state_since = now;
-  REXLOG_INFO("eatlead: cutscenes: {} -> state {}", why, static_cast<int>(state));
 }
 
 void MaybeLogCounts(Clock::time_point now) {
@@ -208,90 +216,50 @@ using namespace eatlead::cutscenes;
 REX_MIDASM_HOOK(EatleadCutsceneWorldTick, (u32 paused)) {
   ++g_counts.world_tick;
   const Clock::time_point now = Clock::now();
-  g_last_world_tick = now.time_since_epoch().count();
-  g_paused = (paused & 0xFF) != 0;
   MaybeLogCounts(now);
-  if (!Enabled()) {
-    return;
-  }
-  u8* base = Membase();
-  const bool in_cutscene = ActiveCineManager(base) != 0;
-  if (g_state == SkipState::kClosingMenu) {
-    if (!g_paused) {
-      SetState(SkipState::kSkipPending, now, "pause menu closed");
-    } else if (now - g_state_since > kCloseMenuTimeout) {
-      SetState(SkipState::kIdle, now, "pause menu did not close, gave up");
-    }
-  } else if (g_state == SkipState::kSkipPending) {
-    if (!in_cutscene) {
-      SetState(SkipState::kIdle, now, "cutscene ended before the skip");
-    } else if (now - g_state_since > kSkipPendingTimeout) {
-      SetState(SkipState::kIdle, now, "skip did not start, gave up");
-    }
-  }
+  const bool enabled = Enabled();
+  const bool in_cutscene = enabled && ActiveCineManager(Membase()) != 0;
+  g_machine.OnWorldTick(NowMs(now), enabled, (paused & 0xFF) != 0, in_cutscene);
+  LogTransition();
 }
 REX_MIDASM_AT(EatleadCutsceneWorldTick, 0x8225E068, before, r11);
 
-// PollAllPads 0x820AE700, right after XInputGetState filled the state at r29 for user r30. Watches
+// PollAllPads 0x820AE700, right after XInputGetState filled the state at r29 for user r30 (and after
+// eatlead_pad_inject added any synthetic press, one instruction earlier). Watches
 // for Y in a paused cutscene and presses B to close the menu. Runs in every loop that reads pads,
 // including modal menu loops.
 REX_MIDASM_HOOK(EatleadCutscenePadPoll, (u32 state, u32 user)) {
   ++g_counts.pad_poll;
-  if (!Enabled()) {
-    return;
-  }
   u8* base = Membase();
   if (user != ActivePad(base)) {
     return;
   }
   u8* buttons_ptr = rex::memory::GuestPtr<u8*>(base, state + kXInputButtons);
-  u16 buttons = static_cast<u16>(buttons_ptr[0] << 8 | buttons_ptr[1]);
-  const u16 pressed = buttons & ~g_last_buttons;
-  g_last_buttons = buttons;
-
+  const u16 buttons = static_cast<u16>(buttons_ptr[0] << 8 | buttons_ptr[1]);
   const Clock::time_point now = Clock::now();
-  if (Recent(g_last_movie_frame, now, kWorldTickGap)) {
-    return;  // a movie is playing: PlayMovie handles its own skip
+  const bool enabled = Enabled();
+  const bool movie = Recent(g_last_movie_frame, now, kMovieWindow);
+  const u32 manager = enabled && !movie ? ActiveCineManager(base) : 0;
+  const bool retail_skippable = manager != 0 && Load8(base, manager + kCineSkippable) != 0;
+  const PollResult result =
+      g_machine.OnPadPoll(NowMs(now), enabled, manager != 0, retail_skippable, movie, buttons);
+  LogTransition();
+  if (result.inject) {
+    const u16 injected = buttons | result.inject;
+    buttons_ptr[0] = static_cast<u8>(injected >> 8);
+    buttons_ptr[1] = static_cast<u8>(injected);
   }
-  const u32 manager = ActiveCineManager(base);
-  const bool in_cutscene = manager != 0;
-  if (in_cutscene && !g_was_in_cutscene) {
-    g_hint_until = now + kHintDuration;
-  }
-  g_was_in_cutscene = in_cutscene;
-  if (!in_cutscene) {
-    g_close_menu_polls = 0;  // never carry a B press into gameplay or the next cutscene
-    return;
-  }
-  const bool retail_skippable = Load8(base, manager + kCineSkippable) != 0;
-  const bool paused = g_paused || !Recent(g_last_world_tick, now, kWorldTickGap);
-
-  if (g_close_menu_polls > 0) {
-    --g_close_menu_polls;
-    buttons |= kButtonB;
-    buttons_ptr[0] = static_cast<u8>(buttons >> 8);
-    buttons_ptr[1] = static_cast<u8>(buttons);
-  } else if (paused && g_state == SkipState::kIdle && (pressed & kButtonY)) {
-    g_close_menu_polls = kCloseMenuPolls;
-    SetState(SkipState::kClosingMenu, now, "Y in the pause menu");
-  }
-
-  if (pressed & kButtonsAny) {
-    g_hint_until = now + kHintDuration;
-  }
-  if (paused && g_state == SkipState::kIdle) {
-    ShowPrompt(Prompt::kYInPause, now + kWorldTickGap);
-  } else if (!paused && now < g_hint_until) {
-    ShowPrompt(retail_skippable ? Prompt::kStartSkips : Prompt::kPauseThenY, g_hint_until);
+  if (result.show_prompt) {
+    ShowPrompt(result.prompt, Clock::time_point(std::chrono::milliseconds(result.prompt_until_ms)));
   }
 }
-REX_MIDASM_AT(EatleadCutscenePadPoll, 0x820AE72C, before, r29, r30);
+REX_MIDASM_AT(EatleadCutscenePadPoll, 0x820AE730, before, r29, r30);
 
 // CinematicSkip 0x8225F3A8, the per-cinematic "skippable" byte. Opened only for a skip we requested,
 // so START keeps opening the pause menu.
 REX_MIDASM_HOOK(EatleadCutsceneSkippableGate, (PPCRegister& skippable)) {
   ++g_counts.skippable_gate;
-  if (Enabled() && g_state == SkipState::kSkipPending) {
+  if (g_machine.ForceSkip(Enabled())) {
     skippable.u64 = 1;
   }
 }
@@ -300,7 +268,7 @@ REX_MIDASM_AT(EatleadCutsceneSkippableGate, 0x8225F434, before, r11);
 // CinematicSkip: the skip input (START just pressed, or a dev-kit keyboard key).
 REX_MIDASM_HOOK(EatleadCutsceneSkipTrigger, (PPCRegister& triggered)) {
   ++g_counts.skip_trigger;
-  if (Enabled() && g_state == SkipState::kSkipPending) {
+  if (g_machine.ForceSkip(Enabled())) {
     triggered.u64 = 1;
   }
 }
@@ -311,10 +279,9 @@ REX_MIDASM_HOOK(EatleadCutsceneSkipStarted, (u32 controller)) {
   ++g_counts.skip_started;
   const Clock::time_point now = Clock::now();
   REXLOG_INFO("eatlead: cutscenes: skipping cinematic {:08X} ({})", controller,
-              g_state == SkipState::kSkipPending ? "Y" : "retail START");
-  if (g_state != SkipState::kIdle) {
-    SetState(SkipState::kIdle, now, "skip started");
-  }
+              g_machine.state() == SkipState::kSkipPending ? "Y" : "retail START");
+  g_machine.OnSkipStarted(NowMs(now));
+  LogTransition();
   ShowPrompt(Prompt::kNone, now);
 }
 REX_MIDASM_AT(EatleadCutsceneSkipStarted, 0x8225F520, before, r31);
