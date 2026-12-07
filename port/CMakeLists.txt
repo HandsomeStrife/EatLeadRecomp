@@ -30,3 +30,7 @@ endif ()
 
 rexglue_setup_target(eatlead)
 target_link_libraries(eatlead PRIVATE eatlead_common)
+
+# Install wizard and updater (port/launcher).
+add_subdirectory(launcher)
+target_link_libraries(eatlead PRIVATE eatlead_launcher_ui)
