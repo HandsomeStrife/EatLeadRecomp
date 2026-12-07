@@ -1,0 +1,102 @@
+// eatlead launcher - latched full-window dialog
+
+#include "latched_dialog.h"
+
+#include <algorithm>
+#include <string>
+
+#include <imgui.h>
+
+namespace eatlead::launcher {
+
+namespace {
+
+constexpr float kPanelWidth = 760.0f;
+
+}  // namespace
+
+void Heading(const char* text) {
+  ImGui::SetWindowFontScale(1.6f);
+  ImGui::TextUnformatted(text);
+  ImGui::SetWindowFontScale(1.15f);
+  ImGui::Separator();
+  ImGui::Spacing();
+}
+
+void Wrapped(const std::string& text) {
+  if (!text.empty()) ImGui::TextWrapped("%s", text.c_str());
+}
+
+void Warning(const std::string& text) {
+  if (text.empty()) return;
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.72f, 0.3f, 1.0f));
+  ImGui::TextWrapped("%s", text.c_str());
+  ImGui::PopStyleColor();
+}
+
+void LatchedDialog::OnInputEvent(rex::InputEvent& event) {
+  // While the pointer is over the dialog the SDK holds back button-down from listeners, but
+  // button-up always arrives. If no frame saw the button held since the last release, ImGui
+  // missed the whole click.
+  if (event.type == rex::InputEvent::Type::kButtonUp && event.button == rex::MouseButton::kLeft &&
+      !saw_down_.exchange(false)) {
+    missed_click_ = true;
+  }
+  // Key-up also always arrives; Enter's down/up pair can land in one frame.
+  if (event.type == rex::InputEvent::Type::kKeyUp && event.key == rex::VirtualKey::kReturn) {
+    enter_released_ = true;
+  }
+}
+
+void LatchedDialog::BeginLatchedFrame(ImGuiIO& io) {
+  if (io.MouseDown[0]) saw_down_ = true;
+  // At ten frames a second, ImGui's default of one queued key per frame makes typing crawl.
+  io.ConfigInputTrickleEventQueue = false;
+  click_this_frame_ = missed_click_.exchange(false);
+  enter_this_frame_ = enter_released_.exchange(false);
+}
+
+float LatchedDialog::BeginPanel(ImGuiIO& io, const char* id) {
+  ImGui::SetNextWindowPos(ImVec2(0, 0));
+  ImGui::SetNextWindowSize(io.DisplaySize);
+  ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.07f, 0.08f, 1.0f));
+  ImGui::Begin(id, nullptr,
+               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+  const float width = std::min(kPanelWidth, io.DisplaySize.x - 32.0f);
+  ImGui::SetCursorPos(
+      ImVec2((io.DisplaySize.x - width) * 0.5f, std::max(24.0f, io.DisplaySize.y * 0.08f)));
+  ImGui::BeginChild("##panel", ImVec2(width, 0), ImGuiChildFlags_AutoResizeY);
+  ImGui::SetWindowFontScale(1.15f);
+  ImGui::PushTextWrapPos(0.0f);
+  return width;
+}
+
+void LatchedDialog::EndPanel() {
+  ImGui::PopTextWrapPos();
+  ImGui::EndChild();
+  ImGui::End();
+  ImGui::PopStyleColor();
+}
+
+bool LatchedDialog::Clicked(bool imgui_clicked) {
+  if (imgui_clicked) return true;
+  if (click_this_frame_ && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)) {
+    click_this_frame_ = false;
+    return true;
+  }
+  return false;
+}
+
+bool LatchedDialog::Button(const char* label, bool enabled) {
+  ImGui::BeginDisabled(!enabled);
+  const bool pressed = Clicked(ImGui::Button(label, ImVec2(0, 34))) && enabled;
+  ImGui::EndDisabled();
+  return pressed;
+}
+
+bool LatchedDialog::Radio(const char* label, bool active) {
+  return Clicked(ImGui::RadioButton(label, active));
+}
+
+}  // namespace eatlead::launcher

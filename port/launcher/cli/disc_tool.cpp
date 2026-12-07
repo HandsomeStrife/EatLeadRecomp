@@ -12,6 +12,7 @@
 #include "core/install_job.h"
 #include "core/install_state.h"
 #include "core/probe.h"
+#include "updater/minisign.h"
 
 using namespace eatlead::launcher;
 
@@ -25,7 +26,8 @@ int Usage() {
       "  eatlead-disc-tool probe <iso|folder>                     identify against the built-in manifest\n"
       "  eatlead-disc-tool install <iso|folder> <target>          copy and verify (resumable)\n"
       "  eatlead-disc-tool verify <iso|folder>                    hash in place\n"
-      "  eatlead-disc-tool check <install.toml>                   the startup check\n",
+      "  eatlead-disc-tool check <install.toml>                   the startup check\n"
+      "  eatlead-disc-tool verify-sig <key.pub> <file> <file.minisig>  check a minisign signature\n",
       stderr);
   return 2;
 }
@@ -153,6 +155,28 @@ int Check(const fs::path& record_path) {
   return health.health == InstallHealth::kOk ? 0 : 1;
 }
 
+int VerifySignature(const fs::path& key_path, const fs::path& file, const fs::path& signature) {
+  auto key_text = ReadTextFile(key_path, 1 << 16);
+  auto data = ReadWholeFile(file, 1ull << 31);
+  auto sig = ReadTextFile(signature, 1 << 16);
+  if (!key_text || !data || !sig) {
+    std::fprintf(stderr, "error: can't read the inputs\n");
+    return 1;
+  }
+  auto key = MinisignPublicKey::Parse(*key_text);
+  if (!key) {
+    std::fprintf(stderr, "error: %s\n", key.error().c_str());
+    return 1;
+  }
+  auto result = MinisignVerify(*key, *data, *sig);
+  if (!result) {
+    std::fprintf(stderr, "BAD: %s\n", result.error().c_str());
+    return 1;
+  }
+  std::printf("OK, trusted comment: %s\n", result->trusted_comment.c_str());
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -168,5 +192,6 @@ int main(int argc, char** argv) {
   }
   if (command == "verify") return Install(path, nullptr);
   if (command == "check") return Check(path);
+  if (command == "verify-sig" && argc == 5) return VerifySignature(path, PathFromUtf8(argv[3]), PathFromUtf8(argv[4]));
   return Usage();
 }

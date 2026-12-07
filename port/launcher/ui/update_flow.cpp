@@ -1,0 +1,230 @@
+// eatlead launcher - updater startup flow
+
+#include "update_flow.h"
+
+#include <chrono>
+#include <format>
+
+#include <rex/logging/log_category.h>
+#include <rex/path_settings.h>
+#include <rex/platform/file.h>
+#include <rex/settings_registry.h>
+#include <rex/ui/ui_system.h>
+
+#include "core/open_url.h"
+#include "launcher_settings.h"
+#include "update_dialog.h"
+#include "updater/updater.h"
+
+namespace eatlead::launcher {
+
+namespace {
+
+constexpr const char* kBetaFeed =
+    "https://github.com/HandsomeStrife/EatLeadRecomp/releases/download/beta-channel/";
+constexpr const char* kReleasesPage = "https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest";
+constexpr auto kHealthyAfter = std::chrono::seconds(60);
+
+int64_t Now() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+UpdaterContext MakeContext(const LauncherPaths& paths, Transport* transport) {
+  UpdaterContext context;
+  context.program_dir = paths.exe_dir;
+  context.key = ReleaseKey();
+  context.transport = transport;
+  context.current = CurrentVersion();
+  return context;
+}
+
+/** Checks the configured feeds and keeps the best result. */
+CheckResult CheckFeeds(const UpdaterContext& context) {
+  UpdaterSettings& settings = GetUpdaterSettings();
+  const bool beta = settings.channel.Get() == "beta";
+  std::vector<std::string> feeds = {settings.feed_url.Get()};
+  // A custom feed (testing) replaces both; the default stable feed is joined by the beta one.
+  if (beta && settings.feed_url.GetLayer() == rex::SettingLayer::kDefault) feeds.emplace_back(kBetaFeed);
+  CheckResult best;
+  for (const std::string& feed : feeds) {
+    CheckResult result = CheckForUpdate(context, feed, beta || CurrentVersion().IsPrerelease());
+    if (result.status == CheckStatus::kAvailable &&
+        (best.status != CheckStatus::kAvailable || result.manifest->version > best.manifest->version)) {
+      best = std::move(result);
+    } else if (best.status != CheckStatus::kAvailable && result.status != CheckStatus::kError) {
+      best = std::move(result);
+    } else if (best.status == CheckStatus::kError && best.error.empty()) {
+      best = std::move(result);
+    }
+  }
+  return best;
+}
+
+void Save() {
+  const fs::path file = REX_PATHS().config_file.Get();
+  if (!file.empty()) (void)REX_SETTINGS().Save(file);
+}
+
+/** Shows the dialog until it has an answer, the worker says it's done, or the app quits. */
+template <typename Done>
+UpdateDialog::Choice Wait(rex::app::TitleApp& app, UpdateDialog& dialog, Done done) {
+  while (app.RunFrame()) {
+    const UpdateDialog::Choice choice = dialog.TakeChoice();
+    if (choice != UpdateDialog::Choice::kNone) return choice;
+    if (done()) return UpdateDialog::Choice::kNone;
+  }
+  return UpdateDialog::Choice::kLater;
+}
+
+bool Restart(const rex::CLIArgList& args) {
+  const fs::path exe = rex::platform::GetExecutablePath();
+  std::vector<std::string> list(args.GetAll().begin(), args.GetAll().end());
+  if (!RestartProgram(exe, list)) {
+    REXLOG_ERROR("updater: couldn't restart {}", PathToUtf8(exe));
+    return false;
+  }
+  rex::app::RequestShutdown(0);
+  return true;
+}
+
+}  // namespace
+
+bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, const rex::CLIArgList& args) {
+  std::unique_ptr<Transport> transport = MakeTransport();
+  const UpdaterContext context = MakeContext(paths, transport.get());
+  UpdaterSettings& settings = GetUpdaterSettings();
+  const StartupReport report = FinishPending(context);
+  REXLOG_INFO("updater: version {}, pending state {}", CurrentVersion().ToString(),
+              static_cast<int>(report.state));
+
+  UpdateDialog dialog;
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::ScopeGuard listening = ui.AddEventListener(dialog);
+  std::optional<rex::ScopeGuard> shown;
+  const auto show = [&] {
+    if (!shown) shown.emplace(ui.AddDialog(dialog));
+  };
+  const auto never = [] { return false; };
+
+  // A rollback the player asked for in the settings.
+  if (settings.rollback_on_next_start.Get()) {
+    (void)REX_SETTINGS().Reset("updater.rollback_on_next_start");
+    Save();
+    std::string previous;
+    if (CanRollback(context, &previous)) {
+      if (auto rolled = Rollback(context)) {
+        REXLOG_INFO("updater: rolled back to {}", previous);
+        return Restart(args);
+      } else {
+        REXLOG_ERROR("updater: rollback failed: {}", rolled.error());
+      }
+    }
+    show();
+    dialog.ShowNotice("No previous version", "There's no earlier version kept to go back to.");
+    Wait(app, dialog, never);
+  }
+
+  if (report.state == StartupState::kRecovered) {
+    show();
+    dialog.ShowNotice(std::format("The update to {} was interrupted", report.to),
+                      std::format("It was undone, so you're still on {}.{}", report.from,
+                                  report.detail.empty() ? "" : " (" + report.detail + ")"));
+    Wait(app, dialog, never);
+  } else if (report.state == StartupState::kSuggestRollback) {
+    show();
+    dialog.ShowRollbackOffer(report.from, report.to);
+    if (Wait(app, dialog, never) == UpdateDialog::Choice::kRollback) {
+      auto rolled = Rollback(context);
+      if (rolled) return Restart(args);
+      dialog.ShowFailed(rolled.error());
+      Wait(app, dialog, never);
+    } else {
+      MarkHealthy(context, settings.keep_previous_version.Get());  // Don't ask again.
+    }
+  }
+
+  // An update found by an earlier check.
+  const auto cached = LoadCachedCheck(context);
+  if (cached && cached->available && cached->version != settings.skipped_version.Get()) {
+    const bool in_place = CanWriteTo(paths.exe_dir);
+    show();
+    dialog.ShowOffer(cached->version, cached->notes, in_place);
+    const UpdateDialog::Choice choice = Wait(app, dialog, never);
+    if (choice == UpdateDialog::Choice::kSkip) {
+      (void)settings.skipped_version.Set(rex::SettingLayer::kRuntime, cached->version);
+      Save();
+    } else if (choice == UpdateDialog::Choice::kUpdate && !in_place) {
+      (void)OpenUrl(kReleasesPage);
+    } else if (choice == UpdateDialog::Choice::kUpdate) {
+      // Fetch the signed manifest again (the cache only says something was available), then
+      // download, check and swap on a worker thread.
+      std::atomic<bool> finished{false};
+      std::string error;
+      dialog.ShowWorking("Checking the update...", 0, 0);
+      std::jthread worker([&] {
+        CheckResult check = CheckFeeds(context);
+        if (check.status != CheckStatus::kAvailable) {
+          error = check.error.empty() ? "The update is no longer available." : check.error;
+        } else {
+          const std::string version = check.manifest->version.ToString();
+          auto staged = DownloadAndStage(context, check, [&](uint64_t done, uint64_t total) {
+            dialog.ShowWorking(std::format("Downloading version {}...", version), done, total);
+            return true;
+          });
+          if (!staged) {
+            error = staged.error();
+          } else {
+            dialog.ShowWorking(std::format("Installing version {}...", version), 1, 1);
+            if (auto applied = ApplyStaged(context, *check.manifest); !applied) error = applied.error();
+          }
+        }
+        finished = true;
+      });
+      Wait(app, dialog, [&] { return finished.load(); });
+      worker.join();
+      if (error.empty()) return Restart(args);
+      REXLOG_ERROR("updater: {}", error);
+      dialog.ShowFailed(error);
+      Wait(app, dialog, never);
+    }
+  }
+  dialog.Close();
+  return false;
+}
+
+void StartBackgroundCheck(const LauncherPaths& paths) {
+  UpdaterSettings& settings = GetUpdaterSettings();
+  if (!settings.check_on_startup.Get()) return;
+  auto transport = std::shared_ptr<Transport>(MakeTransport());
+  const UpdaterContext context = MakeContext(paths, transport.get());
+  if (!CheckIsDue(context, settings.check_interval_hours.Get(), Now())) return;
+  // Detached: a slow network must never hold up quitting. Results go to .update/check.toml,
+  // written atomically, and are offered on the next start.
+  std::thread([context, transport] {
+    const CheckResult result = CheckFeeds(context);
+    if (result.status == CheckStatus::kError) {
+      REXLOG_WARN("updater: check failed: {}", result.error);
+    } else {
+      REXLOG_INFO("updater: check done, {}", result.status == CheckStatus::kAvailable
+                                               ? "version " + result.manifest->version.ToString() + " available"
+                                               : std::string("up to date"));
+    }
+    SaveCachedCheck(context, result, Now());
+  }).detach();
+}
+
+std::jthread StartHealthTimer(const LauncherPaths& paths) {
+  return std::jthread([paths](std::stop_token stop) {
+    const auto deadline = std::chrono::steady_clock::now() + kHealthyAfter;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (stop.stop_requested()) return;
+      std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    UpdaterContext context = MakeContext(paths, nullptr);
+    MarkHealthy(context, GetUpdaterSettings().keep_previous_version.Get());
+  });
+}
+
+}  // namespace eatlead::launcher

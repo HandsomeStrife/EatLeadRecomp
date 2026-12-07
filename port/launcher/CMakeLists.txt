@@ -27,6 +27,27 @@ add_library(eatlead_monocypher STATIC
 target_include_directories(eatlead_monocypher PUBLIC ${EATLEAD_THIRDPARTY}/monocypher)
 set_target_properties(eatlead_monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# miniz (MIT), C: reading update packages (tests also write them).
+add_library(eatlead_miniz STATIC ${EATLEAD_THIRDPARTY}/miniz/miniz.c)
+target_include_directories(eatlead_miniz SYSTEM PUBLIC ${EATLEAD_THIRDPARTY}/miniz)
+set_target_properties(eatlead_miniz PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The release signing public key (release/minisign.pub). Without it, update checks are refused.
+set(EATLEAD_RELEASE_KEY "${CMAKE_CURRENT_SOURCE_DIR}/../../release/minisign.pub")
+set(EATLEAD_RELEASE_KEY_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/release_key.inc")
+set(EATLEAD_RELEASE_KEY_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bytes.cmake)
+if (EXISTS ${EATLEAD_RELEASE_KEY})
+  list(APPEND EATLEAD_RELEASE_KEY_DEPENDS ${EATLEAD_RELEASE_KEY})
+else ()
+  message(STATUS "No release/minisign.pub: this build can't check for updates")
+endif ()
+add_custom_command(
+  OUTPUT ${EATLEAD_RELEASE_KEY_INC}
+  COMMAND ${CMAKE_COMMAND} -DINPUT=${EATLEAD_RELEASE_KEY} -DOUTPUT=${EATLEAD_RELEASE_KEY_INC}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bytes.cmake
+  DEPENDS ${EATLEAD_RELEASE_KEY_DEPENDS}
+  COMMENT "Embedding the release public key")
+
 # The disc manifest, compiled in as bytes (hashes and names only, never game data).
 set(EATLEAD_MANIFEST "${EATLEAD_DATA}/disc_445007EB.txt")
 set(EATLEAD_MANIFEST_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/disc_manifest_data.inc")
@@ -49,13 +70,19 @@ add_library(eatlead_launcher_core STATIC
   core/paths.cpp
   core/open_url.cpp
   core/wizard_model.cpp
-  ${EATLEAD_MANIFEST_INC})
+  updater/semver.cpp
+  updater/minisign.cpp
+  updater/update_manifest.cpp
+  updater/feed.cpp
+  updater/updater.cpp
+  ${EATLEAD_MANIFEST_INC}
+  ${EATLEAD_RELEASE_KEY_INC})
 target_include_directories(eatlead_launcher_core
   PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/core ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_include_directories(eatlead_launcher_core SYSTEM PRIVATE ${EATLEAD_THIRDPARTY}/xxhash
                            ${EATLEAD_THIRDPARTY}/tomlplusplus)
-target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher)
+target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher eatlead_miniz)
 set_target_properties(eatlead_launcher_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (WIN32)
   target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32)
@@ -81,17 +108,23 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_hash.cpp
     tests/test_xdvdfs.cpp
     tests/test_install.cpp
-    tests/test_wizard.cpp)
+    tests/test_wizard.cpp
+    tests/test_updater.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
-  target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher)
+  target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)
+  target_compile_definitions(eatlead-launcher-tests PRIVATE
+                             EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
   add_test(NAME launcher COMMAND eatlead-launcher-tests)
 else ()
   # The UI layer needs the ReXGlue SDK; it is an OBJECT library like the port's host code.
   add_library(eatlead_launcher_ui OBJECT
     ui/launcher.cpp
     ui/launcher_settings.cpp
-    ui/wizard_dialog.cpp)
+    ui/wizard_dialog.cpp
+    ui/latched_dialog.cpp
+    ui/update_dialog.cpp
+    ui/update_flow.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   rexglue_setup_host_library(eatlead_launcher_ui)
   target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)

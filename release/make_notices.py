@@ -34,6 +34,7 @@ ENTRIES = [
     ("xxHash", "Hashing (port)", repo / "port/thirdparty/xxhash/LICENSE"),
     ("toml++", "Config files (port)", repo / "port/thirdparty/tomlplusplus/LICENSE"),
     ("Monocypher", "Update signature checks (port)", repo / "port/thirdparty/monocypher/LICENCE.md"),
+    ("miniz", "Reading update packages (port)", repo / "port/thirdparty/miniz/LICENSE"),
 ]
 
 out = [

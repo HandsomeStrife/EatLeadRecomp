@@ -14,6 +14,7 @@
 #include "core/paths.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
+#include "update_flow.h"
 #include "wizard_dialog.h"
 
 namespace eatlead::launcher {
@@ -139,8 +140,10 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
 
   auto& game_root = app.GetTitleRuntime().GetTitlePaths().game_root;
   const bool dev_mode = game_root.GetLayer() > rex::SettingLayer::kTitle && !game_root.Get().empty();
+  std::jthread health_timer;
   if (!dev_mode) {
     const LauncherPaths paths = CurrentPaths();
+    if (RunStartupUpdates(app, paths, args)) return app.Shutdown();  // Restarted into another version.
     std::optional<InstallRecord> record;
     if (auto loaded = InstallRecord::Load(paths.InstallRecord())) {
       record = std::move(*loaded);
@@ -167,7 +170,15 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
       return app.Shutdown();
     }
   }
-  if (app.LaunchTitle()) app.Run();
+  if (app.LaunchTitle()) {
+    if (!dev_mode) {
+      const LauncherPaths paths = CurrentPaths();
+      StartBackgroundCheck(paths);
+      health_timer = StartHealthTimer(paths);
+    }
+    app.Run();
+  }
+  health_timer = {};  // Stops it: quitting within the first minute doesn't count as healthy.
   return app.Shutdown();
 }
 
