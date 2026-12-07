@@ -3,6 +3,8 @@
 #include <rex/app/title_app.h>
 
 #include "eatlead_cutscenes.h"
+#include "eatlead_game_state.h"
+#include "eatlead_load_waits.h"
 #include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
 #include "eatlead_settings.h"
@@ -18,6 +20,7 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(settings.Register(eatlead::quit::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::cutscenes::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
+    REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
     return settings.Register(eatlead::Settings());
   }
 
@@ -25,6 +28,7 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(TitleApp::OnInit());
     eatlead::SetGraphics(&GetGraphics());
     eatlead::cutscenes::OnInit(GetUI());
+    eatlead::load_waits::Install();
     return {};
   }
 

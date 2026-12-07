@@ -1,0 +1,187 @@
+// eatlead - what the game is doing right now, for the flow features (presses go through
+// eatlead_pad_inject).
+// See notes/qol-flow.md, "Flow".
+//
+// Its mid hooks sit at addresses no other feature uses (the cutscene skip has its own world tick and
+// pad poll hooks), so the features stay independent.
+
+#include "eatlead_game_state.h"
+
+#include "eatlead_pad_inject.h"
+
+#include "generated/default/eatlead_funcs.h"
+
+#include <atomic>
+#include <chrono>
+#include <mutex>
+#include <vector>
+
+#include <rex/kernel/thread_state.h>
+#include <rex/logging/log_category.h>
+#include <rex/memory/mapped_ptr.h>
+#include <rex/ppc/midasm.h>
+
+namespace eatlead::game_state {
+
+namespace {
+
+GameStateSettings g_settings;
+
+using Clock = std::chrono::steady_clock;
+
+// Guest addresses, see notes/qol-flow.md.
+constexpr u32 kCineManagers = 0x824FA3E8;      // u32[2], indexed by [kCineManagerIndex]
+constexpr u32 kCineManagerIndex = 0x824FA3F0;
+constexpr u32 kCineController = 0xF8;          // manager: the running cinematic, 0 when none
+constexpr u32 kCineSkippable = 0xC4;           // manager: u8, the content allows the START skip
+constexpr char kFrontEndMap[] = "maps\\ce314ea5f3f1f99e.map";
+
+constexpr auto kTickWindow = std::chrono::milliseconds(150);
+
+// Guest main thread.
+bool g_paused = false;
+Clock::time_point g_first_frame{};
+Clock::time_point g_last_world_tick{};
+Clock::time_point g_last_movie_frame{};
+std::string g_current_map;
+std::vector<FrameCallback> g_frame_callbacks;
+std::vector<MapCallback> g_map_callbacks;
+
+u8* Membase() {
+  return rex::kernel::ThreadState::Get()->GetAddressSpace()->GetVirtualMembase();
+}
+
+u32 Load32(u8* base, u32 addr) {
+  return __builtin_bswap32(*rex::memory::GuestPtr<const u32*>(base, addr));
+}
+
+std::string Lower(std::string s) {
+  for (char& c : s) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return s;
+}
+
+void Log(std::string_view what) {
+  if (g_settings.log_game_state.Get()) {
+    REXLOG_INFO("eatlead: game_state: {}", what);
+  }
+}
+
+}  // namespace
+
+GameStateSettings& Settings() {
+  return g_settings;
+}
+
+bool Paused() {
+  return g_paused;
+}
+
+bool WorldTicking() {
+  return Clock::now() - g_last_world_tick < kTickWindow;
+}
+
+bool MoviePlaying() {
+  return Clock::now() - g_last_movie_frame < kTickWindow;
+}
+
+bool CutsceneActive(bool* retail_skippable) {
+  u8* base = Membase();
+  const u32 index = Load32(base, kCineManagerIndex);
+  if (index > 1) {
+    return false;
+  }
+  const u32 manager = Load32(base, kCineManagers + index * 4);
+  if (manager == 0 || Load32(base, manager + kCineController) == 0) {
+    return false;
+  }
+  if (retail_skippable) {
+    *retail_skippable = *rex::memory::GuestPtr<const u8*>(base, manager + kCineSkippable) != 0;
+  }
+  return true;
+}
+
+bool InGameplayMap() {
+  return !g_current_map.empty() && g_current_map != kFrontEndMap;
+}
+
+std::string CurrentMap() {
+  return g_current_map;
+}
+
+double SecondsSinceFirstFrame() {
+  if (g_first_frame == Clock::time_point{}) {
+    return 0.0;
+  }
+  return std::chrono::duration<double>(Clock::now() - g_first_frame).count();
+}
+
+void PressButtons(u16 buttons, int polls) {
+  pad_inject::PressButtons(buttons, polls);
+}
+
+void AddFrameCallback(FrameCallback callback) {
+  g_frame_callbacks.push_back(callback);
+}
+
+void AddMapCallback(MapCallback callback) {
+  g_map_callbacks.push_back(callback);
+}
+
+}  // namespace eatlead::game_state
+
+using namespace eatlead::game_state;
+
+// World tick 0x8225E028, one instruction after the cutscene feature's hook: r31 is "paused" (level
+// flag 0x20 or the pause stack). Runs every gameplay and front end frame, also while paused.
+REX_MIDASM_HOOK(EatleadStateWorldTick, (u32 paused)) {
+  const Clock::time_point now = Clock::now();
+  if (g_first_frame == Clock::time_point{}) {
+    g_first_frame = now;
+  }
+  const bool was_paused = g_paused;
+  g_paused = (paused & 0xFF) != 0;
+  if (g_paused != was_paused) {
+    Log(g_paused ? "paused" : "unpaused");
+  }
+  g_last_world_tick = now;
+
+  for (FrameCallback callback : g_frame_callbacks) {
+    callback();
+  }
+}
+REX_MIDASM_AT(EatleadStateWorldTick, 0x8225E06C, before, r31);
+
+// PlayMovie's loop head (0x8225D958): a movie frame is being decoded.
+REX_MIDASM_HOOK(EatleadStateMovieFrame, (u32 unused)) {
+  (void)unused;
+  g_last_movie_frame = Clock::now();
+}
+REX_MIDASM_AT(EatleadStateMovieFrame, 0x8225DBD0, before, r30);
+
+// CRT CreateFileA body (0x82268A50; the quit feature's hook calls it): r3 is the path.
+REX_MIDASM_HOOK(EatleadStateFileOpen, (u32 path_addr)) {
+  if (path_addr == 0) {
+    return;
+  }
+  u8* base = Membase();
+  std::string path;
+  const char* p = rex::memory::GuestPtr<const char*>(base, path_addr);
+  for (size_t i = 0; i < 260 && p[i]; ++i) {
+    path.push_back(p[i]);
+  }
+  path = Lower(path);
+  const size_t maps = path.find("maps\\");
+  if (maps == std::string::npos || path.size() < 4 || path.compare(path.size() - 4, 4, ".map")) {
+    return;
+  }
+  g_current_map = path.substr(maps);
+  Log("map " + g_current_map);
+  for (MapCallback callback : g_map_callbacks) {
+    callback(g_current_map);
+  }
+}
+REX_MIDASM_AT(EatleadStateFileOpen, 0x82268A50, before, r3);
