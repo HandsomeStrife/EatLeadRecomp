@@ -70,7 +70,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Ambient occlusion** | Subtle contact shadows in corners and under objects, which the original didn't have | 📋 Planned |
 | **Better bloom and lighting** | Modernised glow and colour handling | 📋 Planned |
 | **HD texture packs** | Support for higher-resolution replacement textures, loaded from a mods folder | 📋 Planned |
-| **Field of view slider** | See more of the scene | 📋 Planned |
+| **Field of view slider** | See more of the scene | 🔨 Built, being reviewed |
 | **4K and beyond** | Higher internal resolutions, for 4K screens | 📋 Planned |
 | **Quick save anywhere** | Save outside the game's checkpoints (where the game allows it) | 🤔 Being investigated |
 
