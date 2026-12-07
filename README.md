@@ -1,52 +1,117 @@
-# Eat Lead: The Return of Matt Hazard: native PC port
+# Eat Lead: The Return of Matt Hazard: PC port
 
-An unofficial native Windows port of the Xbox 360 game *Eat Lead: The Return of Matt Hazard*
-(Vicious Cycle, 2009). It is built by statically recompiling the original game's code with the
-[ReXGlue SDK](https://github.com/rexglue/rexglue-sdk). No emulator is involved.
+An unofficial, fan-made **native Windows version** of the 2009 Xbox 360 game *Eat Lead: The Return of Matt Hazard*.
+It is not an emulator. The original game's code has been converted to run directly on a PC, which makes it fast and lets us
+add things the original never had: 60fps, sharper graphics, keyboard and mouse, and quality-of-life fixes.
 
-**This repository contains no game code or data.** You must supply your own retail Xbox 360 disc
-(Title ID `445007EB`, USA/Europe). The recompiled C++ is generated locally from your own `default.xex`
-at build time and must never be committed or redistributed.
+> **You need your own copy of the game.** This project contains **no game files**. When you install it, you point it at a disc image (ISO) made from
+> **your own** Xbox 360 disc, and it copies the game from there. We can't provide the game, and we won't link to downloads of it.
 
-## Status
-- Boots, plays with a controller, with sound, music and cutscenes working (Windows, D3D12).
-- 60fps mode via the engine's own 60Hz path (`eatlead.fps = 60`, the default; `30` for the original behaviour).
-- In progress: Quit Game menu option, keyboard + mouse mode, quality-of-life features and an HD/4K quality pass.
-  See [notes/roadmap.md](notes/roadmap.md).
+---
 
-## Layout
-| Path | What |
-|-|-|
-| `port/` | The ReXGlue project: manifest, CMake build, and our hooks and settings in `port/src/` |
-| `notes/` | Reverse-engineering notes and design docs, one per feature area |
-| `game/disc/` | *(not in git)* Your extracted disc |
-| `tools/` | *(not in git)* Third-party checkouts: the ReXGlue SDK, extract-xiso and others |
+## How to play (plain English)
 
-## Building
-1. **Extract your disc** to `game/disc/`, so that `game/disc/default.xex` exists. For example, use
-   [extract-xiso](https://github.com/XboxDev/extract-xiso): `extract-xiso -x <your.iso> -d game/disc`.
-2. **Build and install the ReXGlue SDK v0.13.1** into `tools/rexglue-sdk`, as described in the SDK's getting-started guide.
-   - Windows: Visual Studio 2026 (Build Tools are enough) with the C++ workload and the Clang components.
-   - Linux: clang-20, lld-20 and libstdc++-13.
-3. **Build the port:**
+> **Status: not released yet.** The first playtest build is being prepared. The steps below are how it will work.
+> A step-by-step guide with pictures will be added in [PLAYTEST.md](PLAYTEST.md).
+
+**What you need**
+- A Windows 10 or 11 PC (64-bit) with a reasonably modern graphics card (anything from the last ~8 years should be fine).
+- About **7 GB** of free disk space.
+- A disc image (`.iso` file) of **your own** *Eat Lead* Xbox 360 disc, USA/Europe version.
+  - An ordinary PC DVD drive **can't read Xbox 360 discs**, so you need an image someone has made from your disc, for example with a modified console
+    or a specially flashed drive. The PS3 version won't work.
+
+**Installing**
+1. Go to the **[Releases](https://github.com/HandsomeStrife/EatLeadRecomp/releases)** page and download `EatLeadSetup.exe`.
+2. Double-click it. Windows may show a blue box saying *"Windows protected your PC"*. That's normal for small fan projects that haven't paid for a
+   signing certificate. Click **More info**, then **Run anyway**.
+3. Click **Next** until it finishes. It puts an *Eat Lead* shortcut on your desktop.
+4. The first time it starts, it asks for your game. **Drag your `.iso` file onto the window**, or let it find the file in your Downloads, Desktop or Documents folder.
+5. It checks that it's the right game and copies it across. This takes a few minutes, and you can pause and carry on later.
+6. It prepares the graphics once (so the game doesn't stutter later), then you're straight into the game.
+
+**Updating**
+- When a new version is out, the game offers to update itself when you start it. Click **Update**. Your saves and settings are kept.
+
+**Something went wrong?**
+- Use the **Report a problem** button. It makes a zip file on your desktop with the information we need (no personal details). Send us that file along
+  with a short description of what happened.
+
+**Controls**
+- An Xbox controller works straight away.
+- **Keyboard and mouse:** WASD to move, mouse to aim, left click to fire, right click to zoom, Shift to sprint, Space for cover,
+  F to pick up guns or interact, R to reload, Esc to pause. You can change every key, and the on-screen button prompts switch to match whatever you're using.
+
+---
+
+## What we're improving, and where it's up to
+
+| Improvement | What it means for you | Status |
+|-|-|-|
+| **Runs natively on Windows** | No emulator. The game's own code runs directly on your PC | ✅ Done |
+| **60 frames per second** | Twice as smooth as the original 30fps, using the engine's own built-in 60fps mode | ✅ Done (being play-tested) |
+| **Flickering labels fixed** | Labels and decals on objects no longer flicker in and out | ✅ Fixed (our fix to the graphics engine) |
+| **Fast startup** | No long black screen while graphics are prepared (56 seconds down to about 1) | ✅ Fixed (being integrated) |
+| **Sharper image** | The game renders at double resolution and scales down to your screen, smoothing jagged edges | ✅ Done (2x is the default) |
+| **Sharper textures** | Floors and walls stay crisp into the distance (16x anisotropic filtering) | ✅ Done |
+| **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Working, 🔨 being polished |
+| **Keyboard button prompts** | On-screen prompts show your keyboard keys instead of Xbox buttons | 🔨 In progress |
+| **Skip the intro logos** | Starts straight at the main menu | 🔨 Built, being reviewed |
+| **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | 🔨 Built, being fixed after review |
+| **Quit button** | A *Quit Game* option in the main menu and pause menu (the original had none) | 🔨 In progress |
+| **PC Settings menu** | Change every option here from inside the game, with no files to edit | 📋 Planned |
+| **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | 🔨 In progress |
+| **Faster loading** | Removes artificial waits the original added to loading and saving | 🔨 In progress |
+| **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | 🔨 In progress |
+| **Resume where you left off** | Optionally start straight back at your last checkpoint | 🔨 In progress |
+| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 📋 Planned |
+| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | 🔨 In progress |
+| **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |
+| **Ambient occlusion** | Subtle contact shadows in corners and under objects, which the original didn't have | 📋 Planned |
+| **Better bloom and lighting** | Modernised glow and colour handling | 📋 Planned |
+| **HD texture packs** | Support for higher-resolution replacement textures, loaded from a mods folder | 📋 Planned |
+| **Field of view slider** | See more of the scene | 📋 Planned |
+| **4K and beyond** | Higher internal resolutions, for 4K screens | 📋 Planned |
+| **Quick save anywhere** | Save outside the game's checkpoints (where the game allows it) | 🤔 Being investigated |
+
+✅ done · 🔨 in progress · 📋 planned · 🤔 being investigated. Progress on each item is tracked in the [pull requests](https://github.com/HandsomeStrife/EatLeadRecomp/pulls).
+
+### Known issues
+- Some objects show a hard shadow line across them (for example, tub lids). This is in the original renderer too, not something we introduced. The *Better shadows* work will address it.
+
+---
+
+## For developers
+
+<details>
+<summary>Building from source</summary>
+
+This is built with the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk), which statically recompiles the Xbox 360 code to C++. We carry
+a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/HandsomeStrife/rexglue-sdk).
+
+**The recompiled C++ is generated locally from your own `default.xex` and must never be committed or shared.**
+
+1. **Extract your disc** to `game/disc/`, so that `game/disc/default.xex` exists. For example: `extract-xiso -x <your.iso> -d game/disc`.
+2. **Build and install the ReXGlue SDK** (currently v0.13.1 plus our patches). Windows needs Visual Studio 2026 (Build Tools are enough) with the
+   C++ workload and the Clang components. Linux needs clang-20, lld-20 and libstdc++-13.
+   *(This step is being simplified: the SDK is becoming a pinned submodule with a helper script.)*
+3. **Build:**
    ```
    cd port
    cmake --preset win-amd64        # or linux-amd64
    cmake --build --preset win-amd64-release
    ```
-   The build runs `rexglue codegen` against your XEX first.
 
-Machine-specific details and the exact commands used so far are in [notes/windows.md](notes/windows.md)
-and [notes/codegen.md](notes/codegen.md).
+| Path | What |
+|-|-|
+| `port/` | The ReXGlue project: manifest, CMake build, and our hooks and settings in `port/src/` |
+| `notes/` | Reverse-engineering notes and design documents, one per feature area |
+| `game/disc/` | *(not in git)* Your extracted disc |
 
-## Settings
-Settings go on the command line (`--name=value`) or in `eatlead.toml` next to the exe.
-| Setting | Default | Meaning |
-|-|-|-|
-| `eatlead.fps` | `60` | `60` or `30` |
-| `eatlead.log_frame_stats` | `false` | Log ticks/frame, present interval and fps about once a second |
-| `gpu.d3d12.render_target_path` | | `rov` fixes the decal flicker on NVIDIA (see notes/graphics.md) |
+Settings can also be set on the command line (`--name=value`) or in `eatlead.toml` next to the exe.
+They're all moving into the in-game PC Settings menu.
+</details>
 
 ## Legal
-This is a fan project for preservation and personal use. It is not affiliated with or endorsed by
-Vicious Cycle, D3Publisher or Microsoft. All trademarks belong to their owners.
+This is a non-commercial fan project for preservation and personal use. It is not affiliated with or endorsed by Vicious Cycle, D3Publisher or Microsoft.
+All trademarks belong to their owners. No game code or assets are distributed in this repository.
