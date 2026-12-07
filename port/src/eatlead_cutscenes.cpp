@@ -260,6 +260,7 @@ REX_MIDASM_HOOK(EatleadCutscenePadPoll, (u32 state, u32 user)) {
   }
   g_was_in_cutscene = in_cutscene;
   if (!in_cutscene) {
+    g_close_menu_polls = 0;  // never carry a B press into gameplay or the next cutscene
     return;
   }
   const bool retail_skippable = Load8(base, manager + kCineSkippable) != 0;
