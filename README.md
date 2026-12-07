@@ -91,25 +91,63 @@ a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/H
 
 **The recompiled C++ is generated locally from your own `default.xex` and must never be committed or shared.**
 
-1. **Extract your disc** to `game/disc/`, so that `game/disc/default.xex` exists. For example: `extract-xiso -x <your.iso> -d game/disc`.
-2. **Build and install the ReXGlue SDK** (currently v0.13.1 plus our patches). Windows needs Visual Studio 2026 (Build Tools are enough) with the
-   C++ workload and the Clang components. Linux needs clang-20, lld-20 and libstdc++-13.
-   *(This step is being simplified: the SDK is becoming a pinned submodule with a helper script.)*
-3. **Build:**
+1. **Get the SDK submodule:** clone with `git clone --recurse-submodules`, or run `git submodule update --init --recursive` in an
+   existing clone. `third_party/rexglue-sdk` is our fork pinned to its `eatlead/main` branch (v0.13.1 plus our patches, for example the
+   decal depth-bias fix in notes/depthbias.md). The submodule URL is https, so cloning needs no GitHub account.
+   Maintainers who push over SSH can keep https URLs everywhere with
+   `git config --global url."git@github.com:".pushInsteadOf https://github.com/`.
+2. **Extract your disc** to `game/disc/`, so that `game/disc/default.xex` exists. For example: `extract-xiso -x <your.iso> -d game/disc`.
+3. **Build and install the pinned SDK** to `third_party/rexglue-sdk/out/install/<preset>`:
+   - Windows: `powershell -ExecutionPolicy Bypass -File scripts\build-sdk.ps1`. Needs Visual Studio 2026 (Build Tools are enough) with the
+     C++ workload and the Clang components.
+   - Linux: `scripts/build-sdk.sh`. Needs clang-20, lld-20, libstdc++-13 and CMake 3.25 or newer (set `REXGLUE_GCC_INSTALL_DIR` if clang
+     needs pointing at libstdc++-13).
+   - The SDK's install registers itself in the CMake user package registry; the scripts remove that entry again.
+   - Rerun this step whenever the submodule pin moves.
+4. **Build:**
    ```
    cd port
    cmake --preset win-amd64        # or linux-amd64
    cmake --build --preset win-amd64-release
    ```
+   - The build runs `rexglue codegen` against your XEX first.
+   - The port finds the SDK only at `third_party/rexglue-sdk/out/install/<preset>`, never through the CMake user package registry,
+     so another SDK on the machine can't be picked up by accident.
+   - To use a different SDK build, pass `-DEATLEAD_REXGLUE_PREFIX=<installed prefix>`. `-DREXSDK_DIR=<sdk source>` builds the SDK
+     in-tree instead.
+   - **A build folder from before the submodule** remembers the plain v0.13.1 SDK. CMake now refuses it with an explanation,
+     because that SDK would build an RTV port without the label-flicker fix. Run `cmake -U rexglue_DIR <your usual arguments>`
+     once, or delete `CMakeCache.txt`.
+   - A plain release SDK is refused too (version 0.13.1 rather than 0.13.1.N). Pass `-DEATLEAD_ALLOW_UNPATCHED_SDK=ON` to use one anyway.
+   - At startup the game checks that every built-in default below names a setting the SDK has. It logs an error (and a debug build
+     refuses to start) when one doesn't.
 
 | Path | What |
 |-|-|
 | `port/` | The ReXGlue project: manifest, CMake build, and our hooks and settings in `port/src/` |
+| `third_party/rexglue-sdk/` | Submodule: our ReXGlue SDK fork, pinned to `eatlead/main` |
+| `scripts/` | `build-sdk.sh` / `build-sdk.ps1`: build and install the pinned SDK |
 | `notes/` | Reverse-engineering notes and design documents, one per feature area |
 | `game/disc/` | *(not in git)* Your extracted disc |
 
 Settings can also be set on the command line (`--name=value`) or in `eatlead.toml` next to the exe.
 They're all moving into the in-game PC Settings menu.
+- **Precedence:** command line, then environment, then the file, then the port's built-in defaults.
+- The graphics defaults below are built into the port (`port/src/main.cpp`), chosen by the A/B test in notes/depthbias.md. A saved config only
+  stores values that differ from them.
+- **Known limit:** "reset to default" in the SDK's settings overlay goes to the SDK's own default (for example 1x and 8x anisotropic) for the rest
+  of the session, and the next start applies the built-in values again. The port can't change a setting's default yet. The PC Settings menu
+  will reset to the built-in values itself.
+
+| Setting | Default | Meaning |
+|-|-|-|
+| `eatlead.fps` | `60` | `60` or `30` |
+| `eatlead.log_frame_stats` | `false` | Log ticks/frame, present interval and fps about once a second |
+| `gpu.d3d12.render_target_path` | `rtv` (built in) | `rtv`: host render targets, fast. `rov`: exact EDRAM emulation in shaders, slower, with ~1.9 s per pipeline cold compiles |
+| `gpu.xenos.depth_bias_shader_offset` | `true` | Decal polygon offset in the pixel shader on `rtv`; fixes the label flicker |
+| `gpu.resolution_scale_x` / `_y` | `2` (built in) | Internal resolution scale: 2 = 2560x1440 from the 720p guest, 3 = 4K |
+| `gpu.anisotropic_override` | `5` (built in) | 16x anisotropic filtering |
+| `gpu.xenos.texture_cache_memory_limit_render_to_texture` | `128` (built in) | MB for the resolution-scaled render-to-texture resolves |
 </details>
 
 ## Legal
