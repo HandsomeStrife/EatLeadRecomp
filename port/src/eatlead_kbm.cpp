@@ -52,9 +52,12 @@ constexpr u32 kElemRMagnitude = 27;
 constexpr u32 kElemRAngle = 29;
 constexpr u32 kCameraManager = 0x824FA410;  // [ ]+0x10 = main camera
 constexpr u32 kCameraStateSize = 0x240;
-constexpr u32 kCamHeading = 0x70;  // state offsets of camera variables 3 / 4 / 5
-constexpr u32 kCamPitch = 0x74;
-constexpr u32 kCamRoll = 0x78;
+// Camera state offsets. The camera script reads variables 26 / 27 (current heading / pitch,
+// degrees) and writes variables 9 / 10 (wanted heading / pitch) every frame.
+constexpr u32 kCamHeading = 0x100;
+constexpr u32 kCamPitch = 0x104;
+constexpr u32 kCamWantedHeading = 0x110;
+constexpr u32 kCamWantedPitch = 0x114;
 constexpr u32 kCameraVarEnum = 0x44;  // gcValCameraVariable: variable enum
 
 u8* GuestPtr(u8* base, u32 addr) {
@@ -139,23 +142,32 @@ constexpr std::array<u16, kBindDpadRight + 1> kBindingButtons = {
 };
 
 constexpr rex::hid::BindingConfig kBindingConfigs[kBindCount] = {
+    // Actions from the game's Controller Layout screen. Shift (sprint), Ctrl (crouch) and Alt
+    // (walk) are eatlead_kbm.shift / ctrl / alt, since binding text cannot name a bare modifier.
     {.name = "a", .defaults = "Space,Return",
-     .description = "Pad A: take or leave cover, vault, menu accept"},
-    {.name = "b", .defaults = "V,MMB", .description = "Pad B: melee, menu back"},
-    {.name = "x", .defaults = "R", .description = "Pad X: reload"},
-    {.name = "y", .defaults = "Q,WheelUp,WheelDown", .description = "Pad Y: change weapon"},
-    {.name = "lb", .defaults = "G", .description = "Pad LB"},
-    {.name = "rb", .defaults = "F", .description = "Pad RB"},
+     .description = "Pad A: enter/exit cover, move around cover, menu accept"},
+    {.name = "b", .defaults = "E",
+     .description = "Pad B: change cover, move to adjacent cover, vault over cover"},
+    {.name = "x", .defaults = "F", .description = "Pad X: interact"},
+    {.name = "y", .defaults = "Q", .description = "Pad Y: point to cover"},
+    {.name = "lb", .defaults = "", .description = "Pad LB: sprint (also Shift, eatlead_kbm.shift)"},
+    {.name = "rb", .defaults = "R", .description = "Pad RB: reload"},
     {.name = "lt", .defaults = "RMB", .description = "Pad LT: zoom (hold)"},
     {.name = "rt", .defaults = "LMB", .description = "Pad RT: fire"},
-    {.name = "l3", .defaults = "C", .description = "Pad L3 (left stick click): crouch"},
-    {.name = "r3", .defaults = "Tab", .description = "Pad R3 (right stick click): camera side"},
+    {.name = "l3", .defaults = "C",
+     .description = "Pad L3 (left stick click): crouch in cover (also Ctrl, eatlead_kbm.ctrl)"},
+    {.name = "r3", .defaults = "Tab,MMB",
+     .description = "Pad R3 (right stick click): aim/camera position"},
     {.name = "start", .defaults = "Escape", .description = "Pad START: pause"},
-    {.name = "back", .defaults = "Backspace", .description = "Pad BACK: menu back, objectives"},
-    {.name = "dpad_up", .defaults = "Up,1", .description = "Pad d-pad up, menu up"},
-    {.name = "dpad_down", .defaults = "Down,2", .description = "Pad d-pad down, menu down"},
-    {.name = "dpad_left", .defaults = "Left,3", .description = "Pad d-pad left, menu left"},
-    {.name = "dpad_right", .defaults = "Right,4", .description = "Pad d-pad right, menu right"},
+    {.name = "back", .defaults = "Backspace", .description = "Pad BACK: menu back"},
+    {.name = "dpad_up", .defaults = "Up,3",
+     .description = "Pad d-pad up: activate an upgrade (fire or ice), menu up"},
+    {.name = "dpad_down", .defaults = "Down,4",
+     .description = "Pad d-pad down: activate an upgrade (fire or ice), menu down"},
+    {.name = "dpad_left", .defaults = "Left,1,WheelDown",
+     .description = "Pad d-pad left: cycle weapon, menu left"},
+    {.name = "dpad_right", .defaults = "Right,2,WheelUp",
+     .description = "Pad d-pad right: cycle weapon, menu right"},
     {.name = "move_forward", .defaults = "W", .description = "Move forward (left stick up)"},
     {.name = "move_back", .defaults = "S", .description = "Move back (left stick down)"},
     {.name = "move_left", .defaults = "A", .description = "Move left (left stick left)"},
@@ -275,6 +287,12 @@ struct CameraVarStats {
 };
 std::array<CameraVarStats, 33> g_camera_vars;
 int64_t g_last_debug_log_ms = 0;
+int64_t g_last_auto_nudge_ms = 0;
+// Heading change per second against mouse x counts, for the sign and gain of the camera.
+f64 g_turn_deg = 0.0;
+f64 g_turn_counts = 0.0;
+f32 g_last_heading = 0.0f;
+bool g_have_last_heading = false;
 
 bool UiAllowsInput() {
   return g_ui && g_ui->IsFocused() && !g_ui->IsExclusiveInputActive();
@@ -421,14 +439,18 @@ void LogDebug(u8* base, const Frame& frame) {
   const u32 state = CameraState(base);
   REXLOG_INFO(
       "eatlead_kbm: kbm {} inject {} keys {:04X} lt {} rt {} move {} ({},{}) motion ({:.1f},{:.1f}) "
-      "ticks {} polls {}/{}/{}/{} assist_zeroed {} cam {:08X} h {:.2f} p {:.2f} r {:.2f}",
+      "ticks {} polls {}/{}/{}/{} assist_zeroed {} cam {:08X} h {:.2f} p {:.2f} want {:.2f} {:.2f} "
+      "turned {:.2f} deg for {:.0f} counts",
       frame.kbm_active, frame.inject, frame.keys.buttons, frame.keys.left_trigger,
       frame.keys.right_trigger, frame.keys.move, frame.keys.lx, frame.keys.ly, frame.dx, frame.dy,
       frame.ticks, g_pad_polls[0].exchange(0), g_pad_polls[1].exchange(0),
       g_pad_polls[2].exchange(0), g_pad_polls[3].exchange(0), g_assist_zeroed.exchange(0), state,
       state ? LoadF32(base, state + kCamHeading) : 0.0f,
       state ? LoadF32(base, state + kCamPitch) : 0.0f,
-      state ? LoadF32(base, state + kCamRoll) : 0.0f);
+      state ? LoadF32(base, state + kCamWantedHeading) : 0.0f,
+      state ? LoadF32(base, state + kCamWantedPitch) : 0.0f, g_turn_deg, g_turn_counts);
+  g_turn_deg = 0.0;
+  g_turn_counts = 0.0;
   std::string vars;
   for (size_t i = 0; i < g_camera_vars.size(); ++i) {
     CameraVarStats& stats = g_camera_vars[i];
@@ -450,20 +472,33 @@ void DebugCamera(u8* base) {
   if (state == 0) {
     return;
   }
-  if (g_debug_nudge_heading.exchange(0) > 0) {
-    StoreF32(base, state + kCamHeading, LoadF32(base, state + kCamHeading) + 5.0f);
-    REXLOG_INFO("eatlead_kbm: debug heading +5 -> {:.2f}", LoadF32(base, state + kCamHeading));
+  // Auto nudge: once every 15 s of gameplay (the camera script is running), so the test needs
+  // nobody at the keys.
+  const int64_t now = NowMs();
+  if (g_settings.debug_auto_nudge.Get() && g_camera_vars[26].gets.load() > 0 &&
+      now - g_last_auto_nudge_ms >= 15000) {
+    g_last_auto_nudge_ms = now;
+    g_debug_nudge_heading.fetch_add(1);
+  }
+  auto nudge = [&](u32 current, u32 wanted, const char* what) {
+    const f32 before = LoadF32(base, current);
+    StoreF32(base, current, before + 5.0f);
+    StoreF32(base, wanted, LoadF32(base, wanted) + 5.0f);
+    REXLOG_INFO("eatlead_kbm: debug {} +5: {:.2f} -> {:.2f}", what, before,
+                LoadF32(base, current));
     g_debug_trace_frames = 20;
+  };
+  if (g_debug_nudge_heading.exchange(0) > 0) {
+    nudge(state + kCamHeading, state + kCamWantedHeading, "heading");
   }
   if (g_debug_nudge_pitch.exchange(0) > 0) {
-    StoreF32(base, state + kCamPitch, LoadF32(base, state + kCamPitch) + 5.0f);
-    REXLOG_INFO("eatlead_kbm: debug pitch +5 -> {:.2f}", LoadF32(base, state + kCamPitch));
-    g_debug_trace_frames = 20;
+    nudge(state + kCamPitch, state + kCamWantedPitch, "pitch");
   }
   if (g_debug_trace_frames > 0) {
     --g_debug_trace_frames;
-    REXLOG_INFO("eatlead_kbm: trace h {:.3f} p {:.3f}", LoadF32(base, state + kCamHeading),
-                LoadF32(base, state + kCamPitch));
+    REXLOG_INFO("eatlead_kbm: trace h {:.3f} p {:.3f} want {:.3f} {:.3f}",
+                LoadF32(base, state + kCamHeading), LoadF32(base, state + kCamPitch),
+                LoadF32(base, state + kCamWantedHeading), LoadF32(base, state + kCamWantedPitch));
   }
 }
 
@@ -479,6 +514,8 @@ void ApplyRawAim(u8* base, const Frame& frame) {
       static_cast<f32>(-frame.dy * scale * (g_settings.invert_y.Get() ? -1.0 : 1.0));
   StoreF32(base, state + kCamHeading, LoadF32(base, state + kCamHeading) + yaw);
   StoreF32(base, state + kCamPitch, LoadF32(base, state + kCamPitch) + pitch);
+  StoreF32(base, state + kCamWantedHeading, LoadF32(base, state + kCamWantedHeading) + yaw);
+  StoreF32(base, state + kCamWantedPitch, LoadF32(base, state + kCamWantedPitch) + pitch);
 }
 
 void BuildFrame(u8* base, u32 ticks) {
@@ -563,8 +600,21 @@ void BuildFrame(u8* base, u32 ticks) {
   if (frame.kbm_active && g_settings.aim.Get() == "raw") {
     ApplyRawAim(base, frame);
   }
-  if (g_settings.debug_keys.Get()) {
+  if (g_settings.debug_keys.Get() || g_settings.debug_auto_nudge.Get()) {
     DebugCamera(base);
+  }
+  if (g_settings.debug_log.Get()) {
+    if (const u32 state = CameraState(base)) {
+      const f32 heading = LoadF32(base, state + kCamHeading);
+      if (g_have_last_heading && frame.kbm_active) {
+        f64 turn = heading - g_last_heading;
+        turn -= 360.0 * std::round(turn / 360.0);
+        g_turn_deg += turn;
+        g_turn_counts += frame.dx;
+      }
+      g_last_heading = heading;
+      g_have_last_heading = true;
+    }
   }
   if (g_settings.debug_log.Get()) {
     LogDebug(base, frame);

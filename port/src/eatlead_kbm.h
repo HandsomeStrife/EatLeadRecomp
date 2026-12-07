@@ -27,7 +27,7 @@ class KbmSettings final : public rex::SettingOwner {
               "Mouse aim: stick (the mouse drives the right stick through the game's own camera "
               "curve) or raw (the mouse turns the camera directly, experimental)",
               rex::Allowed("stick", "raw"));
-  REX_SETTING(f64, sensitivity, 2.0,
+  REX_SETTING(f64, sensitivity, 3.0,
               "Mouse sensitivity: degrees turned per mouse count, in units of 0.022 degrees",
               rex::Range{0.05, 20.0});
   REX_SETTING(f64, stick_turn_rate, 240.0,
@@ -45,7 +45,7 @@ class KbmSettings final : public rex::SettingOwner {
   rex::Allowed("none", "a", "b", "x", "y", "lb", "rb", "lt", "rt", "l3", "r3", "start", "back", \
                "dpad_up", "dpad_down", "dpad_left", "dpad_right", "move_forward", "move_back",  \
                "move_left", "move_right", "walk")
-  REX_SETTING(std::string, shift, "none", "Shift key: the eatlead_keys binding it presses",
+  REX_SETTING(std::string, shift, "lb", "Shift key: the eatlead_keys binding it presses (sprint)",
               EATLEAD_KBM_BINDING_NAMES);
   REX_SETTING(std::string, ctrl, "l3", "Ctrl key: the eatlead_keys binding it presses (crouch)",
               EATLEAD_KBM_BINDING_NAMES);
@@ -56,6 +56,8 @@ class KbmSettings final : public rex::SettingOwner {
               "Debug: log input, camera variables and script constants about once a second");
   REX_SETTING(bool, debug_keys, false,
               "Debug: F8 / F9 turn the camera heading / pitch by 5 degrees for one frame");
+  REX_SETTING(bool, debug_auto_nudge, false,
+              "Debug: turn the camera heading by 5 degrees every 15 s of gameplay and trace it");
 };
 
 KbmSettings& Settings();
