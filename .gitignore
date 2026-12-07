@@ -1,0 +1,26 @@
+# Retail game content: every user supplies their own disc. NEVER commit any of it.
+*.iso
+*.xex
+*.xexp
+game/
+recomp/image.bin
+
+# Anything derived from the retail XEX (generated C++, build output, run data).
+port/generated/
+port/out/
+port/run/
+*.log
+*.out
+
+# Third-party checkouts. See README for the pinned versions.
+tools/
+
+# Screenshots, captures and run logs contain game footage/content.
+notes/screens/
+notes/logs/
+
+# Superseded XenonRecomp-only experiment.
+recomp/
+
+PM-NOTES.md
+.claude/

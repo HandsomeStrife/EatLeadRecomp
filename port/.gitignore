@@ -1,0 +1,6 @@
+# Generated C++ is derived from the retail XEX: never commit or upload it.
+generated/
+out/
+run/
+*.log
+*.out

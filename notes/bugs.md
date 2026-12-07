@@ -1,0 +1,17 @@
+# Known issues (from play-testing)
+
+## 2026-12-07: first Windows play-test (D3D12, RTX 4070 SUPER, 30fps build)
+- WORKING: controller input, sound and music, cutscenes/FMV, title screen and progression into gameplay.
+- FIXED (config): crate/TOFU label flicker. gpu.d3d12.render_target_path=rov fixes it (Run A, Dan confirmed). Proper RTV fix: backport Xenia canary #1131.
+  Likely in the Xenia-derived GPU path (render-target/EDRAM or texture cache), not game code.
+  Next: get the location plus a screenshot or clip from Dan, compare against the Vulkan driver, then try the gpu.* render-target settings.
+- Flicker detail (Dan): crate label/decal textures on the first level appear and disappear.
+  Recording: Win+Alt+R capture on Dan's PC (probably %USERPROFILE%\Videos\Captures).
+  The pattern suggests decals: depth bias / polygon offset or depth-format precision in the D3D12 path.
+- MISSING: no way to quit the game. The 360 original had no quit option; add "Quit" to the menus.
+
+## Requests
+- HD/4K quality pass: internal resolution scaling, texture quality/replacement, filtering, AA and other improvements. Needs a plan first.
+- KBM mode requested (raw mouse aim, rebinding, KB glyphs). Design in notes/kbm.md (matt-hazard-kbm).
+- QoL features requested: list to be agreed with Dan.
+- Dan couldn't skip the in-engine Sonny Tang cutscene: find the skip button and gating, and make skipping always available (QoL).
