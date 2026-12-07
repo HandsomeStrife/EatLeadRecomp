@@ -17,7 +17,6 @@
 
 #include <imgui.h>
 
-#include <rex/kernel/heap.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory/mapped_ptr.h>
@@ -25,6 +24,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "eatlead_cutscenes_logic.h"
+#include "eatlead_game_state.h"
 #include "eatlead_settings.h"
 
 namespace eatlead::cutscenes {
@@ -36,9 +36,6 @@ CutsceneSettings g_settings;
 using Clock = std::chrono::steady_clock;
 
 // Guest addresses, see notes/qol-flow.md.
-constexpr u32 kCineManagers = 0x824FA3E8;     // u32[2], indexed by [kCineManagerIndex]
-constexpr u32 kCineManagerIndex = 0x824FA3F0;
-constexpr u32 kCineController = 0xF8;         // manager: the running cinematic, 0 when none
 constexpr u32 kCineSkippable = 0xC4;          // manager: u8, the content allows the START skip
 constexpr u32 kActivePad = 0x82419364;        // i32, -1 when none
 
@@ -54,7 +51,6 @@ constexpr auto kMoviePromptLinger = std::chrono::milliseconds(250);
 SkipMachine g_machine;
 Clock::time_point g_movie_started{};
 bool g_movie_skippable = false;
-bool g_logged_bad_index = false;
 
 // Shared with the UI thread.
 std::atomic<int> g_prompt{static_cast<int>(Prompt::kNone)};
@@ -83,39 +79,10 @@ u8 Load8(u8* base, u32 addr) {
   return *rex::memory::GuestPtr<const u8*>(base, addr);
 }
 
-// True when [addr, addr + size) is committed, readable guest memory.
-bool Readable(u32 addr, u32 size) {
-  auto* space = rex::kernel::ThreadState::Get()->GetAddressSpace();
-  for (u32 page : {addr, addr + size - 1}) {
-    rex::kernel::BaseHeap* heap = space->LookupHeap(page);
-    u32 protect = 0;
-    u32 state = 0;
-    if (!heap || !heap->QueryProtect(page, &protect, &state) ||
-        !(state & rex::kernel::kMemoryAllocationCommit) ||
-        !(protect & rex::kernel::kMemoryProtectRead)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-// The running cinematic's manager, 0 when no in-engine cutscene plays. The pointer is checked before
-// it is read, because this runs on every frame, level unloads included.
-u32 ActiveCineManager(u8* base) {
-  const u32 index = Load32(base, kCineManagerIndex);
-  if (index > 1) {
-    if (!g_logged_bad_index) {
-      g_logged_bad_index = true;
-      REXLOG_WARN("eatlead: cutscenes: unexpected cine manager index {}", index);
-    }
-    return 0;
-  }
-  const u32 manager = Load32(base, kCineManagers + index * 4);
-  if (manager == 0 || !Readable(manager, kCineController + 4) ||
-      Load32(base, manager + kCineController) == 0) {
-    return 0;
-  }
-  return manager;
+// The running cinematic's manager, 0 when no in-engine cutscene plays (checked read, shared with
+// the flow features).
+u32 ActiveCineManager(u8* /*base*/) {
+  return game_state::ActiveCineManager();
 }
 
 int64_t NowMs(Clock::time_point now) {
