@@ -43,6 +43,8 @@ bool g_paused = false;
 Clock::time_point g_first_frame{};
 Clock::time_point g_last_world_tick{};
 Clock::time_point g_last_movie_frame{};
+// Written by the loader thread (file opens), read by the game thread.
+std::mutex g_map_mutex;
 std::string g_current_map;
 std::vector<FrameCallback> g_frame_callbacks;
 std::vector<MapCallback> g_map_callbacks;
@@ -105,10 +107,12 @@ bool CutsceneActive(bool* retail_skippable) {
 }
 
 bool InGameplayMap() {
+  std::lock_guard lock(g_map_mutex);
   return !g_current_map.empty() && g_current_map != kFrontEndMap;
 }
 
 std::string CurrentMap() {
+  std::lock_guard lock(g_map_mutex);
   return g_current_map;
 }
 
@@ -178,10 +182,14 @@ REX_MIDASM_HOOK(EatleadStateFileOpen, (u32 path_addr)) {
   if (maps == std::string::npos || path.size() < 4 || path.compare(path.size() - 4, 4, ".map")) {
     return;
   }
-  g_current_map = path.substr(maps);
-  Log("map " + g_current_map);
+  const std::string map = path.substr(maps);
+  {
+    std::lock_guard lock(g_map_mutex);
+    g_current_map = map;
+  }
+  Log("map " + map);
   for (MapCallback callback : g_map_callbacks) {
-    callback(g_current_map);
+    callback(map);
   }
 }
 REX_MIDASM_AT(EatleadStateFileOpen, 0x82268A50, before, r3);

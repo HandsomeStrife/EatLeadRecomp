@@ -43,7 +43,8 @@ void PressButtons(u16 buttons, int polls = 2);
 // Called on the guest thread at every world tick, after the state above is updated.
 using FrameCallback = void (*)();
 void AddFrameCallback(FrameCallback callback);
-// Called when the game opens a map file (lower case relative path), before it loads.
+// Called when the game opens a map file (lower case relative path), before it loads. Runs on the
+// thread that opens the file, not the game thread.
 using MapCallback = void (*)(const std::string& map);
 void AddMapCallback(MapCallback callback);
 
