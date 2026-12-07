@@ -888,3 +888,172 @@ The `explore` run (same build, no Y or START) reached the same cutscene and show
 - Q5 and Q6 belong in the release script before the first non-playtest release.
 - After the Q4 fix, review the uninstall path again: it's a destructive operation, and as before,
   fixes have been the riskiest changes in this branch.
+
+---
+
+## Re-review 3: feature/installer at f1d98f7 (PR #2, 2026-12-07)
+
+**Scope:**
+- `c089f10`: Q4 and Q7, uninstall
+- `f11c59f`: Q1, the old-backup guard
+- `10408fa`: Q3, Q5 and Q6, the release script
+- `8f72b3d`: docs and screenshots
+- `f1d98f7`: the Windows file picker
+
+**Build:** a clean export at f1d98f7 in this session's scratchpad (`inst4/`). **76 tests, 0
+failures.** The worktree was not touched.
+
+### Each finding
+
+- **Q1: fixed.**
+  - `ApplyStaged` refuses to start (before writing any journal) while `.update/backup` still
+    exists, with a clear message.
+  - The test uses a backup that can't be removed, and checks that nothing is journaled and the old
+    version stays whole.
+  - My mutation of the guard is killed.
+- **Q3: fixed.**
+  - `.gitignore` covers `release/out/`, `*.key`, `minisign.key`, `*.pdb`, `*.map` and
+    `*.minisig`. The test vectors are allowed back in.
+  - `release.ps1` also refuses to run if `git ls-files` finds any of these tracked.
+  - `release/minisign.pub` stays committable, as it must.
+- **Q4: fixed.**
+  - The uninstaller no longer deletes any folder. On a "Yes" it runs
+    `eatlead.exe --delete-game-files` at `usUninstall`, while the exe is still there. That calls
+    `DeleteInstalledGame`.
+  - `DeleteInstalledGame` acts only on a `kind = copy` record whose folder has our marker or
+    journal, and removes only manifest files, `.partial` files, the journal, the marker and folders
+    left empty.
+  - The test places decoys beside and among the game files, and checks a player's own folder or
+    image is never touched.
+  - My U1, U2 and U3 mutations (ignore the kind, ignore the marker, delete the whole folder) are
+    all killed.
+  - On Dan's PC, the same command removed 11,266 files and kept all 3 decoys.
+- **Q5: fixed.**
+  - `-Publish` never rebuilds.
+  - It re-hashes every file against the signed `SHA256SUMS` and verifies both signatures.
+  - It checks that `update.toml` is for `-Version`, that the staged exe reports that version
+    (`exe-version`, from an embedded `EATLEAD_VERSION=` marker that a volatile read keeps), and
+    that the exe's hash is the one listed in `update.toml`.
+  - A normal build also refuses a stale `-SkipBuild` exe.
+- **Q6: fixed.**
+  - The zip is built with `System.IO.Compression` using `/` names.
+  - `make-update` now refuses a package with a `\` entry, or with a manifest path that isn't an
+    exact entry name.
+- **Q7: mostly fixed.** `[UninstallDelete]` removes `{app}\*.dll` and `eatlead.exe`. It isn't
+    recursive, so a program file an update adds **in a subfolder** would still be left behind
+    (Q11).
+
+### The uninstall file list: your questions
+
+- **What if `install.toml` is missing or damaged?** Nothing is deleted:
+  - `InstallRecord::Load` fails, so `DeleteInstalledGame` returns "no install record".
+  - When the file is missing, Setup doesn't even ask.
+  - When it is damaged but still readable line by line, Setup's simpler parser can still find
+    `kind = copy` and ask. The exe then refuses, and the result code and the stderr line are thrown
+    away, so the player was told files would be deleted and nothing happens, silently (Q9).
+  - Either way it fails safe: files are left, never wrongly removed.
+- **What if an update added files?** Updates never add game files: only manifest files are game
+  files, and `IsAllowedUpdatePath` keeps updates out of `game/`. Program files an update added are
+  Q7's job (above).
+- **Can it leave the game half-removed?** Only if `--delete-game-files` is killed partway through.
+  - Files go first. The journal, the marker and then `install.toml` go last.
+  - So an interrupted run leaves a marked folder with a record pointing at it. A later reinstall
+    sees an incomplete install and offers to repair it.
+  - Nothing ends up unrecognisable, and the player's other files are never touched.
+  - **One leftover:** `DeletePartialInstall` never removes the install root itself. With the
+    default `{app}\game`, an empty `game` folder stays behind, and so does the empty program
+    folder (`RemoveDir({app})` fails because `game` is inside it). Cosmetic (Q10).
+
+### The new file picker (`f1d98f7`)
+
+**Sound as far as it goes:**
+- `IFileOpenDialog` runs on its own STA thread (`CoInitializeEx` per thread, released at the end),
+  unowned, and pumps its own messages.
+- The wizard keeps calling `RunFrame`, so the original deadlock can't happen.
+- `promise` and `last_folder` are captured by value or shared, so nothing dangles if the main
+  thread leaves first.
+- Closing the window doesn't wait for the picker.
+- Verified on the PC: click → dialog → real ISO → the Ready page.
+
+**Two new problems come from the picker no longer being modal:**
+
+**Q8. Low/Medium: the wizard stays live while the picker is open, and a late result can land on
+the wrong page.**
+- The inner loop throws away new pick requests, but every other button works while the dialog is
+  open. That includes Install, Back, Quit, "Use this file" and a typed path.
+- `ApplyPick` then applies the result whenever the picker closes:
+  - `PickSource` is page-guarded (Welcome or Resume only), so that path is safe.
+  - **`SetTargetChoice` isn't guarded at all.**
+- **Scenario:**
+  1. The player clicks "Change where it goes…".
+  2. The picker opens behind the window, or they ignore it, and they click **Install**.
+  3. Later they pick a folder, and the target changes in the middle of the copy.
+  4. A later Cancel then "Start over", or "Try again", uses the *new* folder:
+     - `DeletePartialInstall` runs where nothing was copied.
+     - The resume starts a second copy.
+     - The first, 6 GB partial copy is left orphaned.
+  - Only manifest files are ever deleted, so no foreign data is lost. But the install state goes
+    inconsistent.
+- **Also:** Quit and "finished" aren't checked inside the picker loop. A Quit clicked while a
+  picker is open, or hidden, does nothing until the picker closes.
+- **Fix:**
+  - While a picker is open, draw the wizard with input disabled, and a line such as "A file window
+    is open. Choose a file there, or close it." with a "Show it" button that calls
+    `SetForegroundWindow` on the dialog.
+  - Guard `SetTargetChoice` to the Options page.
+  - Check `Quit()` and `Finished()` in the inner loop.
+
+**Q8b. Info: an unowned dialog can open behind the game window.**
+- The player then sees a wizard that ignores "Find my game file…", which looks like the old hang.
+- The disabled-wizard notice in Q8's fix would cover this.
+
+**The cause of the original hang is still unknown.**
+- Owned by the game window, `Show` never returned. Unowned, it works.
+- The fresh-install notes also report that after the hung picker process was killed, new message
+  boxes in that desktop session stopped appearing: the uninstaller's prompts and Setup's "Exit
+  Setup".
+- That points to something wrong at the level of the desktop session or the window's thread, not
+  to the dialog itself.
+- **It isn't a defect of this commit.** But:
+  - **Re-run the GUI uninstall after a reboot,** prompts included. The Q4 prompt and the
+    `Exec(--delete-game-files)` call from Inno have never run end to end: the PC test ran the
+    command by hand, then uninstalled with `/VERYSILENT`, which skips the prompt and keeps the
+    game files.
+  - If prompts vanish again, the SDK window's thread state is the next place to look. The KBM and
+    flow branches add more SDK-window interaction.
+
+### Other findings
+
+**Q9. Low: a refused `--delete-game-files` is silent.**
+- `Exec`'s `ResultCode` is ignored, and the reason goes to stderr in a hidden window.
+- **Fix:** return a non-zero exit code when nothing was deleted, and have Setup show "The game files
+  in <folder> were left in place: <reason>".
+
+**Q10. Info: empty folders are left behind.**
+- The empty install root (`{app}\game`) stays, and so does the program folder because of it.
+- **Fix:** have `DeleteInstalledGame` remove the root when it's empty after deleting.
+
+**Q11. Info:** Q7's `*.dll` cleanup isn't recursive (see Q7 above).
+
+**Screenshots (`8f72b3d`):** launcher and Setup UI only, with no game imagery, and the username is
+redacted in the install path.
+
+### Mutation log, re-review 3 (scratch export only, all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| U1 | uninstall ignores `kind` (deletes for a player's folder or image) | KILLED |
+| U2 | uninstall ignores the marker or journal | KILLED |
+| U3 | uninstall deletes the whole folder | KILLED |
+| Q1 | swap starts while an old backup exists | KILLED |
+
+### Verdict: feature/installer at f1d98f7 - **merge after Q8**
+
+- Q1, Q3, Q4, Q5 and Q6 are closed, with tests that catch their mutations. Q7 is closed for the
+  usual case.
+- The uninstall file list fails safe in every case I could construct: missing record, damaged
+  record, foreign folder, interrupted run.
+- **Q8:** disable the wizard while a picker is open, and guard `SetTargetChoice`. The picker fix
+  traded a hang for a non-modal window, and that opens state races the modal design never had.
+- **Before playtesters uninstall:** run the full GUI uninstall once on a freshly rebooted PC, with
+  the prompts, and fix Q9 so a refusal is visible.

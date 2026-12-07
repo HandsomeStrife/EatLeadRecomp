@@ -228,3 +228,191 @@ reset.**
     author's harness result).
   - **Ship it only after the MSAA edge check (D4) on the PC.** It is the one behaviour the
     host-RT design can't match.
+
+---
+
+## Review: fork branch eatlead/pipeline-precompile at 01b1ecd (2026-12-07)
+
+**Scope:** `347fb9b` (background creation of stored pipelines, progress, holding the title) and
+`01b1ecd` (notes on the fixes already in it). The branch sits on top of the depth-bias commit.
+
+**Method:**
+- Read the D3D12 pipeline cache, the command processor, the tracker, the title gate and the
+  settings, in `tools/rexglue-sdk` after `git fetch fork`. That checkout was not switched or
+  changed.
+- No D3D12 here, and the author states the D3D12 runtime is untested.
+
+### What I checked and found sound
+
+**Thread safety**
+- **The queues:**
+  - The normal and urgent queues are both behind `creation_request_lock_`.
+  - A pipeline can sit in both queues, and `creation_claimed.exchange(true)` makes sure only the
+    first pop creates it.
+  - `urgent_queued` puts a pipeline into the urgent queue at most once.
+- **The handoff:**
+  - `FinishPipelineCreation` stores the state with release order, then sets `creation_finished`
+    under `creation_finished_mutex_` before `notify_all`. So a waiter between its predicate check
+    and its wait can't miss the wakeup.
+  - The root signature that creation prepares is an atomic, and the draw re-reads it after the
+    await (`GetRootSignatureByHandle`).
+- **No lock-order risk:** `creation_request_lock_` and `creation_finished_mutex_` are never held at
+  the same time.
+- **`pipelines_`** is only changed on the command processor thread. Storage init and draws both run
+  there, so a creation thread only ever touches stable `Pipeline*` objects.
+- **Duplicate stored descriptions** are skipped before a `Pipeline*` is collected (the
+  `equal_range` check), so no dangling pointer is queued.
+- **The tracker:**
+  - `Get()` is lock-free, so a progress callback can read progress, or call `ReleaseTitleHold`,
+    without deadlocking.
+  - Callbacks run in order under `notify_mutex_`.
+  - Throttled updates (`Notify(false)`) return before taking it unless they win the 50 ms
+    compare-and-swap. So at most one creation thread at a time is in a callback.
+  - A guard reset from inside its own callback is handled. So is a guard that outlives the
+    tracker, through a weak pointer.
+
+**When a pipeline fails to compile**
+- `CreateClaimedPipeline` finishes with `nullptr`, and the tracker counts it as failed **and**
+  done. So the progress still reaches Done, and a held title still starts.
+- Draws that use it are skipped, which is the same as before the branch.
+- Every early return in `InitializeShaderStorage` before queuing calls `Finish()` through a scope
+  guard, so a storage error can't leave the progress stuck at "translating".
+
+**Can the hold deadlock or hang forever?**
+- `WaitForTitleStart` returns on any of: Done, `ReleaseTitleHold`, an unload (`launch_gate_` is a
+  `jthread`, and its stop callback wakes the wait), or the timeout. The timeout defaults to
+  `precompile_hold_timeout_s = 600`.
+- The stop callback is registered before the lock is taken, and `WakeWaiters` takes the mutex, so
+  no wakeup can be lost.
+- Storage init runs from the command processor's queued functions, which the worker loop runs
+  without any guest commands. So holding the title can't starve the creation it waits for. The
+  author's lavapipe run (held → 51/51 → started) shows this on Vulkan.
+- With no shader storage, `storage_used` is false and nothing is held.
+- **The one way to hang forever** is `precompile_hold_timeout_s = 0` ("never") together with a
+  phase that never reaches Done. I found no code path that leaves it un-Done, but "0 = forever" on
+  a hold is a footgun (P3).
+
+**Can the non-held mode race the game's own pipeline creation?**
+- Not by data race: the game's new pipelines go into the same priority queue, and the draw that
+  needs one moves it to the urgent queue, which the creation threads serve first.
+- **Waits are bounded:**
+  - Colour draws share a budget of `async_pipeline_wait_ms` per frame (10 ms by default), then
+    are skipped.
+  - Depth-only draws, and synchronous compilation, wait until the pipeline exists. They create it
+    on the processor thread if no creation thread has claimed it, so they wait for at most one
+    pipeline compile, never for the whole queue.
+
+### Findings
+
+**P1. Medium: stored pipelines are now created in the background by default, so the first frames
+skip draws.**
+- `async_shader_compilation` defaults to **true**, so `create_in_background` is the normal path.
+- **Before:** every stored pipeline was created before the first guest draw. A cold first run was
+  a black wait, but the picture was complete.
+- **Now, with the hold off (the default):** the title starts at once, and draws whose pipelines
+  aren't ready are skipped after the 10 ms-per-frame budget. On a cold cache that means seconds of
+  missing geometry in the first scenes.
+- That swaps "black screen" for "pop-in", for every title on this SDK.
+- **For Eat Lead:** turn `precompile_hold_title` on in the port's built-in defaults (title layer),
+  with the planned loading screen fed by `OnPipelinePrecompileProgress`. Or else document that the
+  first cold run pops in.
+
+**P2. Medium (a pin blocker): the D3D12 path has never run.**
+- D3D12 is the shipping driver. Untested so far:
+  - the urgent queue
+  - waiting until created for depth-only draws
+  - the root-signature re-read after the await
+  - the hold
+- Before the port pins this branch, do a cold-cache run on Dan's PC (delete `cache/shaders/local`)
+  with the hold on and off. Check the log for the "Creating N … in the background" line, the
+  held/started lines, and `failed` = 0.
+
+**P3. Low: `precompile_hold_timeout_s = 0` means "hold forever".**
+- If anything ever leaves the phase short of Done (a future early return without the guard, or a
+  driver failure after the hold was requested), the title never starts.
+- **Fix:** make 0 mean "the default" or "no hold", or clamp the timeout to a maximum (say 15
+  minutes) and log loudly when it fires.
+
+**P4. Info:**
+- **Callback timing:** subscriber callbacks run on creation threads under `notify_mutex_`, so they
+  must be quick. Say so in the `OnPipelinePrecompileProgress` doc comment. A UI should copy the
+  progress and return.
+- **Failed pipelines:** they are counted, but only visible through the progress struct. Log
+  "N pipelines failed" at Done, so a broken cache is visible in the log.
+- **ABI:** `IGraphicsSystem` moved to version 5, which is an ABI change for any other title
+  linking this fork.
+
+### Verdict: eatlead/pipeline-precompile - **sound, but not ready to pin**
+
+- The threading is careful and correct by reading. Failures can't wedge the progress, and the hold
+  always ends in normal configurations.
+- **Before the port pins this branch:**
+  - P2: the first D3D12 runtime run, cold cache, hold on and off.
+  - P1: choose on purpose between the hold and accepting pop-in. The default now pops in.
+- P3 is a small hardening.
+
+---
+
+## Re-review: PR #5, feature/sdk-submodule at cfbf085 (2026-12-07)
+
+**Scope:** `06ff15a` (the fixes for D1, D2 and D3) and the merge of main.
+
+**Method:** run in this session's scratchpad (`fresh/`), using the SDK already built from the pin
+`65a50da`, which is unchanged.
+
+### Each finding
+
+**D1: fixed.**
+- `.gitmodules` uses `https://github.com/HandsomeStrife/rexglue-sdk.git`.
+- An anonymous `git ls-remote` of that URL (SSH disabled) sees `eatlead/main` at `65a50da`.
+- All 17 of the SDK's own nested submodule URLs are https too, so a public
+  `--recurse-submodules` clone needs no key.
+- The README shows maintainers `pushInsteadOf`.
+
+**D2: fixed. I reproduced the case, and it now fails.**
+
+| Step | Result |
+|-|-|
+| A folder configured with 6bfc32e's CMakeLists and `rexglue_DIR` set to the plain `tools/` SDK | rc=0, `Found ReXGlue SDK 0.13.1`: the old silent case |
+| The **same folder** reconfigured at cfbf085, no arguments | **rc=1**: "This build folder is set to the ReXGlue SDK at …/tools/rexglue-sdk/… but this port uses …", with the remedy |
+| `cmake -U rexglue_DIR` on that folder | rc=0, `0.13.1.1-dev.g65a50da1` from the submodule |
+| A new folder with `-DEATLEAD_REXGLUE_PREFIX=<plain SDK>` | **rc=1**: "version 0.13.1, a plain release without our patches" |
+| A new folder with `-Drexglue_DIR=<plain SDK>` | **rc=1** |
+
+**The runtime check:**
+- `FindUnregisteredTitleSettingDefaults` runs in `OnInit`, after the driver modules have
+  registered their settings. It skips `gpu.d3d12.*` unless the driver is `d3d12`.
+- `GetDriverName()` returns the setting, with `any` mapped to `d3d12` on Windows, so the skip is
+  right.
+- **Checked against the null GPU driver** that the headless tests use: I rebuilt cfbf085 and booted
+  it headless with `--gpu.driver=null`. It ran normally, with **no** "built-in defaults name
+  settings…" error, because the `rexgpu-xenos-null` module registers the `gpu.xenos.*` settings.
+  So the check doesn't misfire in headless or CI runs.
+- A Debug build fails init on a missing name, and a Release build logs it.
+
+**D3: documented, not fixed.**
+- The README and `main.cpp` now say "reset to default" goes to the SDK's default for the session,
+  and the next start applies the built-in values again.
+- That is what we agreed in the review. A real fix needs a `SetDefault` in the fork, or the
+  planned PC Settings menu resetting to the built-in values itself.
+
+### New findings
+
+**D7. Low: the "patched SDK" version test expires at the next SDK release.**
+- `rexglue_VERSION VERSION_LESS_EQUAL 0.13.1.0` rejects a plain 0.13.1 only.
+- After the pin moves to a base of 0.14.0, a **plain** 0.14.0 (no patches, so the labels flicker
+  again) passes it, because 0.14.0 > 0.13.1.0.
+- **Fix:** test the patch count itself: `rexglue_VERSION_TWEAK` must be greater than 0, or the
+  fourth version component greater than 0. Then the rule keeps working whatever the base version
+  is.
+
+**D8. Info:** `EATLEAD_REXGLUE_PREFIX` is cached as an absolute path. Moving or renaming the clone
+gives "No ReXGlue SDK at …" until the cache is deleted. The message says what to do.
+
+### Verdict: PR #5 at cfbf085 - **merge**
+
+- D1 and D2 are closed, and D2's failure case was reproduced before and after the fix.
+- The runtime check of the defaults works and doesn't misfire under the null driver.
+- D3 is documented as agreed.
+- D7 is a one-line hardening for the next SDK bump.
+- The decal-fix MSAA check (D4) still stands before shipping.
