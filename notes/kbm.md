@@ -354,6 +354,36 @@ conflicts are checked per pad button (`BindingConfig::conflict_mask/shares_with`
 Switching is live: the next frame reads `kbm_active`. Prompts that are cached as built text update the next time they
 are built. The worst case is a prompt showing the old device until it is re-shown, which is acceptable.
 
+### 7.2b What was built instead (phase 4, 2026-12-07)
+
+Static RE replaced the per-tag plan above with something simpler that covers every prompt at once:
+
+- **All button prompts draw from one 256x256 texture, `UI_Buttons_X360`** (texture record `ui_x360buttons`, inline in
+  `Games/0000000100000001.gam`). 22 sprite records point into it (`UI_Button1..4`, `UI_ButtonBack/Confirm`,
+  `UI_ButtonStart1/2`, `UI_ButtonL1/L2/L3`, `R1/R2/R3`, `LStick/RStick`, `Dpad*`), each with a pixel size and a UV rect
+  (the rect table is in `eatlead_glyph_sheet.h`). No map has another button sheet; `UI_ButtonBorder_*` is menu frame art.
+- **Texture format:** 32-bit, Xenos 2D tiled, texel bytes **B, A, R, G**; mips 256 / 128 / 64 / 32 at +0 / +0x40000 /
+  +0x50000 / +0x54000, packed tail at +0x55000, block 0x56000 bytes, starting 0x60 after the record name.
+- **Runtime (`eatlead_glyphs.cpp`):** the original block is read from the disc at title launch (nothing from the game is
+  stored in the repo). Each frame (InputTick) an incremental scan of the physical views (0xA0000000, 0xE0000000, 4 KB steps,
+  16 MB a frame) looks for copies holding the original or our sheet; a fresh pass runs every ~10 s, and a copy that stops
+  matching is dropped and the scan restarts, so a level load that re-uploads or moves the texture is picked up. A copy is
+  written only when it holds exactly the game's sheet or exactly what we last wrote (`Classify`/`ShouldWrite`, tested).
+  Writes go through `GuestMemory::CopyTo`, so the GPU write watch on those pages invalidates the texture.
+- **The keyboard and mouse sheet (`eatlead_glyph_sheet.cpp`)** is drawn at runtime on a worker thread from the live
+  bindings (`kbm::CurrentGlyphSet`, rebuilt when they change): keycaps (light face, dark outline, depth skirt, gloss), a
+  mouse with the bound button lit for LMB/RMB/MMB, a wheel arrow for wheel bindings, one "WASD" cap for the left stick, a
+  mouse with arrows for the right stick, two caps for the d-pad pair sprites. Labels use stb_truetype (the copy in the
+  SDK's ImGui) with a system bold sans font loaded at runtime (`eatlead_kbm.prompt_font`, default Segoe UI / Arial / DejaVu
+  Bold), or a built-in 5x7 pixel font. A pad binding with no key keeps its pad glyph.
+- **Switching:** follows the KBM device switch (`PromptsWantKbm`); `eatlead_kbm.prompt_icons=false` keeps pad prompts.
+- **Controller Layout screen:** a single pad picture, so it gets a keyboard and mouse controls panel (ImGui, no inputs,
+  a system font) over the picture while it is shown in KBM mode. The screen is recognised by hooking
+  `gcDoUIShowDialog::Execute` 0x82259630 / `gcDoUIHideDialog::Execute` 0x82259258 (vtables 0x820137A0 / 0x820135C0) and
+  reading each op's own debug text (vtable slot 0x60) for "ControllerLayout". The panel dialog exists only while shown.
+- Tests: `port/tests/glyph_sheet_test.cpp` (tiling, byte order, mips, tail kept, labels, sheet drawing, write guard),
+  run by `port/tests/run_tests.sh`, which can also write a preview of the sheet.
+
 ### 7.3 Menus
 
 - **Keyboard:** works through the pad layer with no extra code. Arrows/WASD go to the d-pad (menu elements 36-39, with the

@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -33,6 +34,8 @@
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
 
+#include "eatlead_glyph_sheet.h"
+#include "eatlead_glyphs.h"
 #include "eatlead_kbm_logic.h"
 
 namespace eatlead::kbm {
@@ -165,13 +168,13 @@ constexpr rex::hid::BindingConfig kBindingConfigs[kBindCount] = {
      .description = "Pad R3 (right stick click): aim/camera position"},
     {.name = "start", .defaults = "Escape", .description = "Pad START: pause"},
     {.name = "back", .defaults = "Backspace", .description = "Pad BACK: menu back"},
-    {.name = "dpad_up", .defaults = "Up,3",
+    {.name = "dpad_up", .defaults = "3,Up",
      .description = "Pad d-pad up: activate an upgrade (fire or ice), menu up"},
-    {.name = "dpad_down", .defaults = "Down,4",
+    {.name = "dpad_down", .defaults = "4,Down",
      .description = "Pad d-pad down: activate an upgrade (fire or ice), menu down"},
-    {.name = "dpad_left", .defaults = "Left,1,WheelDown",
+    {.name = "dpad_left", .defaults = "1,Left,WheelDown",
      .description = "Pad d-pad left: cycle weapon, menu left"},
-    {.name = "dpad_right", .defaults = "Right,2,WheelUp",
+    {.name = "dpad_right", .defaults = "2,Right,WheelUp",
      .description = "Pad d-pad right: cycle weapon, menu right"},
     {.name = "move_forward", .defaults = "W", .description = "Move forward (left stick up)"},
     {.name = "move_back", .defaults = "S", .description = "Move back (left stick down)"},
@@ -782,8 +785,11 @@ void BuildFrame(u8* base, u32 ticks) {
   if (g_settings.debug_log.Get()) {
     LogDebug(base, frame);
   }
-  std::lock_guard lock(g_frame_mutex);
-  g_frame = frame;
+  {
+    std::lock_guard lock(g_frame_mutex);
+    g_frame = frame;
+  }
+  glyphs::Tick();
 }
 
 Frame CurrentFrame() {
@@ -950,6 +956,165 @@ ConstantKind ClassifyConstant(PPCContext& ctx, u8* base, u32 op) {
 
 KbmSettings& Settings() {
   return g_settings;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the prompts show. Any thread: the binding set and the settings are thread safe.
+
+bool PromptsWantKbm() {
+  std::lock_guard lock(g_switch_mutex);
+  return g_switch.IsKbm(CurrentMode());
+}
+
+namespace {
+
+// The keys of a binding, first to last, plus a bare Shift / Ctrl / Alt pointed at it.
+std::vector<rex::InputSource> SourcesOf(size_t binding) {
+  std::vector<rex::InputSource> sources;
+  if (g_bindings) {
+    sources = g_bindings->GetSources(binding);
+  }
+  const std::pair<rex::VirtualKey, std::string> modifiers[] = {
+      {rex::VirtualKey::kShift, g_settings.shift.Get()},
+      {rex::VirtualKey::kControl, g_settings.ctrl.Get()},
+      {rex::VirtualKey::kMenu, g_settings.alt.Get()},
+  };
+  for (const auto& [key, name] : modifiers) {
+    if (name == kBindingConfigs[binding].name) {
+      rex::InputSource source;
+      source.type = rex::InputSourceType::kKey;
+      source.code = static_cast<u16>(key);
+      sources.push_back(source);
+    }
+  }
+  return sources;
+}
+
+std::string SourceLabel(const rex::InputSource& source) {
+  if (source.type == rex::InputSourceType::kMouseWheel) {
+    return source.sign > 0 ? "WHEEL UP" : "WHEEL DOWN";
+  }
+  const auto key = static_cast<rex::VirtualKey>(source.code);
+  switch (key) {
+    case rex::VirtualKey::kLButton:
+      return "LEFT CLICK";
+    case rex::VirtualKey::kRButton:
+      return "RIGHT CLICK";
+    case rex::VirtualKey::kMButton:
+      return "MIDDLE CLICK";
+    default:
+      break;
+  }
+  std::string label;
+  if (rex::HasFlags(source.modifiers, rex::KeyModifiers::kShift)) label += "SHIFT+";
+  if (rex::HasFlags(source.modifiers, rex::KeyModifiers::kCtrl)) label += "CTRL+";
+  if (rex::HasFlags(source.modifiers, rex::KeyModifiers::kAlt)) label += "ALT+";
+  return label + glyphs::KeyLabel(rex::VirtualKeyToString(key));
+}
+
+// One sprite's glyph from the first keyboard or mouse input of a binding.
+glyphs::Glyph GlyphOf(size_t binding) {
+  using Kind = glyphs::Glyph::Kind;
+  for (const rex::InputSource& source : SourcesOf(binding)) {
+    if (source.type == rex::InputSourceType::kMouseWheel) {
+      return {Kind::kWheel, {}, 0, source.sign > 0 ? 1 : -1};
+    }
+    if (source.type != rex::InputSourceType::kKey) {
+      continue;
+    }
+    switch (static_cast<rex::VirtualKey>(source.code)) {
+      case rex::VirtualKey::kLButton:
+        return {Kind::kMouse, {}, 0};
+      case rex::VirtualKey::kRButton:
+        return {Kind::kMouse, {}, 1};
+      case rex::VirtualKey::kMButton:
+        return {Kind::kMouse, {}, 2};
+      default:
+        return {Kind::kKey, {SourceLabel(source), "", "", ""}};
+    }
+  }
+  return {};
+}
+
+std::string FirstLabel(size_t binding) {
+  const glyphs::Glyph glyph = GlyphOf(binding);
+  return glyph.kind == glyphs::Glyph::Kind::kKey ? glyph.labels[0] : std::string();
+}
+
+}  // namespace
+
+glyphs::GlyphSet CurrentGlyphSet() {
+  using glyphs::Sprite;
+  using Kind = glyphs::Glyph::Kind;
+  glyphs::GlyphSet set{};
+  auto put = [&](Sprite sprite, glyphs::Glyph glyph) { set[static_cast<size_t>(sprite)] = glyph; };
+  put(Sprite::kA, GlyphOf(kBindA));
+  put(Sprite::kB, GlyphOf(kBindB));
+  put(Sprite::kX, GlyphOf(kBindX));
+  put(Sprite::kY, GlyphOf(kBindY));
+  put(Sprite::kBack, GlyphOf(kBindBack));
+  put(Sprite::kStart, GlyphOf(kBindStart));
+  put(Sprite::kLB, GlyphOf(kBindLB));
+  put(Sprite::kRB, GlyphOf(kBindRB));
+  put(Sprite::kLT, GlyphOf(kBindLT));
+  put(Sprite::kRT, GlyphOf(kBindRT));
+  put(Sprite::kL3, GlyphOf(kBindL3));
+  put(Sprite::kR3, GlyphOf(kBindR3));
+  put(Sprite::kDpadUp, GlyphOf(kBindDpadUp));
+  put(Sprite::kDpadDown, GlyphOf(kBindDpadDown));
+  put(Sprite::kDpadLeft, GlyphOf(kBindDpadLeft));
+  put(Sprite::kDpadRight, GlyphOf(kBindDpadRight));
+  const std::string left = FirstLabel(kBindDpadLeft), right = FirstLabel(kBindDpadRight);
+  if (!left.empty() && !right.empty()) {
+    put(Sprite::kDpadLeftRight, {Kind::kTwoKeys, {left, right, "", ""}});
+  }
+  const std::string up = FirstLabel(kBindDpadUp), down = FirstLabel(kBindDpadDown);
+  if (!up.empty() && !down.empty()) {
+    put(Sprite::kDpadUpDown, {Kind::kTwoKeys, {up, down, "", ""}});
+  }
+  const std::string fwd = FirstLabel(kBindForward), back = FirstLabel(kBindBackward),
+                    lft = FirstLabel(kBindLeft), rgt = FirstLabel(kBindRight);
+  if (!fwd.empty() && !back.empty() && !lft.empty() && !rgt.empty()) {
+    put(Sprite::kLStick, {Kind::kMoveKeys, {fwd, lft, back, rgt}});
+  }
+  put(Sprite::kRStick, {Kind::kMouseMove});
+  return set;
+}
+
+std::vector<std::pair<std::string, std::string>> ControlsList() {
+  // The rows of the game's Controller Layout screen, with what the player has bound to each.
+  auto keys = [](std::initializer_list<size_t> bindings) {
+    std::string text;
+    for (size_t binding : bindings) {
+      for (const rex::InputSource& source : SourcesOf(binding)) {
+        if (source.type == rex::InputSourceType::kKey ||
+            source.type == rex::InputSourceType::kMouseWheel) {
+          text += (text.empty() ? "" : ", ") + SourceLabel(source);
+        }
+      }
+    }
+    return text.empty() ? std::string("-") : text;
+  };
+  const std::string move = FirstLabel(kBindForward) + " " + FirstLabel(kBindLeft) + " " +
+                           FirstLabel(kBindBackward) + " " + FirstLabel(kBindRight);
+  return {
+      {"Move", move},
+      {"Walk (hold)", keys({kBindWalk})},
+      {"Sprint", keys({kBindLB})},
+      {"Aim / camera", "MOUSE"},
+      {"Fire", keys({kBindRT})},
+      {"Zoom (hold)", keys({kBindLT})},
+      {"Reload", keys({kBindRB})},
+      {"Enter / exit cover, move around cover", keys({kBindA})},
+      {"Change cover, vault over cover", keys({kBindB})},
+      {"Point to cover", keys({kBindY})},
+      {"Interact, pick up guns, melee", keys({kBindX})},
+      {"Crouch in cover", keys({kBindL3})},
+      {"Camera side", keys({kBindR3})},
+      {"Cycle weapon", keys({kBindDpadLeft, kBindDpadRight})},
+      {"Fire / ice upgrade", keys({kBindDpadUp, kBindDpadDown})},
+      {"Pause", keys({kBindStart})},
+  };
 }
 
 rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui) {

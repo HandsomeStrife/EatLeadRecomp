@@ -2,6 +2,7 @@
 
 #include <rex/app/title_app.h>
 
+#include "eatlead_glyphs.h"
 #include "eatlead_kbm.h"
 #include "eatlead_quit.h"
 #include "eatlead_settings.h"
@@ -22,11 +23,13 @@ class EatleadApp : public rex::app::TitleApp {
   rex::Result<void> OnInit() override {
     REX_TRY_VOID(TitleApp::OnInit());
     eatlead::SetGraphics(&GetGraphics());
+    eatlead::glyphs::InitUi(GetUI());
     return eatlead::kbm::Init(GetInput(), GetUI());
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     REX_TRY_VOID(TitleApp::OnTitleLaunch(title));
+    REX_TRY_VOID(eatlead::glyphs::OnTitleLaunch(title));
     return eatlead::quit::OnTitleLaunch(title);
   }
 

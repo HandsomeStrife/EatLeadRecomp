@@ -3,6 +3,10 @@
 #pragma once
 
 #include <string>
+#include <utility>
+#include <vector>
+
+#include "eatlead_glyph_sheet.h"
 
 #include <rex/result.h>
 #include <rex/setting.h>
@@ -55,6 +59,11 @@ class KbmSettings final : public rex::SettingOwner {
   REX_SETTING(std::string, alt, "walk", "Alt key: the eatlead_keys binding it presses (walk)",
               EATLEAD_KBM_BINDING_NAMES);
 #undef EATLEAD_KBM_BINDING_NAMES
+  REX_SETTING(bool, prompt_icons, true,
+              "Show keyboard and mouse keys in the game's button prompts while using them");
+  REX_SETTING(std::string, prompt_font, "",
+              "Font file for the key labels in prompts (empty: a system bold sans font)",
+              rex::kRequiresRestart);
   REX_SETTING(bool, debug_log, false,
               "Debug: log input, camera variables and script constants about once a second");
   REX_SETTING(bool, debug_keys, false,
@@ -68,5 +77,12 @@ KbmSettings& Settings();
 // TitleApp::OnInit: registers the key bindings ([eatlead_keys] in the config, editable in F4) and
 // starts listening to window input.
 rex::Result<void> Init(rex::hid::IInputSystem& input, rex::ui::IUISystem& ui);
+
+// Any thread. True while keyboard and mouse are the device in use (prompts show keys).
+bool PromptsWantKbm();
+// Any thread. What each button sprite shows for the current bindings.
+glyphs::GlyphSet CurrentGlyphSet();
+// Any thread. Action and the keys bound to it, for the keyboard and mouse controls panel.
+std::vector<std::pair<std::string, std::string>> ControlsList();
 
 }  // namespace eatlead::kbm
