@@ -51,7 +51,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Runs natively on Windows** | No emulator. The game's own code runs directly on your PC | ✅ Done |
 | **60 frames per second** | Twice as smooth as the original 30fps, using the engine's own built-in 60fps mode | ✅ Done (being play-tested) |
 | **Flickering labels fixed** | Labels and decals on objects no longer flicker in and out | ✅ Fixed (our fix to the graphics engine) |
-| **Fast startup** | No long black screen while graphics are prepared (56 seconds down to about 1) | ✅ Fixed (being integrated) |
+| **Fast startup** | No long black screen while graphics are prepared (56 seconds down to about 1) | ✅ Done |
 | **Sharper image** | The game renders at double resolution and scales down to your screen, smoothing jagged edges | ✅ Done (2x is the default) |
 | **Sharper textures** | Floors and walls stay crisp into the distance (16x anisotropic filtering) | ✅ Done |
 | **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Working, 🔨 being polished |
