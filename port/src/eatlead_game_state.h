@@ -30,8 +30,13 @@ inline constexpr u16 kY = 0x8000;
 // Guest main thread (game loop) only.
 bool Paused();             // the world tick is holding game time (pause menu, etc.)
 bool WorldTicking();       // a world tick ran in the last 150 ms (not loading, not a modal loop)
+bool GameplayCameraActive();  // the player camera script ran in the last 150 ms
 bool MoviePlaying();       // PlayMovie's loop ran in the last 150 ms
+// The running cinematic's manager, 0 when none. The pointer is checked (committed, readable) before
+// it is read, because this runs during level unloads too.
+u32 ActiveCineManager();
 bool CutsceneActive(bool* retail_skippable);
+bool Readable(u32 addr, u32 size);  // [addr, addr + size) is committed, readable guest memory
 bool InGameplayMap();      // the last map loaded is not the front end
 std::string CurrentMap();  // "maps\<hash>.map", lower case, empty before the first
 double SecondsSinceFirstFrame();

@@ -16,6 +16,7 @@
 #include <mutex>
 #include <vector>
 
+#include <rex/kernel/heap.h>
 #include <rex/kernel/thread_state.h>
 #include <rex/logging/log_category.h>
 #include <rex/memory/mapped_ptr.h>
@@ -43,6 +44,9 @@ bool g_paused = false;
 Clock::time_point g_first_frame{};
 Clock::time_point g_last_world_tick{};
 Clock::time_point g_last_movie_frame{};
+Clock::time_point g_last_gameplay_camera{};
+u32 g_camera_writes = 0;  // debug: per-second count
+Clock::time_point g_camera_count_since{};
 // Written by the loader thread (file opens), read by the game thread.
 std::mutex g_map_mutex;
 std::string g_current_map;
@@ -86,20 +90,54 @@ bool WorldTicking() {
   return Clock::now() - g_last_world_tick < kTickWindow;
 }
 
+bool GameplayCameraActive() {
+  return Clock::now() - g_last_gameplay_camera < kTickWindow;
+}
+
 bool MoviePlaying() {
   return Clock::now() - g_last_movie_frame < kTickWindow;
 }
 
-bool CutsceneActive(bool* retail_skippable) {
+bool Readable(u32 addr, u32 size) {
+  auto* space = rex::kernel::ThreadState::Get()->GetAddressSpace();
+  for (u32 page : {addr, addr + size - 1}) {
+    rex::kernel::BaseHeap* heap = space->LookupHeap(page);
+    u32 protect = 0;
+    u32 state = 0;
+    if (!heap || !heap->QueryProtect(page, &protect, &state) ||
+        !(state & rex::kernel::kMemoryAllocationCommit) ||
+        !(protect & rex::kernel::kMemoryProtectRead)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+u32 ActiveCineManager() {
   u8* base = Membase();
   const u32 index = Load32(base, kCineManagerIndex);
   if (index > 1) {
-    return false;
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      REXLOG_WARN("eatlead: game_state: unexpected cine manager index {}", index);
+    }
+    return 0;
   }
   const u32 manager = Load32(base, kCineManagers + index * 4);
-  if (manager == 0 || Load32(base, manager + kCineController) == 0) {
+  if (manager == 0 || !Readable(manager, kCineController + 4) ||
+      Load32(base, manager + kCineController) == 0) {
+    return 0;
+  }
+  return manager;
+}
+
+bool CutsceneActive(bool* retail_skippable) {
+  const u32 manager = ActiveCineManager();
+  if (manager == 0) {
     return false;
   }
+  u8* base = Membase();
   if (retail_skippable) {
     *retail_skippable = *rex::memory::GuestPtr<const u8*>(base, manager + kCineSkippable) != 0;
   }
@@ -197,3 +235,21 @@ REX_MIDASM_HOOK(EatleadStateFileOpen, (u32 path_addr)) {
   }
 }
 REX_MIDASM_AT(EatleadStateFileOpen, 0x82268A50, before, r3);
+
+// gcValCameraVariable set (0x822599C8), the store of camera variable 9 (state +0x110, the wanted
+// heading). The player camera script writes it every gameplay frame (notes/kbm.md 3.2); cutscenes,
+// menus and other screens with their own cameras don't.
+REX_MIDASM_HOOK(EatleadStateGameplayCamera, (u32 unused)) {
+  (void)unused;
+  const Clock::time_point now = Clock::now();
+  g_last_gameplay_camera = now;
+  ++g_camera_writes;
+  if (now - g_camera_count_since >= std::chrono::seconds(1)) {
+    if (g_settings.log_game_state.Get()) {
+      REXLOG_INFO("eatlead: game_state: gameplay camera writes {}/s", g_camera_writes);
+    }
+    g_camera_writes = 0;
+    g_camera_count_since = now;
+  }
+}
+REX_MIDASM_AT(EatleadStateGameplayCamera, 0x82259A98, before, r11);
