@@ -1,6 +1,7 @@
 #!/bin/bash
 # Headless checks for the flow features: load waits and pause on focus loss. Needs the Linux Release
-# build and the disc (see port/tests/README.md). Usage: flow_suite.sh [L O F P]. Exit code = failures.
+# build and the disc (see port/tests/README.md). Usage: flow_suite.sh [L O F P T G]. Exit code =
+# failures.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -38,7 +39,9 @@ checknum() {  # checknum <desc> <run> <value> <python comparison, e.g. "< 1.5">
 }
 LEVEL="5:start,9:a,14:a,19:a,24:a"
 LOG=--eatlead_debug.log_game_state=true
-for run in ${*:-L O F P}; do case $run in
+# Into level 1, skip its opening cutscene with START then Y; a tutorial popup follows.
+SKIPPED="$LEVEL,33:start,37:y"
+for run in ${*:-L O F P T G}; do case $run in
   L) "$here/run_game.sh" L 55 $LOG --eatlead_focus.debug_fake_focus_loss_s=36 "--eatlead_debug.pad_script=$LEVEL"
      check "min load time patched" L "has" "load_waits: LoadingMapMinTime .*[1-9] set from 2.0 to 0"
      checknum "new-game map loads in under 1.5 s" L "$(load_s L)" "< 1.5"
@@ -61,6 +64,17 @@ for run in ${*:-L O F P}; do case $run in
   P) "$here/run_game.sh" P 55 $LOG --eatlead_focus.debug_fake_focus_loss_s=38 "--eatlead_debug.pad_script=$LEVEL,33:start"
      check "player paused first" P "has" "pad_script t=33"
      check "already paused: no extra START" P "lacks" "pressed START to pause" ;;
+  T) "$here/run_game.sh" T 55 $LOG --eatlead_focus.debug_fake_focus_loss_s=44 "--eatlead_debug.pad_script=$SKIPPED"
+     check "the tutorial popup is up (game paused after the skip)" T "has" "skipping cinematic"
+     check "focus lost on the popup is noticed" T "has" "focus: lost, pause pending"
+     check "no START on the tutorial popup" T "lacks" "pressed START to pause" ;;
+  G) "$here/run_game.sh" G 80 $LOG --eatlead_focus.debug_fake_focus_loss_s=70 \
+       "--eatlead_debug.pad_script=$SKIPPED,45:a,50:a,55:x,60:a"
+     check "the player camera runs in gameplay" G "has" "gameplay camera writes (5[0-9]|6[0-9])/s"
+     check "focus lost in gameplay presses START" G "has" "focus: pressed START to pause \(maps.342be9db1b25fc10"
+     if awk '/focus: pressed START/ {f=1} f && /game_state: paused/ {ok=1} END {exit !ok}' "$out/G/all.log"; then
+       echo "PASS G: the game pauses after that START"; else
+       echo "FAIL G: the game pauses after that START"; fails=$((fails + 1)); fi ;;
 esac; done
 echo "failures: $fails"
 exit $fails
