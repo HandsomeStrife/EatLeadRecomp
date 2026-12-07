@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <rex/setting.h>
 
 namespace rex::gpu {
@@ -20,6 +22,10 @@ class EatleadSettings final : public rex::SettingOwner {
               rex::Allowed("30", "60"), rex::kLockedInGame);
   REX_SETTING(bool, log_frame_stats, false,
               "Log ticks per frame, the guest present interval and fps about once a second");
+  // Test harness, notes/autoplay.md. Off (and inert) when empty.
+  REX_SETTING(std::string, autoplay, "",
+              "Test harness: path of an autoplay script to run at launch (empty: off)",
+              rex::kLockedInGame);
 };
 
 EatleadSettings& Settings();

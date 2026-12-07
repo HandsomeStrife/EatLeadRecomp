@@ -2,6 +2,7 @@
 
 #include <rex/app/title_app.h>
 
+#include "eatlead_autoplay.h"
 #include "eatlead_quit.h"
 #include "eatlead_settings.h"
 #include "generated/default/eatlead_init.h"
@@ -20,17 +21,20 @@ class EatleadApp : public rex::app::TitleApp {
   rex::Result<void> OnInit() override {
     REX_TRY_VOID(TitleApp::OnInit());
     eatlead::SetGraphics(&GetGraphics());
+    eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
     return {};
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     REX_TRY_VOID(TitleApp::OnTitleLaunch(title));
+    REX_TRY_VOID(eatlead::autoplay::OnTitleLaunch(title));
     return eatlead::quit::OnTitleLaunch(title);
   }
 
   // Close straight away only when the player chose our quit item; anything else gets the stock
   // "Title exited" prompt.
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    eatlead::autoplay::Stop();
     if (eatlead::quit::ShouldCloseOnTitleExit(reason)) {
       rex::app::RequestShutdown(0);
       return;

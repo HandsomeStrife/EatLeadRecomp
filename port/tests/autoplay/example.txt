@@ -1,0 +1,38 @@
+# Boot, skip to the main menu, continue the saved game and walk forward.
+marker example start
+# The logo movies skip with START / A.
+wait_for ApplyFrameRate 120
+wait 8
+press START
+wait 2
+press A
+wait 2
+press START
+wait 2
+press A
+# The front end (title and menus) loads.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 120
+wait 15
+screenshot title
+# "Press the START button", then the autosave notice (A: Continue).
+press START
+wait 4
+press A
+wait 4
+screenshot main_menu
+# Main menu: Continue is the first item, then "load the saved data?" with YES selected.
+press A
+wait 3
+press A
+# Any other map is a level.
+wait_for eatlead: loading maps.(?!ce314ea5f3f1f99e)[0-9a-f]+\.map 60
+marker level loading
+wait 40
+screenshot level_start
+# Walk forward for 3 s, then look right a little.
+stick L 0 1 3
+stick R 0.6 0 1
+wait 1
+screenshot walked
+marker example end
+quit
