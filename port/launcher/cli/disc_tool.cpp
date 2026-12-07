@@ -8,6 +8,7 @@
 #include <string>
 #include <thread>
 #include <algorithm>
+#include <unordered_set>
 
 #include "core/disc_manifest.h"
 #include "core/install_job.h"
@@ -31,7 +32,8 @@ int Usage() {
       "  eatlead-disc-tool check <install.toml>                   the startup check\n"
       "  eatlead-disc-tool verify-sig <key.pub> <file> <file.minisig>  check a minisign signature\n"
       "  eatlead-disc-tool make-update <staged dir> <package.zip> <version> <min_from> <channel>\n"
-      "                    <notes.md> <out update.toml> [removed paths...]   write update.toml\n",
+      "                    <notes.md> <out update.toml> [--url=https://...] [removed paths...]\n"
+      "  eatlead-disc-tool audit-stage <staged dir>      refuse game data in a release (exit 1)\n",
       stderr);
   return 2;
 }
@@ -204,6 +206,11 @@ int MakeUpdate(char** argv, int argc) {
   manifest.released = NowUtc().substr(0, 10);
   if (auto notes = ReadTextFile(PathFromUtf8(argv[7]), 1 << 20)) manifest.notes = *notes;
   manifest.package_url = PathToUtf8(zip.filename());
+  int first_removed = 9;
+  if (argc > 9 && std::string_view(argv[9]).starts_with("--url=")) {
+    manifest.package_url = std::string(argv[9] + 6);
+    first_removed = 10;
+  }
   auto package = FileSha256(zip, &manifest.package_size);
   if (!package) {
     std::fprintf(stderr, "error: %s\n", package.error().c_str());
@@ -230,7 +237,7 @@ int MakeUpdate(char** argv, int argc) {
     file.sha256 = *hash;
     manifest.files.push_back(std::move(file));
   }
-  for (int i = 9; i < argc; ++i) manifest.remove.emplace_back(argv[i]);
+  for (int i = first_removed; i < argc; ++i) manifest.remove.emplace_back(argv[i]);
   const std::string text = manifest.Serialize();
   // Parse it back: anything the app would refuse fails the release here.
   if (auto parsed = UpdateManifest::Parse(text); !parsed) {
@@ -243,6 +250,48 @@ int MakeUpdate(char** argv, int argc) {
   }
   std::fprintf(stderr, "%zu files, package %llu bytes\n", manifest.files.size(),
                (unsigned long long)manifest.package_size);
+  return 0;
+}
+
+/**
+ * Release check: nothing in a staged release may be game data. Refuses any file whose XXH3-128 is
+ * in the disc manifest, any XEX, any file type that only the disc has, debug symbols and map files.
+ */
+int AuditStage(const fs::path& staged) {
+  const DiscManifest& manifest = BuiltinManifest();
+  std::unordered_set<std::string> disc_hashes;
+  for (const ManifestFile& file : manifest.Files()) {
+    for (const Hash128& hash : file.hashes) disc_hashes.insert(hash.Hex());
+  }
+  int problems = 0;
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(staged, ec); it != fs::recursive_directory_iterator(); ++it) {
+    if (!it->is_regular_file()) continue;
+    const std::string rel = PathToUtf8(it->path().lexically_relative(staged));
+    const std::string ext = ToLowerAscii(PathToUtf8(it->path().extension()));
+    for (std::string_view bad : {".pdb", ".map", ".xex", ".xexp", ".iso", ".rgn", ".gam", ".str", ".ilk", ".exp", ".lib"}) {
+      if (ext == bad) {
+        std::fprintf(stderr, "REFUSED %s: %s files never ship\n", rel.c_str(), ext.c_str());
+        ++problems;
+      }
+    }
+    auto data = ReadWholeFile(it->path(), 1ull << 31);
+    if (!data) {
+      std::fprintf(stderr, "REFUSED %s: unreadable\n", rel.c_str());
+      ++problems;
+      continue;
+    }
+    if (data->size() >= 4 && std::memcmp(data->data(), "XEX2", 4) == 0) {
+      std::fprintf(stderr, "REFUSED %s: an Xbox executable\n", rel.c_str());
+      ++problems;
+    }
+    if (!data->empty() && disc_hashes.contains(HashXxh3(*data).Hex())) {
+      std::fprintf(stderr, "REFUSED %s: identical to a file from the game disc\n", rel.c_str());
+      ++problems;
+    }
+  }
+  if (problems) return 1;
+  std::printf("audit-stage: OK\n");
   return 0;
 }
 
@@ -261,6 +310,7 @@ int main(int argc, char** argv) {
   }
   if (command == "verify") return Install(path, nullptr);
   if (command == "check") return Check(path);
+  if (command == "audit-stage") return AuditStage(path);
   if (command == "make-update" && argc >= 9) return MakeUpdate(argv, argc);
   if (command == "verify-sig" && argc == 5) return VerifySignature(path, PathFromUtf8(argv[3]), PathFromUtf8(argv[4]));
   return Usage();

@@ -1,0 +1,237 @@
+<#
+.SYNOPSIS
+  Builds, checks, packages and signs an EatLeadRecomp release. Publishes it only with -Publish.
+
+.DESCRIPTION
+  Run on the Windows build PC, from a copy of the repository that has the game disc extracted to
+  game\disc (the XEX never leaves this PC). Everything ends up in release\out\<version>\:
+
+    EatLeadSetup.exe                     the installer players download
+    EatLeadRecomp-<version>-win-x64.zip  the portable copy, also the updater's package
+    update.toml, update.toml.minisig     the signed update manifest
+    SHA256SUMS, SHA256SUMS.minisig       checksums for people verifying by hand
+    notes.md                             this version's CHANGELOG section
+    private\                             PDBs and logs for crash reports: NEVER uploaded
+
+  Without -Publish nothing leaves the PC. With -Publish it creates the GitHub release (marked
+  pre-release for versions like 0.1.0-playtest.1) and refreshes the "beta-channel" feed that
+  playtest builds check for updates. It asks you to type the version first.
+
+.EXAMPLE
+  powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.1
+  powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version 0.1.0-playtest.1 -SkipBuild -Publish -Commit <sha>
+#>
+param(
+  [Parameter(Mandatory = $true)] [string]$Version,
+  [string]$MinFrom = '0.0.0',
+  [int]$Jobs = 12,
+  [switch]$SkipBuild,
+  [switch]$Publish,
+  [switch]$AllowUnsigned,
+  [string]$Commit = '',
+  [string]$Repo = 'HandsomeStrife/EatLeadRecomp'
+)
+
+$ErrorActionPreference = 'Stop'
+$Root = Split-Path -Parent $PSScriptRoot
+$Out = Join-Path $PSScriptRoot "out\$Version"
+$Stage = Join-Path $Out 'stage'
+$Private = Join-Path $Out 'private'
+$BuildDir = Join-Path $Root 'port\out\build\release'
+# SHA-256 of the default.xex the port is recompiled from (USA/Europe, title 445007EB).
+$ExpectedXex = 'db6d54b1524c1b8ed0555afae750f1eedf5f6f903489ec49ac701ecdf66b8a66'
+
+function Step([string]$Text) { Write-Host ''; Write-Host "== $Text" -ForegroundColor Cyan }
+function Fail([string]$Text) { Write-Host "RELEASE STOPPED: $Text" -ForegroundColor Red; exit 1 }
+function Ok([string]$Text) { Write-Host "   $Text" -ForegroundColor Green }
+
+# --- Preflight -----------------------------------------------------------------------------------
+Step "Checking $Version"
+if ($Version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { Fail "'$Version' is not a version like 0.1.0 or 0.1.0-playtest.1" }
+$Prerelease = $Version.Contains('-')
+$Channel = if ($Prerelease) { 'beta' } else { 'stable' }
+if ($Publish -and $AllowUnsigned) { Fail '-AllowUnsigned is for dry runs; a published release must be signed' }
+
+$Changelog = Join-Path $Root 'CHANGELOG.md'
+if (-not (Test-Path $Changelog)) { Fail 'CHANGELOG.md is missing' }
+$lines = Get-Content $Changelog -Encoding UTF8
+$start = -1
+for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -like "## `[$Version`]*") { $start = $i; break } }
+if ($start -lt 0) { Fail "CHANGELOG.md has no '## [$Version]' section" }
+$notes = New-Object System.Collections.Generic.List[string]
+for ($i = $start + 1; $i -lt $lines.Count -and $lines[$i] -notlike '## `[*'; $i++) { $notes.Add($lines[$i]) }
+$NotesText = ($notes -join "`n").Trim()
+if (-not $NotesText) { Fail "The CHANGELOG section for $Version is empty" }
+Ok 'CHANGELOG section found'
+
+$Xex = Join-Path $Root 'game\disc\default.xex'
+if (-not (Test-Path $Xex)) { Fail "No game\disc\default.xex (extract your disc there first)" }
+if ((Get-FileHash $Xex -Algorithm SHA256).Hash.ToLower() -ne $ExpectedXex) { Fail 'game\disc\default.xex is not the supported version' }
+Ok 'default.xex is the supported version'
+
+$PublicKey = Join-Path $PSScriptRoot 'minisign.pub'
+if (Test-Path $PublicKey) {
+  $keyLine = (Get-Content $PublicKey | Where-Object { $_ -and $_ -notlike 'untrusted comment:*' } | Select-Object -First 1).Trim()
+  $keyBytes = [Convert]::FromBase64String($keyLine)
+  if ($keyBytes.Length -ne 42 -or $keyBytes[0] -ne 0x45 -or $keyBytes[1] -ne 0x64) {
+    Fail 'release\minisign.pub is not an Ed25519 minisign key. Make it with: minisign -G -E (minisign 2.x defaults to a key type the updater does not read)'
+  }
+  Ok 'release key present (Ed25519)'
+} elseif (-not $AllowUnsigned) {
+  Fail 'release\minisign.pub is missing. Without it the build cannot check for updates. See release\RELEASING.md'
+} else {
+  Write-Host '   WARNING: no release key; this build will not be able to update itself' -ForegroundColor Yellow
+}
+
+# --- Toolchain -----------------------------------------------------------------------------------
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -version '[18.0,19.0)' -products * -requires Microsoft.VisualStudio.Component.VC.Llvm.Clang -property installationPath | Select-Object -First 1
+if (-not $vs) { Fail 'Visual Studio 2026 (Build Tools) with the Clang component is needed' }
+$iscc = @((Join-Path $Root 'tools\innosetup\ISCC.exe'), "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") |
+  Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $iscc) { Fail 'Inno Setup 6 (ISCC.exe) not found; see release\RELEASING.md' }
+$minisign = @((Join-Path $Root 'tools\minisign\minisign.exe')) + @((Get-Command minisign -ErrorAction SilentlyContinue | ForEach-Object Source)) |
+  Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $minisign -and -not $AllowUnsigned) { Fail 'minisign not found; see release\RELEASING.md' }
+
+& "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+# Windows PowerShell 5.1 turns redirected stderr from native tools into terminating errors under
+# 'Stop'. Every native step below checks $LASTEXITCODE instead.
+$ErrorActionPreference = 'Continue'
+
+# --- Build ---------------------------------------------------------------------------------------
+New-Item -ItemType Directory -Force -Path $Out, $Private | Out-Null
+if (-not $SkipBuild) {
+  Step "Building $Version (a few minutes)"
+  Push-Location (Join-Path $Root 'port')
+  try {
+    if (Test-Path $BuildDir) { Remove-Item -Recurse -Force $BuildDir }
+    & cmake --preset win-amd64 -B $BuildDir "-DEATLEAD_VERSION=$Version" *> (Join-Path $Private 'configure.log')
+    if ($LASTEXITCODE -ne 0) { Fail "configure failed; see $Private\configure.log" }
+    & cmake --build $BuildDir --config Release -j $Jobs *> (Join-Path $Private 'build.log')
+    if ($LASTEXITCODE -ne 0) { Fail "build failed; see $Private\build.log" }
+  } finally { Pop-Location }
+  Ok 'built'
+}
+$Bin = Join-Path $BuildDir 'Release'
+$DiscTool = Join-Path $BuildDir 'launcher\Release\eatlead-disc-tool.exe'
+if (-not (Test-Path "$Bin\eatlead.exe")) { Fail "no $Bin\eatlead.exe" }
+if (-not (Test-Path $DiscTool)) { Fail "no $DiscTool" }
+
+# --- Stage ---------------------------------------------------------------------------------------
+Step 'Staging the program files'
+if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
+New-Item -ItemType Directory -Force -Path $Stage | Out-Null
+Copy-Item "$Bin\eatlead.exe" $Stage
+Get-ChildItem $Bin -Filter *.dll | Copy-Item -Destination $Stage
+if (Test-Path "$Bin\gamecontrollerdb.txt") { Copy-Item "$Bin\gamecontrollerdb.txt" $Stage }
+Get-ChildItem $Bin -Filter *.pdb | Copy-Item -Destination $Private
+# The VC++ runtime, app-local: no separate (admin) redistributable install for players.
+$redist = Get-ChildItem "$vs\VC\Redist\MSVC" -Directory | Where-Object { $_.Name -match '^\d' } | Sort-Object Name -Descending | Select-Object -First 1
+$crt = Get-ChildItem "$($redist.FullName)\x64" -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+if (-not $crt) { Fail 'VC++ redistributable files not found in Visual Studio' }
+Get-ChildItem $crt.FullName -Filter *.dll | Copy-Item -Destination $Stage
+Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
+Copy-Item (Join-Path $Root 'THIRD_PARTY_NOTICES.txt') $Stage
+Copy-Item (Join-Path $PSScriptRoot 'README.txt') $Stage
+Ok "$((Get-ChildItem $Stage).Count) files"
+
+# --- Audits --------------------------------------------------------------------------------------
+Step 'Checking nothing from the game is included'
+& $DiscTool audit-stage $Stage
+if ($LASTEXITCODE -ne 0) { Fail 'the staged files contain game data or debug files (see above)' }
+
+Step 'Checking every DLL the game needs is included or part of Windows'
+$readobj = Join-Path $vs 'VC\Tools\Llvm\x64\bin\llvm-readobj.exe'
+$shipped = @{}
+Get-ChildItem $Stage -Filter *.dll | ForEach-Object { $shipped[$_.Name.ToLower()] = $true }
+$missing = New-Object System.Collections.Generic.List[string]
+Get-ChildItem $Stage | Where-Object { $_.Extension -in '.exe', '.dll' } | ForEach-Object {
+  $file = $_.Name
+  & $readobj --coff-imports $_.FullName | Select-String -Pattern '^\s*Name:\s*(\S+\.dll)' | ForEach-Object {
+    $dll = $_.Matches[0].Groups[1].Value.ToLower()
+    $system = Test-Path (Join-Path $env:SystemRoot "System32\$dll")
+    if ($dll -like 'api-ms-win-*' -or $dll -like 'ext-ms-*') { $system = $true }
+    if (-not $shipped.ContainsKey($dll) -and -not $system) { $missing.Add("$file needs $dll") }
+  }
+}
+if ($missing.Count) { $missing | Sort-Object -Unique | ForEach-Object { Write-Host "   $_" }; Fail 'some DLLs would be missing on a player PC' }
+Ok 'all imports resolved'
+
+# --- Package -------------------------------------------------------------------------------------
+Step 'Packaging'
+$ZipName = "EatLeadRecomp-$Version-win-x64.zip"
+$Zip = Join-Path $Out $ZipName
+if (Test-Path $Zip) { Remove-Item $Zip }
+Set-Content -Path (Join-Path $Stage 'portable.txt') -Value 'Keeps settings, saves and the game next to eatlead.exe. Delete this file to use AppData instead.' -Encoding ASCII
+Compress-Archive -Path "$Stage\*" -DestinationPath $Zip -CompressionLevel Optimal
+Remove-Item (Join-Path $Stage 'portable.txt')
+Ok $ZipName
+
+& $iscc /Q "/DAppVersion=$Version" "/DStageDir=$Stage" "/DOutputDir=$Out" (Join-Path $PSScriptRoot 'setup.iss')
+if ($LASTEXITCODE -ne 0) { Fail 'Inno Setup failed' }
+Ok 'EatLeadSetup.exe'
+
+$NotesFile = Join-Path $Out 'notes.md'
+Set-Content -Path $NotesFile -Value $NotesText -Encoding UTF8
+$UpdateToml = Join-Path $Out 'update.toml'
+$url = "https://github.com/$Repo/releases/download/v$Version/$ZipName"
+& $DiscTool make-update $Stage $Zip $Version $MinFrom $Channel $NotesFile $UpdateToml "--url=$url"
+if ($LASTEXITCODE -ne 0) { Fail 'update.toml could not be written' }
+
+$sums = foreach ($f in 'EatLeadSetup.exe', $ZipName, 'update.toml') {
+  "$((Get-FileHash (Join-Path $Out $f) -Algorithm SHA256).Hash.ToLower())  $f"
+}
+Set-Content -Path (Join-Path $Out 'SHA256SUMS') -Value $sums -Encoding ASCII
+
+# --- Sign ----------------------------------------------------------------------------------------
+if ($minisign) {
+  Step 'Signing (minisign asks for the key password)'
+  $secret = if ($env:EATLEAD_MINISIGN_KEY) { $env:EATLEAD_MINISIGN_KEY } else { Join-Path $env:USERPROFILE '.minisign\minisign.key' }
+  foreach ($f in 'update.toml', 'SHA256SUMS') {
+    & $minisign -S -s $secret -m (Join-Path $Out $f) -t "EatLeadRecomp $Version $f"
+    if ($LASTEXITCODE -ne 0) { Fail "signing $f failed" }
+    & $DiscTool verify-sig $PublicKey (Join-Path $Out $f) (Join-Path $Out "$f.minisig")
+    if ($LASTEXITCODE -ne 0) { Fail "$f.minisig does not match release\minisign.pub (wrong secret key?)" }
+  }
+  Ok 'signed and checked against release\minisign.pub'
+}
+
+Step 'Done'
+Get-ChildItem $Out -File | Format-Table Name, Length -AutoSize | Out-String | Write-Host
+Write-Host "   Private files (never upload): $Private"
+if (-not $Publish) {
+  Write-Host ''
+  Write-Host 'Nothing was published. Test EatLeadSetup.exe on a clean Windows user, then publish with:' -ForegroundColor Yellow
+  Write-Host "   powershell -ExecutionPolicy Bypass -File release\release.ps1 -Version $Version -SkipBuild -Publish -Commit <the commit you built>"
+  exit 0
+}
+
+# --- Publish -------------------------------------------------------------------------------------
+Step "Publishing $Version to github.com/$Repo"
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Fail 'the GitHub CLI (gh) is needed to publish' }
+if (-not $Commit) {
+  $Commit = (& git -C $Root rev-parse HEAD 2>$null)
+  if (-not $Commit) { Fail 'pass -Commit <sha>: this folder is not a git checkout' }
+}
+foreach ($f in 'update.toml.minisig', 'SHA256SUMS.minisig') { if (-not (Test-Path (Join-Path $Out $f))) { Fail "$f is missing" } }
+$answer = Read-Host "Type $Version to publish it (commit $Commit)"
+if ($answer -ne $Version) { Fail 'not confirmed' }
+$assets = 'EatLeadSetup.exe', $ZipName, 'update.toml', 'update.toml.minisig', 'SHA256SUMS', 'SHA256SUMS.minisig' | ForEach-Object { Join-Path $Out $_ }
+$title = if ($Prerelease) { "Eat Lead PC port $Version (playtest)" } else { "Eat Lead PC port $Version" }
+$flags = @('--repo', $Repo, '--target', $Commit, '--title', $title, '--notes-file', $NotesFile)
+if ($Prerelease) { $flags += '--prerelease' }
+& gh release create "v$Version" @assets @flags
+if ($LASTEXITCODE -ne 0) { Fail 'gh release create failed' }
+if ($Prerelease) {
+  # Playtest builds look for updates here (GitHub's "latest" link skips pre-releases).
+  & gh release view beta-channel --repo $Repo *> $null
+  if ($LASTEXITCODE -ne 0) {
+    & gh release create beta-channel --repo $Repo --target $Commit --prerelease --title 'Playtest update feed' `
+      --notes 'Used by playtest builds to find updates. Download the installer from the newest playtest release, not from here.'
+    if ($LASTEXITCODE -ne 0) { Fail 'could not create the beta-channel release' }
+  }
+  & gh release upload beta-channel (Join-Path $Out 'update.toml') (Join-Path $Out 'update.toml.minisig') --repo $Repo --clobber
+  if ($LASTEXITCODE -ne 0) { Fail 'could not update the beta-channel feed' }
+}
+Ok "published: https://github.com/$Repo/releases/tag/v$Version"

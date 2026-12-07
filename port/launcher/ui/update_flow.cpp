@@ -43,13 +43,15 @@ UpdaterContext MakeContext(const LauncherPaths& paths, Transport* transport) {
 /** Checks the configured feeds and keeps the best result. */
 CheckResult CheckFeeds(const UpdaterContext& context) {
   UpdaterSettings& settings = GetUpdaterSettings();
-  const bool beta = settings.channel.Get() == "beta";
+  // Playtest builds are prereleases, and GitHub's "latest" skips prereleases: a prerelease build
+  // follows the prerelease feed too, or playtesters would never be offered an update.
+  const bool beta = settings.channel.Get() == "beta" || CurrentVersion().IsPrerelease();
   std::vector<std::string> feeds = {settings.feed_url.Get()};
   // A custom feed (testing) replaces both; the default stable feed is joined by the beta one.
   if (beta && settings.feed_url.GetLayer() == rex::SettingLayer::kDefault) feeds.emplace_back(kBetaFeed);
   CheckResult best;
   for (const std::string& feed : feeds) {
-    CheckResult result = CheckForUpdate(context, feed, beta || CurrentVersion().IsPrerelease());
+    CheckResult result = CheckForUpdate(context, feed, beta);
     if (result.status == CheckStatus::kAvailable &&
         (best.status != CheckStatus::kAvailable || result.manifest->version > best.manifest->version)) {
       best = std::move(result);
