@@ -430,3 +430,44 @@ What headless runs showed (the debug pad script drives the menus; dialog names l
     - the min-load value check
   - SURVIVED: the focus setting *re-check* while a pause is pending. It only matters when the setting is turned off during a pending pause,
     which a headless run can't do, because settings can't change mid-run. It is a defensive guard with no test.
+
+### Review fixes (notes/review-flow.md, 2026-12-07)
+- **F1:** `game_state::ActiveCineManager()` / `Readable()` check that the manager range up to the controller (+0xF8) is committed
+  and readable before reading it. The cutscene skip uses the same function, so there is no second copy.
+- **F2:**
+  - The focus pause now needs the **player camera to have run in the last 150 ms**, or an in-engine cutscene the content
+    doesn't let START skip (START pauses there).
+  - The camera signal is a mid hook on the camera-variable-9 store inside gcValCameraVariable's setter (state +0x110,
+    0x82259A98), where the player camera script writes every gameplay frame. Measured headless: 60-61/s in gameplay; 0 in the
+    level-1 cutscene, the pause menu and both tutorial popups. The front end's camera also writes it, which is why the "in a level" check stays.
+  - So a death or mission-end screen, which has no player camera, can't get a START, even though I couldn't reach one to test.
+  - The tutorial popups pause the game, so they were already safe.
+- **F3:** only the physical view at 0xE0000000+ is scanned (always host-mapped). A miss is logged and retried at the next map open,
+  and the low virtual heaps are never scanned.
+- **F4:** the value's page is checked for read and write in every case.
+- **F5:** the unreachable re-check is removed.
+- **F6:** the decision and the pending rules moved to `eatlead_focus_logic.h`, with `port/tests/focus_logic_test.cpp`. The setting text
+  says it also pauses when you click another monitor.
+- **Tests:**
+  - Unit tests: cutscenes + focus, all pass.
+  - `flow_suite.sh`: **21 checks**. The new runs are **T** (focus lost on the tutorial popup: no START) and **G** (focus lost in gameplay after the
+    popups: START, then paused). All pass.
+  - `skips_suite.sh`: 22, all pass.
+  - Logic mutations, all KILLED by the unit tests:
+    - no camera gate
+    - skippable cutscene ignored
+    - already-paused ignored
+    - pending not cleared on focus regain
+    - setting ignored
+
+### F2 PC check (Dan's PC, 2026-12-07 23:20, feature/flow at 8449ab9, run by matt-hazard-fps)
+- **Build:** `git archive 8449ab9` → `D:\matt-hazard\wt-flow-port`, built against the depth-bias SDK (0 warnings). Shipping defaults.
+- **Runs:** a fresh user folder, scripted pad presses, under `pc.lock` (taken and released, game closed after each run). Focus loss was
+  simulated with `eatlead_focus.debug_fake_focus_loss_s`, because Dan is away and nobody can alt-tab. Only the focus source differs from a real alt-tab.
+
+| Run | Screen when focus is lost | Log | Screenshot | Result |
+|-|-|-|-|-|
+| flowT | the post-cutscene "It's a Tutorial!" popup (game paused) | `focus: lost, pause pending`, no `pressed START` | popup unchanged, no pause menu | PASS |
+| flowG | level 1 gameplay, after both popups | `focus: lost, pause pending` → same frame `pressed START to pause (maps\342be9db…)` → `game_state: paused` | the game's Pause Menu over the level ("Find the manager's office…") | PASS |
+
+- **Not reachable by script:** the death screen and the level-end screen. They're covered by the player-camera gate in principle, not by a run.
