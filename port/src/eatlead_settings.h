@@ -30,6 +30,9 @@ class EatleadSettings final : public rex::SettingOwner {
               "Skip intro movies: boot straight to the title screen without the Legal, D3, VCS/VE "
               "and Dolby movies. Applies after a restart",
               rex::kRequiresRestart);
+  REX_SETTING(bool, always_skippable_cutscenes, true,
+              "Skippable cutscenes: in a cutscene press START, then Y to skip it; movies skip "
+              "with A or START. Off keeps the original rules, where only some cutscenes skip");
 };
 
 EatleadSettings& Settings();
