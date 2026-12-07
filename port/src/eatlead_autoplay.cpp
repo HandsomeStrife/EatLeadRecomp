@@ -18,6 +18,7 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <rex/app/app.h>
@@ -120,7 +121,13 @@ bool MatchSinceMark(const std::regex& pattern) {
   return false;
 }
 WaitSink g_sink;
-std::optional<rex::ScopeGuard> g_sink_guard;
+// Heap held and never destroyed at exit: a static guard's destructor could run after the logger
+// is gone. Removed by quit and by Stop.
+rex::ScopeGuard* g_sink_guard = nullptr;
+
+void RemoveSink() {
+  delete std::exchange(g_sink_guard, nullptr);
+}
 
 // ---------------------------------------------------------------------------------------------
 // Screenshots: requested by the script thread, taken on the game thread at VdSwap.
@@ -318,6 +325,7 @@ class EngineBackend final : public Backend {
 
   void Quit() override {
     REXLOG_INFO("autoplay: quit");
+    RemoveSink();
     rex::app::RequestShutdown(0);
   }
 
@@ -365,7 +373,7 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   }
   g_view.emplace(title.GetGuestMemory().GetView());
   pad::AddFilter(PadFilter);
-  g_sink_guard.emplace(REX_LOGGER().AddSink(g_sink));
+  g_sink_guard = new rex::ScopeGuard(REX_LOGGER().AddSink(g_sink));
   {
     // The sink replays the kept lines on AddSink; waits start from here.
     std::lock_guard lock(g_wait_mutex);
@@ -399,7 +407,7 @@ void Stop() {
     g_thread.reset();
   }
   g_running.store(false);
-  g_sink_guard.reset();
+  RemoveSink();
 }
 
 bool Running() {
