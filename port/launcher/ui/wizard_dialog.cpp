@@ -192,7 +192,7 @@ void WizardDialog::DrawWelcome() {
   }
   if (model_.Found()) {
     Good(std::format("We found your game: {}", FileName(*model_.Found())));
-    ImGui::TextDisabled("%s", PathToUtf8(model_.Found()->parent_path()).c_str());
+    ImGui::TextDisabled("in your %s folder", FileName(model_.Found()->parent_path()).c_str());
     if (BigButton("Use this file")) model_.UseFound();
     ImGui::Spacing();
     Wrapped("Not the right one?");
@@ -203,7 +203,7 @@ void WizardDialog::DrawWelcome() {
   ImGui::TextDisabled("Or drag your .iso file onto this window.");
   ImGui::Spacing();
   if (LinkButton("How do I get my game file?")) pick_ = PickRequest::kOpenGuide;
-  if (ImGui::CollapsingHeader("More options")) {
+  if (Section("More options", welcome_more_)) {
     if (Button("My game is a folder of files...")) pick_ = PickRequest::kFolder;
     DrawPathEntry("Or type or paste where it is:", PickRequest::kImage);
   }
@@ -243,7 +243,7 @@ void WizardDialog::DrawOptions() {
   if (Button("Back")) model_.Back();
   if (model_.Choice() == InstallChoice::kCopy && Button("Change where it goes...")) pick_ = PickRequest::kTarget;
 
-  if (ImGui::CollapsingHeader("More options")) {
+  if (Section("More options", options_more_)) {
     if (model_.SourceIsImage()) {
       if (Radio("Install (recommended)", model_.Choice() == InstallChoice::kCopy)) {
         model_.SetChoice(InstallChoice::kCopy);
@@ -298,7 +298,7 @@ void WizardDialog::DrawProblems() {
   Wrapped("A few files in your copy don't match the original disc. The game might still work, but "
           "it could crash or look wrong in places. Making a new copy of your disc usually fixes "
           "this.");
-  if (ImGui::CollapsingHeader("Show which files")) {
+  if (Section("Show which files", show_files_)) {
     FileList("Different", report.mismatched);
     FileList("Missing", report.missing);
   }

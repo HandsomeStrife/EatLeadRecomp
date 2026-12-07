@@ -68,6 +68,9 @@ class WizardDialog final : public LatchedDialog {
   std::string finish_error_;
   bool quit_ = false;
   bool text_focused_ = false;
+  bool welcome_more_ = false;
+  bool options_more_ = false;
+  bool show_files_ = false;
 };
 
 }  // namespace eatlead::launcher

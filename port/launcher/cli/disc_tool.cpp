@@ -248,7 +248,7 @@ int MakeUpdate(char** argv, int argc) {
     std::fprintf(stderr, "error: %s\n", written.error().c_str());
     return 1;
   }
-  std::fprintf(stderr, "%zu files, package %llu bytes\n", manifest.files.size(),
+  std::printf("update.toml: %zu files, package %llu bytes\n", manifest.files.size(),
                (unsigned long long)manifest.package_size);
   return 0;
 }

@@ -36,6 +36,8 @@ class LatchedDialog : public rex::ui::DialogBase, public rex::ui::IUIEventListen
   bool Clicked(bool imgui_clicked);
   bool Button(const char* label, bool enabled = true);
   bool Radio(const char* label, bool active);
+  /** A collapsing header whose open state is kept in `open`, toggled by missed clicks too. */
+  bool Section(const char* label, bool& open);
   /** True once per Enter release that landed between frames. */
   bool EnterThisFrame() const { return enter_this_frame_; }
 

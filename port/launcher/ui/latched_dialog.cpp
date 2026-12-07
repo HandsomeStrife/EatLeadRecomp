@@ -112,6 +112,17 @@ bool LatchedDialog::Button(const char* label, bool enabled) {
   return pressed;
 }
 
+bool LatchedDialog::Section(const char* label, bool& open) {
+  ImGui::SetNextItemOpen(open, ImGuiCond_Always);
+  const bool shown = ImGui::CollapsingHeader(label);
+  if (shown != open) {
+    open = shown;  // ImGui saw the click.
+  } else if (Clicked(false)) {
+    open = !open;  // A click ImGui missed; takes effect next frame.
+  }
+  return shown;
+}
+
 bool LatchedDialog::Radio(const char* label, bool active) {
   return Clicked(ImGui::RadioButton(label, active));
 }
