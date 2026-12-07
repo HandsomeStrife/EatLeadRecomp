@@ -61,9 +61,9 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Quit button** | A *Quit Game* option in the main menu and pause menu (the original had none) | 🔨 In progress |
 | **PC Settings menu** | Change every option here from inside the game, with no files to edit | 📋 Planned |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | 🔨 In progress |
-| **Faster loading** | Removes artificial waits the original added to loading and saving | 🔨 In progress |
-| **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | 🔨 In progress |
-| **Resume where you left off** | Optionally start straight back at your last checkpoint | 🔨 In progress |
+| **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
+| **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
+| **Resume where you left off** | Optionally start straight back at your last checkpoint | 🤔 Being investigated |
 | **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 📋 Planned |
 | **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | 🔨 In progress |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |

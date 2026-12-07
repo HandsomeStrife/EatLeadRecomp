@@ -183,11 +183,26 @@ virtual void ReleaseTitleHold() = 0;
 - With `store_shaders=false` or no cache root, the phase stays `kNotStarted` and the title isn't held.
 - On a warm driver cache the whole thing takes 0.3-1 s on RTV (depthbias.md), so the screen should rarely appear after the first launch.
 
-**Status (2026-12-07):** implemented on the fork's `eatlead/pipeline-precompile` (commit `4b0fee4`), and under independent review.
+**Status (2026-12-07):** implemented on the fork's `eatlead/pipeline-precompile` (`347fb9b`, review fixes noted in `01b1ecd`), reviewed,
+fixed and re-reviewed. Pushed to the fork.
 - Linux, Vulkan on lavapipe: held, then 51/51 created, then the title started. No hold without the setting or without shader storage.
   Skip started the title 24 ms after the hold while creation finished in the background.
 - The tracker has unit tests (hold, skip, timeout, stop, concurrent counting), checked by mutation.
-- The D3D12 background creation and draw wait are syntax-checked only so far. The Windows test is next.
+- **Windows D3D12 (Dan's PC, RTX 4070 SUPER, 21 creation threads, under the PC lock, game quit itself after 20 s at the menu):**
+
+  | Run | Pipelines | Creation | Title held | First frame stats | Menu fps min/median | Errors |
+  |-|-|-|-|-|-|-|
+  | rtv2x-hold (1st) | 3613/3613, 0 failed | 370 ms | 594 ms | +2.1 s | 30 / 36 | none |
+  | rtv2x-hold (2nd) | 3613/3613, 0 failed | ~230 ms | 230 ms | +1.7 s | 31 / 36 | none |
+  | rtv3x-hold "cold" | 3613/3613, 0 failed | 1152 ms | 1338 ms | +2.7 s | 32 / 36 | none |
+  | rtv4x-nohold "cold" | 3613/3613, 0 failed | 1153 ms (in background) | no hold | +1.4 s | 31 / 36 | none |
+
+  - Progress reached the subscriber from the creation threads in about 50 ms steps, phases 0, 1, 2, 3 in order, and `held` went false
+    exactly once, when phase 3 arrived.
+  - **"Cold" wasn't really cold.** A fresh cache root at 3x/4x took about 1.15 s against 0.37 s warm: NVIDIA's own driver shader cache
+    still held most of the compiled code. A first install on a clean driver cache will be slower. Measuring it would mean clearing the
+    driver cache, which is a system change I didn't make; the installer's first run on a clean machine is the real test.
+  - The `rtv2x-nohold` run (2x without the hold) was queued afterwards to complete the set.
 - **Port side:** once the branch is merged into `eatlead/main` and the submodule pin moves, add `gpu.xenos.precompile_hold_title=true`
   to `kTitleSettingDefaults` in `port/src/main.cpp`, and the screen to the settings overlay.
 

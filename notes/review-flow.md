@@ -146,3 +146,121 @@ added.**
     signal KBM needs.
 - **Soon after:** F3 (drop or limit the fallback scan) and F6 (move `CanPauseNow` into a tested
   header).
+
+---
+
+## Re-review: feature/flow at 2884d8d (2026-12-07)
+
+**Scope:** the fix commits for F1 to F6:
+- `7bde349`: F1
+- `6335a4a`: F2, F5, F6
+- `423406d`: F3, F4
+- `8449ab9`: the tests
+- `2884d8d`: the notes and the F2 PC check
+
+**Method:**
+- Read the diffs, and checked the new hook address against the generated code.
+- Ran the unit tests (`run_unit_tests.sh`: cutscenes + focus, all pass) and 8 mutations of my own,
+  all on a scratch export.
+- Not run: the headless suite. Not touched: Dan's PC and the flow worktree.
+
+### Each finding
+
+- **F1: fixed.**
+  - `game_state::ActiveCineManager()` checks `[manager, +0xFC)` is committed and readable before
+    reading it, and logs an index above 1 once.
+  - The cutscene skip now calls the same function (`eatlead_cutscenes.cpp:84`), so there is one
+    copy.
+  - The `+0xC4` skippable byte falls inside the checked range.
+- **F2: fixed in mechanism.** One assumption is still untested on the PC (G1).
+  - The new signal is a mid hook at `0x82259A98`.
+  - In `gcValCameraVariable::set`'s jump table (`eatlead_recomp.19.cpp:16242`), that is the case
+    holding `stfs f31,272(r11)`: the store to state +0x110, **variable 9 only**. Every other
+    variable goes to a different case, so the hook can't count other camera writes.
+  - KBM's raw aim writes +0x110 directly, not through the setter, so it can't feed the signal.
+- **F3: fixed.**
+  - Only `0xE0000000+` is scanned. A miss is logged as a warning and retried at the next map open.
+  - The low virtual heaps are never scanned, so the decommit crash window is gone.
+- **F4: fixed.** The value's first and last byte are both checked readable and writable in every
+  case. The record is at most 0x54 bytes, so it spans at most two pages, and both are covered.
+- **F5: fixed.** The unreachable re-check is gone, and the setting is now just an input to
+  `FocusPause::OnFrame`.
+- **F6: fixed.**
+  - `WhyNotPause` and `FocusPause` live in `eatlead_focus_logic.h`, with
+    `tests/focus_logic_test.cpp`.
+  - All 8 of my mutations are killed (table below), including moving the camera gate ahead of the
+    cutscene rule (M2). That ordering matters: START pauses in a cutscene that can't be skipped,
+    where the player camera isn't running.
+  - The setting's text now mentions clicking another monitor.
+
+### The 150 ms camera gate
+
+**Can it miss a legitimate pause? Not permanently.**
+- The pause stays pending for as long as the window is unfocused, and START is pressed on the first
+  frame the gate passes. The gate checks a 150 ms window, while variable 9 is written every frame
+  (30–61 per second at either frame rate). So a hitch only delays the pause.
+- A pause is lost only if some gameplay state never writes variable 9 for the whole time away.
+- **Not measured:** zoomed (a second camera state is pushed), on a turret, in cover. The author
+  measured normal gameplay, the cutscene, the pause menu and the popups.
+- In those states the result is a pause that comes late. The game never gets a wrong START, which
+  is the right way for this guard to fail.
+
+**Can it fire on a death or level-end screen? It shouldn't, but that's still an assumption (G1).**
+- The gate holds only if those screens don't run the player camera script.
+- **The PC check didn't test the gate:**
+  - The tutorial popup pauses the game, so the old "already paused" guard held it.
+  - The flowG run shows that gameplay does pass the gate.
+  - The two screens the gate was added for, death and level-end, couldn't be reached by script.
+- If the death screen keeps the player camera running (a follow-cam on the body behind the retry
+  text, for example), the gate passes there and START goes to that screen.
+
+### New findings
+
+**G1. Low: the death and level-end screens still need one real check.**
+- When Dan is back: in level 1, let the enemies kill you, then alt-tab during the death screen.
+  Also try once on a level-end screen.
+- `eatlead_debug.log_game_state` prints "gameplay camera writes N/s". **0/s there means the gate
+  covers it.** Anything else means it doesn't, and what the log shows next settles it.
+- **If it doesn't hold,** require that the player character is alive, or that the HUD is up. The
+  skips notes list candidate flags.
+
+**G2. Low: the confined scan can miss copies allocated through the other two physical views.**
+- **Why it's safe to read:** the claim is right that `0xE0000000+` is always host-mapped.
+  `0xA0000000–0xBFFFFFFF` (64 KB pages) and `0xC0000000–0xDFFFFFFF` (16 MB pages) are views of the
+  same physical memory and are always mapped too.
+- **Why it can miss:** each view's heap keeps its own commit table. Physical memory allocated with
+  64 KB or 16 MB pages reads as committed only in its own view. Through `0xE0000000`, `Readable()`
+  says "not committed", and the scan skips it.
+- **What's been measured:**
+  - Every boot measured put the script data in the 4 KB-page view (`0xF5D8…`, `0xF97E…`). That
+    is the game's own allocation call, so it's likely the same for every map.
+  - But the flow suite checks the patch only on level 1.
+- **The cost of a miss:** a silent 2 s loading screen on that map, with only a WARN in the log.
+- **Fix, cheap and just as safe:** when `0xE0000000+` finds nothing, also scan `0xA0000000` and
+  `0xC0000000` with each view's own `QueryProtect`, deduplicated by physical address. It still
+  never touches the low virtual heaps.
+- Also have the PC playthrough log the count per map, so any "not found" shows up.
+
+### Mutation log, flow re-review (scratch export, `focus_logic_test`, all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| M1 | camera gate removed | KILLED |
+| M2 | camera gate checked before the cutscene rule | KILLED |
+| M3 | "not in a level" ignored | KILLED |
+| M4 | "loading or a modal loop" ignored | KILLED |
+| M5 | movie ignored | KILLED |
+| M6 | a skippable cutscene gets START | KILLED |
+| M7 | pending kept after focus returns | KILLED |
+| M8 | START pressed every frame while pending | KILLED |
+
+### Verdict: feature/flow at 2884d8d - **merge**
+
+- F1 to F6 are closed, the gate is hooked on exactly the store it claims, and the decision logic is
+  now covered by tests that kill every mutation I tried.
+- Both remaining items fail safe, so neither blocks a merge:
+  - **G1** can only show up as START on a screen the gate fails to recognise. It needs the real
+    death-screen check when Dan is back.
+  - **G2** can only show up as a missed patch, meaning a 2 s load. Widening the scan to the other
+    two physical views is cheap and closes it.
+- Do G1's check before the first playtest build ships with `pause_on_focus_loss` on by default.

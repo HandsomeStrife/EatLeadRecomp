@@ -83,6 +83,37 @@ fps = 60
   - The installer ships the `rtv` pipeline list (installer.md §10), now built with this SDK.
 - **Keep ROV selectable** as a fallback setting, in case a decal the fix doesn't cover shows up later.
 
+### MSAA edge check (review D4: before shipping, not before merging)
+**Why it's owed:**
+- In the polygon-offset modes the shader writes one depth per pixel (pixel-rate `SV_Depth`). On an MSAA host render target that depth goes to every
+  covered sample, while the fixed-function bias it replaces was per sample.
+- On a sloped decal that relies mostly on the constant offset, a sample half a pixel from the centre can lose its depth test at triangle edges.
+  That would show as speckle or jaggies along the decal's edges, including the inner edges between a label's triangles.
+- Upstream ships the same mode off by default; we ship it on. The A/B only noted "no new decal regressions reported", not a deliberate close look.
+
+**Test step (Dan's PC, under the PC lock, one run at a time):**
+1. **Lock:** take `D:\matt-hazard\tmp\pc.lock` exclusively, as the overnight rules require. `launch-pre.ps1` shows how: `CreateNew`, write the worker
+   name and time, release it in `finally`.
+   - `launch-db.ps1` predates the rule and doesn't take the lock yet. Add the same block before using it, or run the variants through a
+     lock-taking launcher.
+2. **Builds:** the depth-bias build (`wt-db-port`), or the merged submodule build once PR #5 lands, whose built-in defaults are the same.
+3. **Runs, each from the same save at the level 1 TOFU shelf:**
+   - **E1:** `rtvfix-1x`, then **E2:** `rtvfix-2x`, both from the existing `launch-db.ps1` variants.
+   - **E0 (reference):** `rov-2x` (per-sample depth).
+4. **Shots:**
+   - The camera within about 1 m of the tub labels, at a grazing angle (around 60-75° to the facet normal), so the depth slope across a pixel is large.
+   - A still screenshot of each facet seam.
+   - A second set with the camera slowly orbiting, recorded with Win+Alt+R.
+   - Plus one sloped decal elsewhere, such as a floor sign or a bullet hole on a slanted surface.
+   - **Who drives:** Dan, or the matt-hazard-kbm autoplay harness once it lands. A script can walk to the shelf, set the camera, wait and screenshot
+     from the game's own frame.
+5. **Compare** E1/E2 against E0 at 200-400% zoom, on the label outlines and the facet seams:
+   - **Pass:** no speckle or broken edge pixels that E0 doesn't have.
+   - **Fail:** in the polygon-offset modes, force sample-rate shading on MSAA render targets. That means declaring
+     `SV_SampleIndex`, or the sample-rate input the translator already uses for float24, for those three modes when `msaa_samples != 1`.
+     Do not skip MSAA draws: that could disable the fix on the very labels it exists for.
+6. **Release** the lock and close the game. Record the result here and in review-sdk.md D4.
+
 ## Verified on Linux (headless)
 The D3D12 backend can't run or even build on Linux: the Linux game uses Vulkan, and the DXBC translator is compiled only into the D3D12 module.
 **So "pipelines are built" and "the modification is applied to the biased draws" can only be shown on Windows.** Here is everything short of that.
