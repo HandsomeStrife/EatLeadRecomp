@@ -59,9 +59,14 @@ std::string NowUtc() {
                      std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
 }
 
+// The cold/warm decision, made by the watcher once the SDK reports the storage kind (a moment after
+// LaunchTitle) and read by the dialog every frame.
+constexpr int kReasonUnknown = -1;
+
 class PrecompileDialog final : public LatchedDialog {
  public:
-  PrecompileDialog(rex::gpu::IGraphicsSystem& gpu, ColdReason reason, Clock::time_point start)
+  PrecompileDialog(rex::gpu::IGraphicsSystem& gpu, const std::atomic<int>& reason,
+                   Clock::time_point start)
       : gpu_(gpu), reason_(reason), start_(start) {}
 
   bool WantsExclusiveInput() const override { return visible_; }
@@ -69,8 +74,12 @@ class PrecompileDialog final : public LatchedDialog {
   bool Draw(ImGuiIO& io) override {
     const PrecompileProgress progress = ToModel(gpu_.GetPipelinePrecompileProgress());
     seen_held_ = seen_held_ || progress.held;
+    // Until the decision is made, the launch counts as warm: the screen waits for the 0.5 s rule.
+    const int reason_value = reason_.load(std::memory_order_acquire);
+    const ColdReason reason =
+        reason_value == kReasonUnknown ? ColdReason::kWarm : static_cast<ColdReason>(reason_value);
     const ScreenView view =
-        EvaluateScreen(progress, reason_ != ColdReason::kWarm, MsSince(start_), seen_held_);
+        EvaluateScreen(progress, reason != ColdReason::kWarm, MsSince(start_), seen_held_);
     if (view.closed) {
       visible_ = false;
       return false;
@@ -79,16 +88,15 @@ class PrecompileDialog final : public LatchedDialog {
     if (!visible_) return true;
     if (!shown_logged_) {
       shown_logged_ = true;
-      REXLOG_INFO("precompile: screen shown ({})", reason_ != ColdReason::kWarm
-                                                       ? ColdReasonText(reason_)
-                                                       : "creation is slow");
+      REXLOG_INFO("precompile: screen shown ({})",
+                  reason != ColdReason::kWarm ? ColdReasonText(reason) : "creation is slow");
     }
 
     BeginLatchedFrame(io);
     BeginPanel(io, "##precompile");
     Heading("Optimising shaders for your graphics card");
-    Wrapped(reason_ != ColdReason::kWarm ? ColdReasonText(reason_)
-                                         : "This is taking longer than usual.");
+    Wrapped(reason != ColdReason::kWarm ? ColdReasonText(reason)
+                                        : "This is taking longer than usual.");
     Wrapped("Your graphics driver is preparing the game's shaders, so nothing pops in while you "
             "play. It only takes this long the first time, and after an update or a driver change.");
     ImGui::Spacing();
@@ -122,7 +130,7 @@ class PrecompileDialog final : public LatchedDialog {
 
  private:
   rex::gpu::IGraphicsSystem& gpu_;
-  const ColdReason reason_;
+  const std::atomic<int>& reason_;
   const Clock::time_point start_;
   bool visible_ = false;
   bool seen_held_ = false;
@@ -133,6 +141,7 @@ class PrecompileDialog final : public LatchedDialog {
 }  // namespace
 
 struct PrecompileRuntime::State {
+  std::atomic<int> reason{kReasonUnknown};
   std::optional<PrecompileDialog> dialog;
   rex::ScopeGuard listening;
   rex::ScopeGuard shown;
@@ -142,26 +151,21 @@ struct PrecompileRuntime::State {
 PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make_unique<State>()) {
   const Clock::time_point start = Clock::now();
   rex::gpu::IGraphicsSystem& gpu = app.GetGraphics();
-  const rex::gpu::ShaderStorageInfo storage = gpu.GetShaderStorageInfo();
   const fs::path cache_root = REX_PATHS().cache_root.Get();
-  if (storage.pipeline_storage_kind.empty() || cache_root.empty() ||
-      SettingText("gpu.xenos.store_shaders") == "false") {
+  if (!gpu.HasDriver() || cache_root.empty() || SettingText("gpu.xenos.store_shaders") == "false") {
     REXLOG_INFO("precompile: no pipeline storage for this launch, nothing to show");
     return;
   }
   const fs::path shaders = cache_root / "shaders";
   const fs::path warm_file = shaders / "warm.toml";
 
-  REXLOG_INFO("precompile: storage {} (pipeline version {:08X}, {} bytes a record; shaders {:08X})",
-              storage.pipeline_storage_kind, storage.pipeline_version,
-              storage.pipeline_record_size, storage.shader_version);
+  // Everything but the storage kind is known now; the SDK reports that once the list starts loading.
   const rex::gpu::HostGpuInfo host = gpu.GetHostGpuInfo();
   WarmStamp now;
   now.adapter = host.adapter_name;
   now.vendor_id = host.vendor_id;
   now.device_id = host.device_id;
   now.driver_version = host.driver_version;
-  now.render_path = storage.pipeline_storage_kind;
   now.resolution_scale = std::format("{}x{}", gpu.GetSettings().resolution_scale_x.Get(),
                                      gpu.GetSettings().resolution_scale_y.Get());
   now.native_2x_msaa = SettingText("gpu.xenos.native_2x_msaa") != "false";
@@ -178,21 +182,17 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
       REXLOG_WARN("precompile: {}", loaded.error());
     }
   }
-  const ColdReason reason = CompareWarm(warm, now);
-  REXLOG_INFO("precompile: {} on {} (driver {}), {}, scale {}",
-              reason == ColdReason::kWarm ? "warm" : ColdReasonText(reason), now.adapter,
-              now.driver_version.empty() ? "unknown" : now.driver_version, now.render_path,
-              now.resolution_scale);
 
-  state_->dialog.emplace(gpu, reason, start);
+  state_->dialog.emplace(gpu, state_->reason, start);
   rex::ui::IUISystem& ui = app.GetUI();
   state_->listening = ui.AddEventListener(*state_->dialog);
   state_->shown = ui.AddDialog(*state_->dialog);
 
-  // Off the UI thread: the stuck-hold release must work even if nothing draws, and warm.toml is
-  // written when creation finishes, which after Skip is during play.
-  state_->watcher = std::jthread([&gpu, start, now, warm_file,
-                                  usable = prepared.pipelines_usable,
+  // Off the UI thread: it decides cold or warm as soon as the storage kind is known, releases a
+  // stuck hold even if nothing draws, and writes warm.toml when creation finishes, which after
+  // Skip is during play.
+  state_->watcher = std::jthread([&gpu, &reason = state_->reason, start, now, warm,
+                                  warm_file, usable = prepared.pipelines_usable,
                                   skip_after_ms = GetPrecompileDebugSettings()
                                                       .precompile_skip_after_ms.Get()](
                                      std::stop_token stop) mutable {
@@ -200,6 +200,24 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
     bool debug_skipped = false;
     while (!stop.stop_requested()) {
       const PrecompileProgress progress = ToModel(gpu.GetPipelinePrecompileProgress());
+      if (reason.load(std::memory_order_relaxed) == kReasonUnknown) {
+        const rex::gpu::ShaderStorageInfo storage = gpu.GetShaderStorageInfo();
+        if (!storage.pipeline_storage_kind.empty()) {
+          now.render_path = storage.pipeline_storage_kind;
+          const ColdReason decided = CompareWarm(warm, now);
+          reason.store(static_cast<int>(decided), std::memory_order_release);
+          REXLOG_INFO("precompile: {} on {} (driver {}), {}, scale {}; storage version {:08X}, "
+                      "{} bytes a record, shaders {:08X}",
+                      decided == ColdReason::kWarm ? "warm" : ColdReasonText(decided),
+                      now.adapter, now.driver_version.empty() ? "unknown" : now.driver_version,
+                      now.render_path, now.resolution_scale, storage.pipeline_version,
+                      storage.pipeline_record_size, storage.shader_version);
+        } else if (!progress.held && progress.phase == PrecompileProgress::Phase::kNotStarted &&
+                   MsSince(start) >= kHoldStartGraceMs) {
+          REXLOG_INFO("precompile: the SDK opened no pipeline storage, nothing to show");
+          return;
+        }
+      }
       if (skip_after_ms > 0 && !debug_skipped && progress.held && MsSince(start) >= skip_after_ms) {
         debug_skipped = true;
         REXLOG_INFO("precompile: skipped at {} of {} after {:.0f} ms (eatlead_debug)",
@@ -219,7 +237,9 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
           REXLOG_WARN("precompile: {} pipelines failed in the driver; their draws are skipped",
                       progress.failed);
         }
-        if (ShouldWriteWarm(progress, usable)) {
+        if (now.render_path.empty()) {
+          REXLOG_WARN("precompile: creation ended before the storage kind was known; no warm stamp");
+        } else if (ShouldWriteWarm(progress, usable)) {
           now.pipelines = progress.total;
           now.failed = progress.failed;
           now.compile_ms = static_cast<uint32_t>(progress.elapsed_ms);
@@ -234,7 +254,8 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
         }
         return;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::this_thread::sleep_for(std::chrono::milliseconds(
+          reason.load(std::memory_order_relaxed) == kReasonUnknown ? 10 : 100));
     }
   });
 }
