@@ -471,3 +471,24 @@ What headless runs showed (the debug pad script drives the menus; dialog names l
 | flowG | level 1 gameplay, after both popups | `focus: lost, pause pending` → same frame `pressed START to pause (maps\342be9db…)` → `game_state: paused` | the game's Pause Menu over the level ("Find the manager's office…") | PASS |
 
 - **Not reachable by script:** the death screen and the level-end screen. They're covered by the player-camera gate in principle, not by a run.
+
+#### G1 follow-up (flow re-review): a scripted death, 2026-12-08 - **not reached**
+- **Goal:** die in level 1 with the game-state log on, lose focus on `DG_PlayerDeath`, and confirm no START (gameplay camera 0/s).
+  Same for a level end.
+- **What I tried:**
+  - **Walking to the first firefight on the PC.** The pad script now drives the sticks (`ls_up`, `rs_left` and so on, held as
+    `secs:ls_up/polls`). Two walks (`walk2`, `walk3`, screenshots every 3-4 s) went through the arch and ended in dead-end alleys with
+    crates and a closed roller door. No enemies in sight. Each guess costs a full PC run.
+  - **Lowering health.** `Player_Health_Base` (a script global, value at name+0x50) set to 0 at the main menu or at the level HUD
+    breaks the level script, as reported earlier. The player's own health isn't a named global: no `CurHealth`/`MaxHealth` strings in
+    guest memory during play, only the globals.
+  - **Standing in a later checkpoint.** A copy of Dan's save (`Save1.sav`, read only, in a scratch user folder) continues into level 1.
+    Standing still there for 2.5 minutes, headless: no damage, gameplay camera 60/s throughout.
+  - **Zeroing candidate floats.** At that checkpoint, every guest float equal to 75, 100, 125, 150, 175, 200 or 250 (499 values,
+    script globals excluded) was set to 0: no death, no crash. Death likely only happens through the damage path, not a health check.
+- **Also:** from 03:29 the PC's screen was locked (LogonUI), so the game window never gets focus. The focus pause then fires by
+  itself, and screenshots show the desktop. A PC check needs the screen unlocked.
+- **Status:** the gate still covers it in principle: no player camera means no START (`WhyNotPause`, unit-tested). Not confirmed by a
+  run. **Cheapest way to close it:** Dan, at the PC, plays level 1 with `--eatlead_debug.log_game_state=true`, dies once, alt-tabs on
+  the death screen and sends the log. Expect `focus: lost, pause pending`, no `pressed START` while `DG_PlayerDeath` shows, and the
+  camera-writes line absent. A scripted route needs either screenshots to navigate (an unlocked PC) or the damage function.
