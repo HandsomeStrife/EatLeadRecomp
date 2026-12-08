@@ -305,7 +305,16 @@ shown was ours; `HideDialog` (0x82259258) on YES quits only then.
   quits -> the native pause Quit scenario fails (the game quits instead of returning to the menu). Both restored.
 - Screenshots (lavapipe): the main menu with five rows inside the stretched frame.
 
+### Windows pass (2026-12-08 02:34, PC, d3d12, under pc.lock)
+- Main menu -> Quit Game -> YES: confirmation shown with the new text, exit code 0 after 32 s, log shows the
+  dashboard route and "close the app". Pause -> Quit to Desktop -> Left -> YES: exit code 0 after 58 s.
+- Screenshots (session scratchpad `winshots/`): five main menu rows inside the frame with the footer below; the
+  pause menu with Options, Restart, Quit, Quit to Desktop (highlighted, readable); both confirmation boxes.
+
 ### Open points
-- Windows pass: see below.
+- **Bug: Quit Game is hard to read when highlighted.** The focused row's text turns dark as designed, but the bright
+  focus plate behind it does not show (dark text on the dark plate; compare New when focused). Unfocused, the row is
+  fine. Likely the focus plate is a separate child drawn at the cloned depth/behind the stretched frame, or the
+  frame now covers it; next step is to compare the Options row's focus children with the clone's and adjust depth.
 - The Quit Game plate looks slightly lighter than the others (the stretched frame's lower metal shows through).
 - The pause confirmation defaults to NO and the main menu one to YES; making both NO would need DG_YesNo focus edits.
