@@ -7,6 +7,8 @@ project(eatlead LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Every binary is checked for one toml++ mode once linked (Linux; notes/bugs.md, I1).
+include(cmake/EatleadTomlCheck.cmake)
 
 if (REXSDK_DIR)
   add_subdirectory("${REXSDK_DIR}" rexglue-sdk)

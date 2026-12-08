@@ -8,8 +8,7 @@
 #include "core/file_io.h"
 #include "core/safe_path.h"
 
-#define TOML_EXCEPTIONS 0
-#include "toml.hpp"
+#include "eatlead_toml.h"
 
 namespace eatlead::launcher {
 

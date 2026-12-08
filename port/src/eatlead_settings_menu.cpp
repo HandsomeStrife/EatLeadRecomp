@@ -26,7 +26,7 @@
 #include <vector>
 
 #include <imgui.h>
-#include <toml.hpp>
+#include <eatlead_toml.h>
 
 #include <rex/app/app.h>
 #include <rex/hid/binding.h>
