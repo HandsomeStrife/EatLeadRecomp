@@ -22,7 +22,7 @@
 - Depth-bias A/B (2026-12-07): RTV + shader offset fixes the TOFU labels at 1x and 2x; startup pipelines 3573 in 0.3 s (1x) / 1.0 s (2x) vs ROV 836 in 56 s. Shipping default: RTV + fix.
 - Hard self-shadow line on objects (e.g. the tub lids): present on ROV 1x and 2x too, so pre-existing (original look or shared emulation inaccuracy). Backlog: shadow shader replacement.
 - Follow-ups from the flow re-review (merged PR #6): G1 confirm the focus pause never fires on the death or level-end screens (die in level 1 with the game-state log on, alt-tab, check the gameplay camera writes 0/s); G2 the confined load-wait scan could in principle miss the value on some maps (falls back to the normal 2 s wait, logged).
-- Installer follow-ups (PR #2 merged): on Dan's PC, run a full GUI uninstall with its prompts after a reboot; make a refused game-file deletion visible to the player. Before the first signed release: generate the release signing key on Dan's PC (never in the repo).
+- Installer follow-ups (PR #2 merged): on Dan's PC, run a full GUI uninstall with its prompts after a reboot; make a refused game-file deletion visible to the player (done on fix/uninstall-refused-visible: exit codes from `--delete-game-files`, and a message in the uninstaller). Before the first signed release: generate the release signing key on Dan's PC (never in the repo).
 
 ## Flaky under load: skips run D (2026-12-08)
 - On merged main a5bf4eb, at load average ~47, run D failed twice: "START alone pauses and does not skip (skips=1)" and "the skippable gate stays shut until Y (forced on 3 log lines)".

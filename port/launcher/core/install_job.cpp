@@ -132,26 +132,34 @@ uint64_t BytesStillNeeded(const InstallPlan& plan) {
   return needed + largest;
 }
 
-void DeletePartialInstall(const fs::path& target, const DiscManifest& manifest) {
+uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manifest) {
   std::error_code ec;
   std::set<fs::path> folders;
   const fs::path root = target.lexically_normal();
+  uint64_t left = 0;
+  // Whatever is still there after a remove: a file another program holds, or something else
+  // standing where a game file would be. fs::remove never deletes a folder that isn't empty.
+  const auto remove = [&](const fs::path& path) {
+    fs::remove(path, ec);
+    if (fs::exists(fs::symlink_status(path, ec))) ++left;
+  };
   for (const ManifestFile& file : manifest.Files()) {
     const auto path = TargetPath(target, file.path);
     if (!path) continue;
-    fs::remove(*path, ec);
+    remove(*path);
     fs::path partial = *path;
     partial += kPartialSuffix;
-    fs::remove(partial, ec);
+    remove(partial);
     for (fs::path dir = path->parent_path(); dir != root && dir.native().size() > root.native().size();
          dir = dir.parent_path()) {
       folders.insert(dir);
     }
   }
-  fs::remove(target / kJournalName, ec);
-  fs::remove(target / kMarkerName, ec);
+  remove(target / kJournalName);
+  remove(target / kMarkerName);
   // Deepest folders first; fs::remove only removes empty ones.
   for (auto it = folders.rbegin(); it != folders.rend(); ++it) fs::remove(*it, ec);
+  return left;
 }
 
 void DeleteResumeState(const fs::path& target, const DiscManifest& manifest) {
