@@ -323,6 +323,8 @@ class EngineBackend final : public Backend {
     return !stop_.stop_requested();
   }
 
+  bool Stopping() override { return stop_.stop_requested(); }
+
   void Quit() override {
     REXLOG_INFO("autoplay: quit");
     RemoveSink();

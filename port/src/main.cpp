@@ -124,7 +124,10 @@ class EatleadApp : public rex::app::TitleApp {
     return eatlead::quit::OnTitleLaunch(title);
   }
 
+  // Closing the window, SIGINT and the script's own quit end the app without a title exit, so stop a
+  // waiting autoplay script here too, or its thread holds the shutdown open.
   void OnShutdown() override {
+    eatlead::autoplay::Stop();
     eatlead::kbm::Shutdown();
     TitleApp::OnShutdown();
   }

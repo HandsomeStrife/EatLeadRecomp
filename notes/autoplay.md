@@ -6,7 +6,8 @@ empty (the default) nothing is registered and nothing runs.
 
 ## Commands
 
-One command a line; `#` starts a comment line. Times are seconds (decimals allowed).
+One command a line; `#` starts a comment line. Times are seconds (decimals allowed), at most 3600; a longer one is a
+parse error.
 
 | Command | What it does |
 |-|-|
@@ -19,13 +20,15 @@ One command a line; `#` starts a comment line. Times are seconds (decimals allow
 | `click <LMB\|RMB\|MMB\|Mouse4\|Mouse5> [s]` | Clicks a mouse button (default 0.1 s). |
 | `screenshot <name>` | Writes the next presented frame to `<app.log_root>/autoplay/<name>.png`. |
 | `marker <text>` | Writes `autoplay: MARKER <text>` to the log. |
-| `wait_for <regex> <timeout>` | Waits for a log line matching the ECMAScript regex (everything between `wait_for` and the timeout). Any line written since the previous `wait_for` ended (or since the script started) counts, so an event that happened while an earlier command was still running is not missed. On timeout it logs the failure and carries on. |
+| `wait_for <regex> <timeout>` | Waits for a log line matching the ECMAScript regex (everything between `wait_for` and the timeout). Any line written since the previous `wait_for` ended (or since the script started) counts, so an event that happened while an earlier command was still running is not missed. On timeout it logs the failure and carries on. Keep the regex simple: libstdc++'s `std::regex` is recursive and every new line is checked against all lines since the mark. |
 | `quit` | Closes the app (`rex::app::RequestShutdown(0)`). |
 
 Pad buttons: `A B X Y LB RB LT RT L3 R3 START BACK UP DOWN LEFT RIGHT` (case insensitive).
 
 At the end the log has `autoplay: finished, N failure(s)` (failed `wait_for`s and screenshots). The pad is released when
-the script ends. A script with a syntax error does not run; every bad line is logged with its number.
+the script ends. A script with a syntax error does not run; every bad line is logged with its number. When the app
+closes first (window closed, SIGINT, or a title exit) the script is stopped, even mid-wait, and the log says
+`autoplay: finished, N failure(s) (stopped)`.
 
 Useful log lines to wait for:
 - `ApplyFrameRate`: the game read its settings (very early in boot).
@@ -59,25 +62,16 @@ endian swaps, PNG output).
 
 ## Example: boot to a level and walk forward
 
-`port/tests/autoplay/example.txt`, run on Dan's PC on 2026-12-07 (0 failures: title, main menu, the level
+`port/tests/autoplay/example.txt`, run on Dan's PC on 2026-12-07 and again on main's build 2026-12-08 (0 failures: title, main menu, the level
 `maps\342be9db1b25fc10.map` loads, Matt walks forward and the camera turns right):
 
 ```
 # Boot, skip to the main menu, continue the saved game and walk forward.
 marker example start
-# The logo movies skip with START / A.
-wait_for ApplyFrameRate 120
-wait 8
-press START
-wait 2
-press A
-wait 2
-press START
-wait 2
-press A
-# The front end (title and menus) loads.
-wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 120
-wait 15
+# The front end (title and menus) loads: at once with eatlead.skip_intro (the default), after the
+# logo movies without it.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait 12
 screenshot title
 # "Press the START button", then the autosave notice (A: Continue).
 press START
@@ -122,3 +116,6 @@ starts loading within the release gap of that press, which is why `wait_for` loo
 - **Linux headless** (`xvfb-run`, `--gpu.driver=null --kernel.headless=true`, as in `notes/codegen.md`): waits, pad
   presses, both `wait_for`s (boot and the front end map), key, mouse move, click, screenshot and quit; exit 0,
   0 failures. With the null GPU the screenshot is written but holds no picture.
+- **Shutdown (review A1):** `port/tests/headless/autoplay_suite.sh` SIGINTs a game whose script is waiting on a
+  `wait_for` with 10 minutes left; it closes within a second or two, logged as stopped. Before the fix (`Stop()` in
+  `OnShutdown`) the same run had to be killed 20 s after the SIGINT.

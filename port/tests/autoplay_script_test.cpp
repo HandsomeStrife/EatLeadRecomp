@@ -63,6 +63,7 @@ class FakeBackend final : public Backend {
     now_ += d;
     return !stop_at.count() || now_ < stop_at;
   }
+  bool Stopping() override { return stop_at.count() && now_ >= stop_at; }
   void Quit() override { Event("quit"); }
   void Log(const std::string& text) override { Event("log " + text); }
 
@@ -141,6 +142,34 @@ void TestParse() {
   Check(!bad.errors.empty() && bad.errors[0].starts_with("line 1:"), "errors name the line");
 }
 
+// notes/review-autoplay.md A2: a huge duration overflowed to no wait at all, or to one that never ends.
+void TestDurationCap() {
+  const ParseResult at_cap = Parse(
+      "wait 3600\n"
+      "press A 3600\n"
+      "stick L 0 0 3600\n"
+      "key W 3600\n"
+      "mousemove 1 1 3600\n"
+      "click LMB 3600\n"
+      "wait_for x 3600");
+  Check(at_cap.errors.empty() && at_cap.commands.size() == 7,
+        Text("3600 s is allowed everywhere, got %zu errors", at_cap.errors.size()));
+  const ParseResult over = Parse(
+      "wait 3600.5\n"
+      "wait 1e300\n"
+      "press A 1e9\n"
+      "stick L 1 1 1e300\n"
+      "key W 4000\n"
+      "mousemove 1 1 1e12\n"
+      "click LMB 1e5\n"
+      "wait_for x 1e9\n"
+      "wait_for x 1e300");
+  Check(over.commands.empty(), Text("no over-long duration parses, got %zu", over.commands.size()));
+  Check(over.errors.size() == 9, Text("an error per over-long line, got %zu", over.errors.size()));
+  Check(!over.errors.empty() && over.errors[0].find("limited to 3600 s") != std::string::npos,
+        "the error says why");
+}
+
 void TestRun() {
   FakeBackend b;
   const ParseResult p = Parse(
@@ -194,6 +223,14 @@ void TestRun() {
   }
   Check(!any_b, "nothing after the stop");
 
+  // A stop during a wait_for (the app closing) is not a timeout, and ends the run.
+  FakeBackend stop_wait;
+  stop_wait.log_matches = false;
+  stop_wait.stop_at = std::chrono::milliseconds(500);
+  const RunResult rw = Run(Parse("wait_for never 3\nmarker after").commands, stop_wait);
+  Check(rw.stopped && rw.failures == 0, "a stop during wait_for ends the run without a failure");
+  Check(!Has(stop_wait, "3000 marker after"), "nothing after a stopped wait_for");
+
   FakeBackend end;
   Run(Parse("hold A\nhold LT").commands, end);
   Check(end.pad_ == PadState{}, "the end of a script releases everything");
@@ -203,6 +240,7 @@ void TestRun() {
 
 int main() {
   TestParse();
+  TestDurationCap();
   TestRun();
   if (g_failures == 0) {
     std::printf("autoplay_script_test: all passed\n");

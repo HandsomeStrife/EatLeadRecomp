@@ -88,6 +88,8 @@ class Backend {
   virtual bool WaitForLog(const std::string& regex, std::chrono::milliseconds timeout) = 0;
   // Sleeps; false when the run is being stopped.
   virtual bool Sleep(std::chrono::milliseconds duration) = 0;
+  // True once the run is being stopped (the app is shutting down).
+  virtual bool Stopping() = 0;
   virtual void Quit() = 0;
   virtual void Log(const std::string& text) = 0;
 };
