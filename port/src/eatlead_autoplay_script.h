@@ -53,11 +53,15 @@ struct Command {
     kScreenshot,  // name
     kMarker,      // text
     kWaitFor,     // regex, timeout seconds
+    kSet,         // setting name, value
+    kPressUntil,  // pad input (value), regex (name), every a seconds, timeout seconds
     kQuit,
   };
   Op op = Op::kWait;
   int line = 0;
-  std::string name;  // button, key, stick, mouse button, screenshot name, marker text, regex
+  std::string name;  // button, key, stick, mouse button, screenshot name, marker text, regex,
+                     // setting
+  std::string value;  // set: the value, as the setting's text
   double a = 0.0;    // seconds, x, dx, timeout
   double b = 0.0;    // y, dy
   double seconds = 0.0;
@@ -78,6 +82,11 @@ class Backend {
  public:
   virtual ~Backend() = default;
   virtual void SetPad(const PadState& pad) = 0;
+  // How many times the game has read the pad so far, and a wait until it has read it `count` times
+  // (false when the run is being stopped). A press stays down, and a release up, for at least two
+  // reads, so a slow frame cannot swallow it.
+  virtual uint64_t PadPolls() = 0;
+  virtual bool WaitPadPolls(uint64_t count) = 0;
   virtual void Key(const std::string& key, bool down) = 0;
   virtual void MouseMove(double dx, double dy) = 0;
   virtual void MouseButton(const std::string& button, bool down) = 0;
@@ -90,12 +99,15 @@ class Backend {
   virtual bool Sleep(std::chrono::milliseconds duration) = 0;
   // True once the run is being stopped (the app is shutting down).
   virtual bool Stopping() = 0;
+  // Sets a registered setting from its text, at the runtime layer. False when it is unknown or the
+  // text does not fit it.
+  virtual bool SetSetting(const std::string& name, const std::string& value) = 0;
   virtual void Quit() = 0;
   virtual void Log(const std::string& text) = 0;
 };
 
 struct RunResult {
-  int failures = 0;  // wait_for timeouts and failed screenshots
+  int failures = 0;  // wait_for timeouts, failed screenshots and failed sets
   bool stopped = false;
   bool quit = false;
 };

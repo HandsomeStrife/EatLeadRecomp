@@ -64,6 +64,19 @@ class FakeBackend final : public Backend {
     return !stop_at.count() || now_ < stop_at;
   }
   bool Stopping() override { return stop_at.count() && now_ >= stop_at; }
+  // The game reads the pad every poll_ms.
+  uint64_t PadPolls() override { return static_cast<uint64_t>(now_.count() / poll_ms); }
+  bool WaitPadPolls(uint64_t count) override {
+    if (PadPolls() < count) {
+      now_ = std::chrono::milliseconds(static_cast<int64_t>(count) * poll_ms);
+    }
+    return true;
+  }
+  int64_t poll_ms = 1;
+  bool SetSetting(const std::string& name, const std::string& value) override {
+    Event("set " + name + "=" + value);
+    return name != "no_such_setting";
+  }
   void Quit() override { Event("quit"); }
   void Log(const std::string& text) override { Event("log " + text); }
 
@@ -170,6 +183,83 @@ void TestDurationCap() {
         "the error says why");
 }
 
+// A slow game (a pad read every 400 ms) still sees every press and every release: each lasts two
+// reads, not just its seconds (notes/bugs.md "Flaky under load").
+void TestSlowPadReads() {
+  FakeBackend b;
+  auto Seen = [&b](const std::string& prefix) {
+    for (const std::string& e : b.events) {
+      if (e.starts_with(prefix)) return true;
+    }
+    return false;
+  };
+  b.poll_ms = 400;
+  Run(Parse("press START\npress A\nstick L 0 1 0.1\nquit").commands, b);
+  // START down at 0, held to the second read after it (800), released, up for two reads (1600).
+  Check(Seen("0 pad 0010"), "slow reads: START goes down at once");
+  Check(Seen("800 pad 0000"), "slow reads: START is held for two reads, not 0.15 s");
+  Check(Seen("1600 pad 1000"), "slow reads: the release lasts two reads before A");
+  Check(Seen("2400 pad 0000"), "slow reads: A is held for two reads");
+  Check(Seen("4000 quit"), "slow reads: the stick is held for two reads too");
+}
+
+// press_until: presses until the line comes (a menu that is not ready yet swallows the first ones).
+void TestPressUntil() {
+  const ParseResult p = Parse(
+      "press_until A 4 eatlead: loading maps.3e7adf58b645e78e\\.map 120\n"
+      "press_until L3 3 x 3 9\n"
+      "press_until Q 4 x 10\n"
+      "press_until A 0 x 10\n"
+      "press_until A 4 10\n");
+  Check(p.commands.size() == 2 && p.errors.size() == 3,
+        Text("press_until: two good lines, three errors, got %zu and %zu", p.commands.size(),
+             p.errors.size()));
+  Check(p.commands.size() == 2 && p.commands[0].value == "A" && p.commands[0].a == 4 &&
+            p.commands[0].seconds == 120 &&
+            p.commands[0].name == "eatlead: loading maps.3e7adf58b645e78e\\.map",
+        "press_until: button, interval, regex, timeout");
+  Check(p.commands.size() == 2 && p.commands[1].value == "L3" && p.commands[1].a == 3 &&
+            p.commands[1].name == "x 3" && p.commands[1].seconds == 9,
+        "press_until: a button name holding the interval's digit");
+
+  FakeBackend never;
+  never.log_matches = false;
+  const RunResult r = Run(Parse("press_until A 4 x 10\nmarker after").commands, never);
+  int presses = 0;
+  for (const std::string& e : never.events) {
+    presses += e.find("pad 1000") != std::string::npos;
+  }
+  Check(presses == 3 && r.failures == 1, Text("press_until: 3 presses in 10 s every 4, then a failure, got %d", presses));
+  FakeBackend at_once;
+  const RunResult r2 = Run(Parse("press_until A 4 x 10").commands, at_once);
+  int once = 0;
+  for (const std::string& e : at_once.events) {
+    once += e.find("pad 1000") != std::string::npos;
+  }
+  Check(once == 1 && r2.failures == 0, "press_until: one press when the line comes at once");
+}
+
+// set: a runtime setting at a scripted moment (the flow suite fakes a focus loss with it).
+void TestSet() {
+  const ParseResult p = Parse(
+      "set eatlead_focus.debug_fake_focus_loss_s 1\n"
+      "set eatlead_kbm.prompt_font  C:/Fonts/a b.ttf \n"
+      "set only_a_name\n"
+      "set\n");
+  Check(p.commands.size() == 2 && p.errors.size() == 2,
+        Text("set: two good lines, two errors, got %zu and %zu", p.commands.size(), p.errors.size()));
+  Check(p.commands.size() == 2 && p.commands[0].op == Command::Op::kSet &&
+            p.commands[0].name == "eatlead_focus.debug_fake_focus_loss_s" &&
+            p.commands[0].value == "1",
+        "set: name and value");
+  Check(p.commands.size() == 2 && p.commands[1].value == "C:/Fonts/a b.ttf",
+        "set: the value is the rest of the line, trimmed");
+  FakeBackend b;
+  const RunResult r = Run(Parse("wait 1\nset a.b 2\nset no_such_setting 3\nmarker after").commands, b);
+  Check(Has(b, "1000 set a.b=2"), "set runs at its point in the script");
+  Check(r.failures == 1 && Has(b, "1000 marker after"), "a failed set counts and the run goes on");
+}
+
 void TestRun() {
   FakeBackend b;
   const ParseResult p = Parse(
@@ -241,6 +331,9 @@ void TestRun() {
 int main() {
   TestParse();
   TestDurationCap();
+  TestSet();
+  TestSlowPadReads();
+  TestPressUntil();
   TestRun();
   if (g_failures == 0) {
     std::printf("autoplay_script_test: all passed\n");

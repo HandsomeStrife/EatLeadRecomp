@@ -28,6 +28,7 @@ constexpr double kDefaultKeySeconds = 0.1;
 constexpr double kMaxSeconds = 3600.0;
 // After a release, so the game polls the pad (or keys) up before a following press.
 constexpr std::chrono::milliseconds kReleaseGap{60};
+constexpr uint64_t kPadPollsPerChange = 2;
 constexpr std::chrono::milliseconds kMouseStep{10};
 
 std::string Lower(std::string_view s) {
@@ -212,6 +213,28 @@ ParseResult Parse(std::string_view text) {
         c.name = std::string(Trim(rest.substr(0, rest.rfind(t.back()))));
       }
       if (!ok) error("expected: wait_for <log regex> <timeout seconds>");
+    } else if (op == "press_until") {
+      // press_until <button> <every s> <regex> <timeout s>
+      c.op = Command::Op::kPressUntil;
+      ok = t.size() >= 5 && FindPadInput(t[1]) && Number(t[2], c.a) && c.a > 0.0 &&
+           Number(t.back(), c.seconds) && c.seconds > 0.0 && c.a <= kMaxSeconds;
+      if (ok) {
+        c.value = Upper(t[1]);
+        const std::string_view rest = line.substr(t[0].size());
+        const size_t after_button = rest.find(t[1]) + t[1].size();
+        const size_t from = rest.find(t[2], after_button) + t[2].size();
+        c.name = std::string(Trim(rest.substr(from, rest.rfind(t.back()) - from)));
+      }
+      if (!ok) error("expected: press_until <pad button> <every seconds> <log regex> <timeout seconds>");
+    } else if (op == "set") {
+      c.op = Command::Op::kSet;
+      ok = t.size() >= 3;
+      if (ok) {
+        c.name = std::string(t[1]);
+        const std::string_view rest = Trim(line.substr(t[0].size()));
+        c.value = std::string(Trim(rest.substr(t[1].size())));
+      }
+      if (!ok) error("expected: set <setting> <value>");
     } else if (op == "quit") {
       c.op = Command::Op::kQuit;
       ok = t.size() == 1;
@@ -266,6 +289,16 @@ RunResult Run(const std::vector<Command>& commands, Backend& backend) {
     }
     return true;
   };
+  // SetPad, then at least `d` and at least kPadPollsPerChange reads of the pad.
+  auto set_pad_for = [&](std::chrono::milliseconds d) {
+    backend.SetPad(pad);
+    const uint64_t mark = backend.PadPolls();
+    if (!sleep(d) || !backend.WaitPadPolls(mark + kPadPollsPerChange)) {
+      result.stopped = true;
+      return false;
+    }
+    return true;
+  };
   for (const Command& c : commands) {
     switch (c.op) {
       case Command::Op::kWait:
@@ -273,11 +306,9 @@ RunResult Run(const std::vector<Command>& commands, Backend& backend) {
         break;
       case Command::Op::kPress:
         SetInput(pad, c.name, true);
-        backend.SetPad(pad);
-        if (!sleep(Ms(c.seconds))) return result;
+        if (!set_pad_for(Ms(c.seconds))) return result;
         SetInput(pad, c.name, false);
-        backend.SetPad(pad);
-        if (!sleep(kReleaseGap)) return result;
+        if (!set_pad_for(kReleaseGap)) return result;
         break;
       case Command::Op::kHold:
         SetInput(pad, c.name, true);
@@ -296,8 +327,7 @@ RunResult Run(const std::vector<Command>& commands, Backend& backend) {
         int16_t& y = c.name == "L" ? pad.ly : pad.ry;
         x = Axis(c.a);
         y = Axis(c.b);
-        backend.SetPad(pad);
-        if (!sleep(Ms(c.seconds))) return result;
+        if (!set_pad_for(Ms(c.seconds))) return result;
         x = 0;
         y = 0;
         backend.SetPad(pad);
@@ -338,6 +368,33 @@ RunResult Run(const std::vector<Command>& commands, Backend& backend) {
         break;
       case Command::Op::kMarker:
         backend.Marker(c.name);
+        break;
+      case Command::Op::kPressUntil: {
+        // Press, then wait up to `every` for the line; again until it comes or the time runs out.
+        bool matched = false;
+        for (double spent = 0.0; spent < c.seconds && !matched; spent += c.a) {
+          SetInput(pad, c.value, true);
+          if (!set_pad_for(Ms(kDefaultPressSeconds))) return result;
+          SetInput(pad, c.value, false);
+          if (!set_pad_for(kReleaseGap)) return result;
+          matched = backend.WaitForLog(c.name, Ms(std::min(c.a, c.seconds - spent)));
+          if (!matched && backend.Stopping()) {
+            result.stopped = true;
+            return result;
+          }
+        }
+        if (!matched) {
+          ++result.failures;
+          backend.Log(Text("line %d: press_until %s '%s' timed out after %g s", c.line,
+                           c.value.c_str(), c.name.c_str(), c.seconds));
+        }
+        break;
+      }
+      case Command::Op::kSet:
+        if (!backend.SetSetting(c.name, c.value)) {
+          ++result.failures;
+          backend.Log(Text("line %d: set %s %s failed", c.line, c.name.c_str(), c.value.c_str()));
+        }
         break;
       case Command::Op::kWaitFor:
         if (!backend.WaitForLog(c.name, Ms(c.seconds))) {

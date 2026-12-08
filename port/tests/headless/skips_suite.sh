@@ -13,12 +13,27 @@ check() {  # check <desc> <run> <has|lacks> <extended regex>
     echo "FAIL $2: $1 (matches=$n)"; fails=$((fails + 1))
   fi
 }
-# Lines of run $1 between the first line matching $2 and the first later line matching $3.
+# Lines of run $1 between the first line matching $2 and the first later line matching $3. Fails
+# (exit 3) when either is missing, so a window never silently runs to the end of the log.
 between() {
-  awk -v a="$2" -v b="$3" '$0 ~ a && !s {s=1; next} s && $0 ~ b {exit} s {print}' "$out/$1/all.log"
+  awk -v a="$2" -v b="$3" '$0 ~ a && !s {s=1; next} s && $0 ~ b {e=1; exit} s {print}
+    END {if (!e) exit 3}' "$out/$1/all.log"
 }
-# New game, Intro movie skipped with A, into level 1, which opens with an in-engine cutscene.
-LEVEL="5:start,9:a,14:a,19:a,24:a"
+# none_between <desc> <run> <from> <to> <extended regex>: passes when the window exists and has no
+# line matching the regex.
+none_between() {
+  local lines
+  if ! lines=$(between "$2" "$3" "$4"); then
+    echo "FAIL $2: $1 (no window: '$3' then '$4' not both in the log)"; fails=$((fails + 1)); return
+  fi
+  local n; n=$(grep -cE "$5" <<<"$lines")
+  if [ "$n" -eq 0 ]; then echo "PASS $2: $1"; else
+    echo "FAIL $2: $1 ($n matching lines)"; fails=$((fails + 1)); fi
+}
+# D and E: new game, Intro movie skipped with A, into level 1, which opens with an in-engine
+# cutscene, driven by autoplay scripts that wait for each step (a wall-clock pad script pressed into
+# the wrong screen on a loaded machine, notes/bugs.md "Flaky under load: skips run D").
+scripts=$here/../autoplay
 for run in ${*:-A B C D E}; do case $run in
   A) "$here/run_game.sh" A 100
      check "all four intro movies skipped" A "has" "skipped movie Dolby"
@@ -35,24 +50,26 @@ for run in ${*:-A B C D E}; do case $run in
   C) "$here/run_game.sh" C 45 --eatlead.skip_intro=false --eatlead.always_skippable_cutscenes=false
      check "cutscenes off: Legal keeps retail unskippable" C "has" "skippable false \(retail false\)"
      check "cutscenes off: nothing forced" C "lacks" "skippable true \(retail false\)" ;;
-  D) "$here/run_game.sh" D 60 "--eatlead_debug.pad_script=$LEVEL,32:start,36:y"
+  D) "$here/run_game.sh" D 400 --eatlead_debug.log_game_state=true "--eatlead.autoplay=$scripts/skips_D.txt"
+     check "the script reached every step" D "has" "autoplay: finished, 0 failure\(s\)"
      check "A skips the Intro movie" D "has" "movie Intro returned 2"
      check "the level's opening cutscene reaches CinematicSkip" D "has" "skippable_gate [1-9]"
      check "Y in the pause menu is taken" D "has" "Y in the pause menu"
      check "the menu closes" D "has" "pause menu closed"
      check "Y skips the cutscene with the game's own skip" D "has" "skipping cinematic [0-9A-F]+ \(Y\)"
-     n=$(between D "pad_script t=3[0-9.]+s press 0010" "pad_script t=3[0-9.]+s press 8000" | grep -c "skipping cinematic")
-     if [ "$n" -eq 0 ]; then echo "PASS D: START alone pauses and does not skip"; else
-       echo "FAIL D: START alone pauses and does not skip (skips=$n)"; fails=$((fails + 1)); fi
+     none_between "START alone pauses and does not skip" D "MARKER D START alone" \
+       "MARKER D Y in the pause menu" "skipping cinematic"
      # This cutscene is not content-skippable, so CinematicSkip only gets past its skippable gate
      # (and counts skip_trigger) when we force it for a Y request. Forcing it at any other time is
      # the regression the review found: in a cutscene that does not pause on START, START would skip.
-     n=$(between D "Intro returned" "pad_script t=3[0-9.]+s press 8000" | grep -cE "skip_trigger [1-9]")
-     if [ "$n" -eq 0 ]; then echo "PASS D: the skippable gate stays shut until Y"; else
-       echo "FAIL D: the skippable gate stays shut until Y (forced on $n log lines)"; fails=$((fails + 1)); fi ;;
-  E) "$here/run_game.sh" E 50 "--eatlead_debug.pad_script=$LEVEL,33:y,36:a"
+     none_between "the skippable gate stays shut until Y" D "Intro returned" \
+       "MARKER D Y in the pause menu" "skip_trigger [1-9]" ;;
+  E) "$here/run_game.sh" E 400 --eatlead_debug.log_game_state=true "--eatlead.autoplay=$scripts/skips_E.txt"
+     check "the script reached the cutscene and pressed Y in it" E "has" "autoplay: finished, 0 failure\(s\)"
+     check "the level's opening cutscene reaches CinematicSkip" E "has" "skippable_gate [1-9]"
      check "Y without the pause menu is ignored" E "lacks" "Y in the pause menu"
-     check "nothing skips the cutscene" E "lacks" "skipping cinematic"
+     none_between "nothing skips the cutscene" E "MARKER E Y without pause" "MARKER E end" \
+       "skipping cinematic"
      check "the skippable gate is never forced without Y" E "lacks" "skip_trigger [1-9]" ;;
 esac; done
 echo "failures: $fails"

@@ -1,0 +1,25 @@
+# A fresh profile: title, new game, the Intro movie skipped with A, into level 1, which opens with
+# an in-engine cutscene. Each step waits for the game, not the clock, so a slow machine only makes
+# it slower (port/tests/headless/skips_suite.sh; notes/bugs.md "Flaky under load: skips run D").
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+# The title screen pauses the front end; START there lets the menus run. Each press is repeated
+# until the game shows it took it, so a slow machine only makes the run slower.
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+# New game: A through the menu until the new-game map loads.
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+# The level cutscene runs once CinematicSkip is polled (the hook counts log every 2 s).
+wait_for skippable_gate [1-9] 120
+wait 3
+# E: Y without the pause menu is ignored (then A, which the cutscene ignores too).
+marker E Y without pause
+press Y
+wait 3
+press A
+wait 4
+marker E end
+quit

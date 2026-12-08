@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <initializer_list>
+#include <iterator>
 
 using namespace eatlead::cutscenes;
 
@@ -40,8 +41,10 @@ struct Game {
   bool forced = false;  // ForceSkip was true on some frame
   PollResult last;
 
+  int64_t step = 16;     // ms a frame takes; a loaded machine makes it long and uneven
+
   void Frame(uint16_t buttons = 0) {
-    now += 16;
+    now += step;
     if (ticking) {
       m.OnWorldTick(now, enabled, paused, in_cutscene);
     }
@@ -52,7 +55,7 @@ struct Game {
     forced = forced || m.ForceSkip(enabled);
   }
   void Run(int64_t ms, uint16_t buttons = 0) {
-    for (int64_t t = 0; t < ms; t += 16) {
+    for (int64_t t = 0; t < ms; t += step) {
       Frame(buttons);
     }
   }
@@ -86,6 +89,48 @@ void TestStartAloneNeverSkips() {
   modal.Run(5000);
   Check(!modal.forced, "START alone never forces the skip (modal pause)");
   Check(modal.b_polls == 0, "START alone never presses B (modal pause)");
+}
+
+// notes/bugs.md "Flaky under load: skips run D": can a slow frame make START count as a skip?
+// START (held, tapped, pressed twice) on a machine whose frames take 16 ms to 1.2 s, with the world
+// tick stalling and the pause either latched, modal or (a cutscene that does not pause) absent:
+// without Y, the gates are never forced and B is never pressed.
+void TestSlowFramesNeverSkipWithoutY() {
+  const int64_t steps[] = {16, 120, 400, 520, 700, 1200};
+  int cases = 0;
+  for (int pause_kind = 0; pause_kind < 3; ++pause_kind) {  // latched, modal, no pause
+    for (int64_t step : steps) {
+      for (int hold : {1, 3, 12}) {  // START held for this many (slow) frames
+        Game g;
+        g.Run(500);
+        g.step = step;
+        for (int i = 0; i < hold; ++i) {
+          g.Frame(kStart);
+        }
+        if (pause_kind == 0) g.paused = true;
+        if (pause_kind == 1) g.ticking = false;
+        // Uneven frames, other buttons (not Y), a second START, for about 8 s of game time.
+        for (int i = 0; g.now < 12000; ++i) {
+          g.step = steps[(i * 7 + hold) % std::size(steps)];
+          g.ticking = pause_kind == 1 ? (i % 5 == 4) : (i % 3 != 2);  // the world tick stalls
+          g.Frame(i == 6 ? kStart : i == 9 ? kA : i == 11 ? kB : 0);
+        }
+        g.paused = false;
+        g.ticking = true;
+        g.step = 16;
+        g.Run(4000);
+        ++cases;
+        if (g.forced || g.b_polls != 0 || g.m.state() != SkipState::kIdle) {
+          std::printf("FAIL: slow frames: pause kind %d, frame %lld ms, START held %d frames: "
+                      "forced %d, B polls %d, state %d\n",
+                      pause_kind, static_cast<long long>(step), hold, g.forced, g.b_polls,
+                      static_cast<int>(g.m.state()));
+          ++g_failures;
+        }
+      }
+    }
+  }
+  Check(cases == 54, "slow frames: every case ran");
 }
 
 void TestYInPauseSkips() {
@@ -198,6 +243,42 @@ void TestPendingTimesOut() {
   g.Run(SkipMachine::kSkipPendingTimeoutMs + 100);
   Check(g.m.state() == SkipState::kIdle && !g.m.ForceSkip(true),
         "a skip that never starts gives up");
+}
+
+// Under load (4 frames a second) the menu takes 3 s of wall time to close and CinematicSkip 4 s to
+// run its gates: Y must still skip. The timeouts count the game's pad polls as well as the clock
+// (seen headless with the game starved: "pause menu did not close, gave up", then no skip).
+void TestSlowGameKeepsYSkip() {
+  for (bool modal : {false, true}) {
+    Game g;
+    g.Run(500);
+    g.step = 250;
+    g.Press(kStart);
+    if (modal) g.ticking = false; else g.paused = true;
+    g.Run(1000);
+    g.Press(kY);
+    g.Run(3000);  // the menu is still closing
+    Check(g.m.state() == SkipState::kClosingMenu,
+          modal ? "slow game: still closing the modal menu after 3 s" : "slow game: still closing the menu after 3 s");
+    if (modal) g.ticking = true; else g.paused = false;
+    g.Frame();
+    Check(g.m.state() == SkipState::kSkipPending, "slow game: the menu closed, the skip is pending");
+    g.Run(4000);  // CinematicSkip's own minimum, in slow game time
+    Check(g.m.ForceSkip(true), "slow game: the skip is still pending 4 s later");
+    g.m.OnSkipStarted(g.now);
+    Check(g.forced && g.m.state() == SkipState::kIdle, "slow game: Y skipped");
+
+    // Still bounded in game time: a menu that never closes is given up after its polls.
+    Game stale;
+    stale.Run(500);
+    stale.step = 250;
+    stale.Press(kStart);
+    if (modal) stale.ticking = false; else stale.paused = true;
+    stale.Run(1000);
+    stale.Press(kY);
+    stale.Run(250 * (SkipMachine::kCloseMenuTimeoutPolls + 4));
+    Check(stale.m.state() == SkipState::kIdle, "slow game: a menu that never closes is still given up");
+  }
 }
 
 // S3: the setting turned off mid-request must not leave anything armed.
@@ -319,11 +400,13 @@ void TestMovieIgnored() {
 
 int main() {
   TestStartAloneNeverSkips();
+  TestSlowFramesNeverSkipWithoutY();
   TestYInPauseSkips();
   TestYInModalPauseSkips();
   TestYWithoutPauseDoesNothing();
   TestYDuringHitchDoesNothing();
   TestStaleCloseTimesOut();
+  TestSlowGameKeepsYSkip();
   TestPendingTimesOut();
   TestSettingOffResets();
   TestSettingOffInModalMenu();

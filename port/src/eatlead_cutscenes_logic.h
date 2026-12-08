@@ -37,9 +37,14 @@ class SkipMachine {
   static constexpr int64_t kModalPauseGapMs = 500;
   static constexpr int64_t kStartBeforeGapMs = 250;
   static constexpr int64_t kPausePromptMs = 150;
+  // The two timeouts take both this long and this many polls of the active pad (the same at 60
+  // frames a second), so on a slow machine they last as long in game time and a Y skip is not
+  // given up while the menu is still closing or CinematicSkip is still counting.
   static constexpr int64_t kCloseMenuTimeoutMs = 2000;
+  static constexpr int kCloseMenuTimeoutPolls = 120;
   // CinematicSkip waits until 1.5 s into the cutscene, so a pending skip lives a little longer.
   static constexpr int64_t kSkipPendingTimeoutMs = 3000;
+  static constexpr int kSkipPendingTimeoutPolls = 180;
   static constexpr int64_t kHintMs = 4000;
 
   // World tick (game thread, every gameplay frame, also while paused). `paused` is the game's own
@@ -66,6 +71,7 @@ class SkipMachine {
                        bool movie_playing, uint16_t buttons) {
     const uint16_t pressed = buttons & ~last_buttons_;
     last_buttons_ = buttons;
+    ++polls_in_state_;
     PollResult out;
     if (!enabled) {
       Reset(now);
@@ -155,10 +161,12 @@ class SkipMachine {
 
   // Timeouts come first, in both hooks, so a stale request can never fire later.
   void ExpireTimeouts(int64_t now) {
-    if (state_ == SkipState::kClosingMenu && now - state_since_ > kCloseMenuTimeoutMs) {
+    if (state_ == SkipState::kClosingMenu && now - state_since_ > kCloseMenuTimeoutMs &&
+        polls_in_state_ > kCloseMenuTimeoutPolls) {
       close_menu_polls_ = 0;
       Set(SkipState::kIdle, now, "pause menu did not close, gave up");
-    } else if (state_ == SkipState::kSkipPending && now - state_since_ > kSkipPendingTimeoutMs) {
+    } else if (state_ == SkipState::kSkipPending && now - state_since_ > kSkipPendingTimeoutMs &&
+               polls_in_state_ > kSkipPendingTimeoutPolls) {
       Set(SkipState::kIdle, now, "skip did not start, gave up");
     }
   }
@@ -177,11 +185,13 @@ class SkipMachine {
   void Set(SkipState state, int64_t now, const char* why) {
     state_ = state;
     state_since_ = now;
+    polls_in_state_ = 0;
     transition_ = why;
   }
 
   SkipState state_ = SkipState::kIdle;
   int64_t state_since_ = 0;
+  int polls_in_state_ = 0;  // pad polls since the last state change
   const char* transition_ = nullptr;
   bool paused_latched_ = false;
   bool have_world_tick_ = false;
