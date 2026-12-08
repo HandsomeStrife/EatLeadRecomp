@@ -90,22 +90,25 @@ deleted afterwards. Run by matt-hazard-installer.
    - Dan makes the key once on the PC (RELEASING.md, one-time setup, `minisign -G -E`), keeps the secret only there plus an
      offline backup, and commits `release\minisign.pub`.
    - Builds made before that can never update themselves.
-2. **The update notes start with a byte-order mark.**
-   - `release.ps1` writes `notes.md` with `Set-Content -Encoding UTF8`, which in Windows PowerShell 5.1 adds a BOM.
-     `make-update` copies it into `update.toml`: the notes string begins `EF BB BF`.
-   - The updater shows those notes when it offers an update, so the first line will probably start with an unknown glyph.
-     I haven't seen it on screen.
-   - This doesn't affect 0.1.0-playtest.1 itself, since nothing updates to it, but it affects every update after it.
-   - Fix: write the file with `[IO.File]::WriteAllText($NotesFile, $NotesText, (New-Object Text.UTF8Encoding $false))`, or
-     have `make-update` drop a leading BOM. Either way, a test should check that `update.toml` has no BOM.
-3. **No shipped shader lists or recipes are packaged.**
+2. **The update notes started with a byte-order mark. Fixed on this branch.**
+   - `release.ps1` wrote `notes.md` with `Set-Content -Encoding UTF8`, which in Windows PowerShell 5.1 adds a BOM.
+     `make-update` copied it into `update.toml`, so the notes string began `EF BB BF`. Every update offer after the first
+     release would have shown it.
+   - **The fix:** `release.ps1` now writes `notes.md` as UTF-8 without a BOM (`Write-Utf8NoBom`). After `make-update`, it
+     stops the release if `notes.md` or `update.toml` contains a BOM anywhere. `-Publish` checks both files again before
+     uploading.
+   - **Checked on the PC** in the dry-run clone, with `-SkipBuild -AllowUnsigned`:
+     - with the fix, it exits 0, and the notes now begin `notes = '''The first playtest build.`;
+     - with the old `Set-Content` line put back, it stops: "notes.md contains a UTF-8 byte-order mark (at byte 0)";
+     - with the old line put back and only `update.toml` checked, it stops at byte 315 of `update.toml`.
+3. **No shipped shader lists or recipes are packaged.** Left to the shaders worker (its job).
    - `release.ps1` stages no `data\shaders\`, and the repo has no lists. So on a player's PC the Preparing shaders page has
      nothing to prepare and moves on at once (installer.md, "With no shipped lists").
    - What first play then looks like depends on the runtime's "Optimising shaders" screen and the player's own empty cache.
    - The README says "no stutter on first play" is done. Either ship the lists, or say less until they ship.
    - Shipping them also needs the release-script check from installer.md: the lists' storage version must equal the built
      SDK's.
-4. **`release/make_notices.py` has no FidelityFX entries.**
+4. **`release/make_notices.py` has no FidelityFX entries.** Left to the shaders worker: the fix already exists on its branch.
    - The notices file has them, because they were added by hand in ad291f3.
    - Regenerating the file with the script would silently drop both. Add the two entries to the script, using the SDK's
      `docs/licenses/FidelityFX-CAS` and `FidelityFX-FSR`.
