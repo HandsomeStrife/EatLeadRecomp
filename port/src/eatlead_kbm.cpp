@@ -39,6 +39,7 @@
 
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_glyphs.h"
+#include "eatlead_settings_menu.h"
 #include "eatlead_kbm_logic.h"
 #include "eatlead_pad.h"
 
@@ -781,7 +782,8 @@ void BuildFrame(u8* base, u32 ticks) {
     REXLOG_INFO("eatlead_kbm: gameplay camera {}", gameplay_now ? "running: raw aim on"
                                                                 : "stopped: raw aim off");
   }
-  if (ShouldWriteCamera(frame.kbm_active, RawAim(), gameplay)) {
+  // The PC Settings menu owns the mouse while it is open.
+  if (ShouldWriteCamera(frame.kbm_active, RawAim(), gameplay && !settings_menu::IsOpen())) {
     ApplyRawAim(base, frame);
   } else if (frame.kbm_active && RawAim() && (frame.dx != 0.0f || frame.dy != 0.0f) &&
              g_settings.debug_log.Get() && NowMs() - g_last_gate_log_ms >= 1000) {
@@ -873,7 +875,7 @@ void ApplyStickAim(u8* base) {
   // must not drift the view, and the game's stick curve, acceleration and stick-driven aim assist
   // then have nothing to work on.
   const Stick stick =
-      RawAim() ? Stick{}
+      RawAim() || settings_menu::IsOpen() ? Stick{}
                : MouseToStick(frame.dx, frame.dy, g_settings.sensitivity.Get(),
                               g_settings.stick_turn_rate.Get(), frame.ticks,
                               g_settings.invert_y.Get());

@@ -84,7 +84,9 @@ endif ()
 rexglue_project(eatlead OUTPUT_DIR generated/default)
 
 # Host sources. src/main.cpp stays on the executable.
-set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_skip_intro.cpp
+set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_settings_menu.cpp
+                         src/eatlead_settings_menu_logic.cpp src/eatlead_settings_menu_rows.cpp
+                         src/eatlead_strings.cpp src/eatlead_skip_intro.cpp
                          src/eatlead_cutscenes.cpp src/eatlead_pad_inject.cpp
                          src/eatlead_game_state.cpp src/eatlead_load_waits.cpp src/eatlead_focus.cpp
                          src/eatlead_autoplay.cpp src/eatlead_autoplay_script.cpp
@@ -93,6 +95,8 @@ set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(eatlead_common OBJECT ${EATLEAD_HOST_SOURCES})
+# toml++ (header only) for the PC Settings menu's config writes.
+target_include_directories(eatlead_common SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/tomlplusplus)
 rexglue_setup_host_library(eatlead_common)
 
 if (WIN32)
