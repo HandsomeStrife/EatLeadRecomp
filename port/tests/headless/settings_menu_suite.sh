@@ -1,0 +1,228 @@
+#!/bin/bash
+# Headless checks for the PC Settings menu (notes/settings-menu.md). Needs the Linux Release build
+# and the disc (see port/tests/README.md). The menu is opened by
+# eatlead_settings_menu.debug_open_after_s and driven by autoplay pad presses, which pass through
+# the pad filter chain like a real pad. The panel is not drawn headless; the log shows what it did.
+# Usage: settings_menu_suite.sh [A I R L T]. Exit code = failures.
+#   A  change, reset (to our defaults), close; the config file is written
+#   I  input isolation: the game sees no input while the menu is open, and does again after it
+#   R  restart now: a setting the game holds while it runs (the language) is written into the
+#      config file and the new process starts with it
+#   L  in a level, restart now asks first
+#   T  the front end left idle with the menu open (attract movie, timeouts)
+#   C  key capture on the Key bindings page: add a key, remove it, a capture that times out
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
+fails=0
+pass() { echo "PASS $1: $2"; }
+fail() { echo "FAIL $1: $2"; fails=$((fails + 1)); }
+check() {  # check <desc> <run> <has|lacks> <extended regex> [file]
+  local f=${5:-$out/$2/all.log} n
+  n=$(grep -cE -- "$4" "$f" 2>/dev/null); n=${n:-0}
+  if { [ "$3" = has ] && [ "$n" -gt 0 ]; } || { [ "$3" = lacks ] && [ "$n" -eq 0 ]; }; then
+    pass "$2" "$1"; else fail "$2" "$1 (matches=$n)"; fi
+}
+script() {  # script <run> <text>: writes the run's script, prints its path
+  local f="$out/$1.autoplay.txt"; mkdir -p "$out"; printf '%s\n' "$2" > "$f"; echo "$f"
+}
+# Lines of a log between the first line matching $2 and the first later line matching $3.
+between() {
+  awk -v a="$2" -v b="$3" '$0 ~ a && !s {s=1; next} s && $0 ~ b {exit} s {print}' "$1"
+}
+# Every test has its own config file: without one the launcher's per-user config would be written.
+run() {  # run <label> <secs> <script> [args]
+  local label=$1 secs=$2 f=$3; shift 3
+  "$here/run_game.sh" "$label" "$secs" "--eatlead.autoplay=$f" \
+    "--app.config_file=$out/$label.toml" "$@"
+}
+TO_MENU='wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 300
+wait 8
+press START
+wait 4
+press A'
+# Into level 1 (New, then the difficulty and the Intro movie).
+TO_LEVEL='wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 300
+wait 5
+press START
+wait 4
+press A
+wait 5
+press A
+wait 5
+press A
+wait 5
+press A'
+press_n() { for _ in $(seq 1 "$2"); do printf 'press %s\nwait 0.4\n' "$1"; done; }
+
+for t in ${*:-A I R L T C}; do case $t in
+  A) rm -f "$out/A.toml"
+     f=$(script A "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n LB 2)
+$(press_n DOWN 4)
+press A
+wait 0.5
+press Y
+wait 0.5
+$(press_n LB 2)
+$(press_n DOWN 6)
+press RIGHT
+wait 0.5
+press LB
+wait 0.5
+press DOWN
+wait 0.5
+press LEFT
+wait 0.5
+press Y
+wait 0.5
+press B
+wait 3
+quit")
+     run A 200 "$f" --eatlead_settings_menu.debug_open_after_s=20
+     check "opened by the debug setting" A has "settings_menu: opened \(debug\)"
+     check "a toggle changes (faster saves off)" A has "accept -> eatlead.no_save_message_hold=false"
+     check "Y resets it" A has "default -> reset eatlead.no_save_message_hold=true"
+     check "a slider steps (walk speed 0.45 -> 0.5)" A has "right -> eatlead_kbm.walk_scale=0.5"
+     check "a choice steps (16x -> 8x filtering)" A has "left -> gpu.anisotropic_override=4"
+     check "Y resets to OUR default (16x = 5), not the SDK's (8x = 3)" A has "default -> reset gpu.anisotropic_override=5"
+     check "B closes" A has "settings_menu: closed"
+     check "the config file has the walk speed" A has "^walk_scale = 0.5" "$out/A.toml"
+     check "a setting reset to the SDK default is not saved" A lacks "no_save_message_hold" "$out/A.toml"
+     check "no crash" A lacks "crash report|Unhandled" ;;
+
+  I) # The menu is open on the main menu. If the game saw the presses, DOWN and A would open a
+     # dialog (logged by the glyphs' dialog-op listener with eatlead_kbm.debug_log). After B closes
+     # the menu, A must reach the game again.
+     f=$(script I "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n LB 2)
+marker isolation presses
+press DOWN
+wait 0.5
+press DOWN
+wait 0.5
+press A
+wait 0.5
+press X
+wait 0.5
+press RT
+wait 0.5
+press B
+wait_for settings_menu: closed 10
+wait 3
+marker after close
+press A
+wait 4
+quit")
+     run I 200 "$f" --eatlead_settings_menu.debug_open_after_s=20 --eatlead_kbm.debug_log=true
+     check "the menu took the presses" I has "settings_menu: accept -> eatlead.always_skippable_cutscenes"
+     n=$(between "$out/I/all.log" "settings_menu: opened" "settings_menu: closed" | grep -c "eatlead_glyphs: show op")
+     if [ "$n" -eq 0 ]; then pass I "the game sees no input while the menu is open"; else
+       fail I "the game sees no input while the menu is open ($n dialogs opened behind it)"; fi
+     n=$(between "$out/I/all.log" "MARKER after close" "autoplay: quit" | grep -c "eatlead_glyphs: show op")
+     if [ "$n" -gt 0 ]; then pass I "A reaches the game again after the menu closes"; else
+       fail I "A reaches the game again after the menu closes (no dialog opened)"; fi ;;
+
+  R) rm -f "$out/R.toml"
+     f=$(script R "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n LB 2)
+press RIGHT
+wait 1
+press X
+wait 60")
+     # Not run_game.sh: xvfb-run ends its X server when the first process exits, and the restarted
+     # process needs it. The new process runs the same script and restarts again; give it time to
+     # start, then stop every process of this run.
+     rm -rf "$out/R"; mkdir -p "$out/R"
+     exe_dir=${EATLEAD_EXE_DIR:-$here/../../out/build/linux-amd64/Release}
+     game_root=${EATLEAD_GAME_ROOT:-$here/../../../game/disc}
+     (cd "$exe_dir" && SDL_AUDIODRIVER=dummy timeout -k 20 240 xvfb-run -a -s '-screen 0 1280x720x24' bash -c \
+       "./eatlead --title.game_root='$game_root' --gpu.driver=null --kernel.headless=true \
+        --app.user_root='$out/R/user' --app.cache_root='$out/R/cache' --app.log_root='$out/R/logs' \
+        --app.config_file='$out/R.toml' --eatlead.autoplay='$f' \
+        --eatlead_settings_menu.debug_open_after_s=20 > '$out/R/stdout.txt' 2>&1; sleep 100") &
+     until [ "$(ls "$out"/R/logs/*.log 2>/dev/null | wc -l)" -ge 2 ] || ! kill -0 $! 2>/dev/null; do sleep 5; done
+     sleep 45
+     pkill -INT -f "app.log_root=$out/R/logs" ; sleep 10; pkill -KILL -f "app.log_root=$out/R/logs"
+     cat "$out"/R/logs/*.log > "$out/R/all.log" 2>/dev/null
+     first=$(ls "$out"/R/logs/*.log | head -1); second=$(ls "$out"/R/logs/*.log | sed -n 2p)
+     check "the language is kept for the next start" R has "right -> kernel.user_language=4" "$first"
+     check "and written into the config for it" R has "settings_menu: kept for the next start: kernel.user_language=4" "$first"
+     check "restart now with a pending change" R has "settings_menu: restarting the app \(1 pending" "$first"
+     if [ -n "$second" ]; then pass R "a new process started"; else fail R "a new process started"; second=/dev/null; fi
+     check "and runs in French" R has "settings_menu: ready, language fre" "$second"
+     check "the config file keeps a language the menu set" R has "^user_language = [34]$" "$out/R.toml" ;;
+
+  L) f=$(script L "$TO_LEVEL
+wait_for settings_menu: opened 300
+wait 1
+press RIGHT
+wait 0.5
+press X
+wait 1
+press B
+wait 1
+press X
+wait 1
+press B
+wait 1
+press B
+wait 3
+quit")
+     run L 300 "$f" --eatlead_settings_menu.debug_open_after_s=60
+     check "opened in a level" L has "eatlead: loading maps.342be9db1b25fc10"
+     check "a pending change (fps)" L has "right -> eatlead.fps="
+     check "restart now asks first in a level" L has "alt -> confirm restart"
+     check "B declines and keeps playing" L has "back -> confirm declined"
+     check "no restart" L lacks "settings_menu: restarting the app" ;;
+
+  T) f=$(script T "$TO_MENU
+wait_for settings_menu: opened 120
+marker idle with the menu open
+wait 240
+press B
+wait 3
+quit")
+     run T 400 "$f" --eatlead_settings_menu.debug_open_after_s=20
+     n=$(between "$out/T/all.log" "MARKER idle with the menu open" "settings_menu: closed" | grep -cE "playing movie|loading maps")
+     if [ "$n" -eq 0 ]; then pass T "4 minutes idle with the menu open: no movie, no map change"; else
+       fail T "4 minutes idle with the menu open: no movie, no map change ($n)"; fi
+     check "still open until B" T has "settings_menu: closed" ;;
+  C) f=$(script C "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n LB 3)
+$(press_n DOWN 7)
+press A
+wait_for settings_menu: capture started 20
+wait 1
+key K 0.3
+wait_for settings_menu: capture -> 20
+wait 1
+press X
+wait 1
+press A
+wait_for settings_menu: capture started 20
+wait 13
+press Y
+wait 1
+press B
+wait 3
+quit")
+     run C 240 "$f" --eatlead_settings_menu.debug_open_after_s=20
+     check "A on a binding starts a capture" C has "accept -> eatlead_keys.rt"
+     check "a key pressed during the capture is added" C has "capture -> eatlead_keys.rt=LMB,K"
+     check "X removes it" C has "alt -> eatlead_keys.rt=LMB$"
+     check "a capture with no key ends after 10 s, changing nothing" C has "capture canceled -> capture canceled"
+     check "Y restores the default keys" C has "default -> reset eatlead_keys.rt=LMB"
+     check "the script ran without failures" C has "autoplay: finished, 0 failure" ;;
+  *) echo "unknown test $t"; fails=$((fails + 1)) ;;
+esac; done
+echo "$fails failure(s)"
+exit $fails

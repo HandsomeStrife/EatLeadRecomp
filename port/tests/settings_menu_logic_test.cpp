@@ -1,0 +1,440 @@
+// Tests for the PC Settings menu model (port/src/eatlead_settings_menu_logic.h), its rows and the
+// strings table, against a fake settings backend. No SDK:
+//   port/tests/run_unit_tests.sh (sources below).
+// test-sources: eatlead_settings_menu_logic.cpp eatlead_settings_menu_rows.cpp eatlead_strings.cpp
+
+#include "eatlead_settings_menu_logic.h"
+#include "eatlead_strings.h"
+
+#include <cstdio>
+#include <map>
+#include <set>
+#include <string>
+
+using namespace eatlead;
+using namespace eatlead::settings_menu;
+
+namespace {
+
+int g_failures = 0;
+
+void Check(bool ok, const std::string& what) {
+  if (!ok) {
+    std::printf("FAIL: %s\n", what.c_str());
+    ++g_failures;
+  }
+}
+
+// Every setting the rows name, with its SDK default, our default and its mode.
+class FakeBackend final : public Backend {
+ public:
+  struct Entry {
+    std::string value, sdk_default, ours;
+    Mode mode = Mode::kNormal;
+    bool locked = false;
+    bool pending = false;
+  };
+
+  FakeBackend() {
+    for (const Row& row : Rows()) {
+      for (const std::string& name : row.Settings()) {
+        if (!entries.count(name)) {
+          std::string first = "0";
+          if (row.control == Control::kToggle || row.control == Control::kAction) first = "false";
+          if (row.control == Control::kChoice) first = row.choices[0].assigns[0].value;
+          if (row.control == Control::kSlider) first = std::to_string(row.min);
+          if (row.control == Control::kBinding) first = "Space";
+          entries[name] = {first, first, first};
+        }
+      }
+      if (!row.visible_setting.empty() && !entries.count(row.visible_setting)) {
+        entries[row.visible_setting] = {"", "", ""};
+      }
+    }
+  }
+
+  bool Has(std::string_view name) const override { return entries.count(std::string(name)) != 0; }
+  std::string Get(std::string_view name) const override {
+    auto it = entries.find(std::string(name));
+    return it == entries.end() ? std::string() : it->second.value;
+  }
+  bool Set(std::string_view name, std::string_view text) override {
+    auto it = entries.find(std::string(name));
+    if (it == entries.end() || it->second.locked) return false;
+    if (it->second.mode != Mode::kNormal && !SameValue(it->second.value, text)) it->second.pending = true;
+    it->second.value = std::string(text);
+    ++writes;
+    return true;
+  }
+  std::string Default(std::string_view name) const override {
+    auto it = entries.find(std::string(name));
+    return it == entries.end() ? std::string() : it->second.ours;
+  }
+  bool Reset(std::string_view name) override { return Set(name, Default(name)); }
+  Mode GetMode(std::string_view name) const override { return entries.at(std::string(name)).mode; }
+  bool Pending(std::string_view name) const override { return entries.at(std::string(name)).pending; }
+  bool Locked(std::string_view name) const override { return entries.at(std::string(name)).locked; }
+
+  std::map<std::string, Entry> entries;
+  int writes = 0;
+};
+
+// Moves the cursor to the row with this label on the current page.
+bool GoTo(Menu& menu, const std::string& label) {
+  const auto visible = menu.Visible();
+  for (size_t i = 0; i < visible.size(); ++i) {
+    if (visible[i]->label == label) {
+      menu.SetCursor(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+void TestStrings() {
+  std::set<std::string> needed;
+  for (const Row& row : Rows()) {
+    needed.insert(row.label);
+    needed.insert(row.help);
+    for (const Choice& choice : row.choices) {
+      if (!choice.label.empty() && choice.label[0] != '=') needed.insert(choice.label);
+    }
+  }
+  for (const char* key : {"title", "page.display", "page.graphics", "page.controls", "page.keys",
+                          "page.gameplay", "page.updates", "prompt.select", "prompt.change",
+                          "prompt.back", "prompt.default", "prompt.page", "prompt.restart",
+                          "prompt.add_key", "prompt.remove_key", "prompt.yes", "prompt.no",
+                          "tag.restart", "tag.next_start", "tag.locked", "banner.pending",
+                          "confirm.restart_level", "confirm.reset_page", "confirm.reset_all",
+                          "confirm.rollback", "capture.title", "capture.hint", "val.on", "val.off",
+                          "val.scheduled", "val.show", "val.hide", "val.unbound", "help.locked"}) {
+    needed.insert(key);
+  }
+  for (const std::string& key : needed) {
+    Check(HasString(key), "string exists: " + key);
+    Check(IsComplete(key), "string in all 5 languages: " + key);
+  }
+  std::set<std::string_view> seen;
+  for (std::string_view key : StringKeys()) {
+    Check(seen.insert(key).second, "string key unique: " + std::string(key));
+  }
+  Check(Tr(Lang::kGerman, "title") == "PC-Einstellungen", "German title");
+  Check(Tr(Lang::kFrench, "no.such.key") == "no.such.key", "unknown key comes back as itself");
+  Check(LangFromXLanguage(4) == Lang::kFrench && LangFromXLanguage(3) == Lang::kGerman &&
+            LangFromXLanguage(6) == Lang::kItalian && LangFromXLanguage(5) == Lang::kSpanish &&
+            LangFromXLanguage(1) == Lang::kEnglish && LangFromXLanguage(2) == Lang::kEnglish,
+        "XLanguage to the game's languages");
+  Check(Fill("a {n} b {n}", "n", "7") == "a 7 b 7", "Fill replaces every token");
+}
+
+void TestValues() {
+  Check(SameValue("0", "0.0") && SameValue("60", "60.000") && !SameValue("60", "30"), "numbers");
+  Check(SameValue("true", "1") && SameValue("false", "0") && !SameValue("true", "false"), "bools");
+  Check(SameValue("rtv", "rtv") && !SameValue("rtv", "rov") && SameValue("", ""), "text");
+  Check(SplitKeys(" Space , Return,") == std::vector<std::string>{"Space", "Return"}, "split keys");
+  Check(JoinKeys({"A", "B"}) == "A,B" && JoinKeys({}).empty(), "join keys");
+}
+
+void TestNavigation() {
+  FakeBackend backend;
+  Menu menu(backend, Rows());
+  Check(!menu.IsOpen(), "starts closed");
+  Check(menu.Handle(Command::kAccept).kind == Effect::kNone && backend.writes == 0,
+        "a closed menu ignores commands");
+  menu.Open();
+  Check(menu.GetState() == State::kBrowse && menu.GetPage() == Page::kDisplay, "opens on Display");
+  const size_t count = menu.Visible().size();
+  menu.Handle(Command::kUp);
+  Check(menu.GetCursor() == count - 1, "up from the top wraps to the bottom");
+  menu.Handle(Command::kDown);
+  Check(menu.GetCursor() == 0, "down from the bottom wraps to the top");
+  menu.Handle(Command::kPrevPage);
+  Check(menu.GetPage() == Page::kUpdates, "LB from the first page wraps to the last");
+  menu.Handle(Command::kNextPage);
+  menu.Handle(Command::kNextPage);
+  Check(menu.GetPage() == Page::kGraphics && menu.GetCursor() == 0, "RB moves a page, cursor on top");
+  const Effect closed = menu.Handle(Command::kBack);
+  Check(closed.kind == Effect::kClosed && !menu.IsOpen(), "B closes");
+}
+
+void TestChanges() {
+  FakeBackend backend;
+  backend.entries["eatlead.fps"].mode = Mode::kRestart;
+  Menu menu(backend, Rows());
+  menu.Open();
+  Check(GoTo(menu, "row.fps"), "fps row on Display");
+  Effect effect = menu.Handle(Command::kRight);
+  Check(effect.kind == Effect::kChanged && backend.Get("eatlead.fps") == "60", "fps 30 -> 60");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish) == "Restart", "fps is tagged Restart");
+  Check(menu.PendingCount() == 1, "fps change waits for a restart");
+  menu.Handle(Command::kRight);
+  Check(backend.Get("eatlead.fps") == "30", "choices wrap");
+
+  // A choice that sets two settings.
+  Check(GoTo(menu, "row.window"), "window row");
+  menu.Handle(Command::kRight);  // windowed -> borderless
+  menu.Handle(Command::kRight);  // -> exclusive
+  Check(backend.Get("ui.fullscreen") == "true" && backend.Get("ui.fullscreen_exclusive") == "true",
+        "exclusive sets both settings");
+  Check(menu.ValueText(*menu.Current(), Lang::kGerman) == "Exklusives Vollbild", "value in German");
+
+  // Toggle with A.
+  menu.SetPage(Page::kGameplay);
+  Check(GoTo(menu, "row.skip_intro"), "skip intro row");
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("eatlead.skip_intro") == "true", "A toggles");
+  Check(menu.DiffersFromDefault(*menu.Current()), "changed row differs from the default");
+  menu.Handle(Command::kDefault);
+  Check(backend.Get("eatlead.skip_intro") == "false" && !menu.DiffersFromDefault(*menu.Current()),
+        "Y resets the row to our default");
+
+  // Slider steps and clamps, and keeps integer text for integer steps.
+  menu.SetPage(Page::kGraphics);
+  Check(GoTo(menu, "row.fov"), "fov row");
+  menu.Handle(Command::kRight);
+  Check(backend.Get("eatlead.fov") == "55", "fov 50 -> 55 as integer text");
+  menu.Handle(Command::kLeft);
+  menu.Handle(Command::kLeft);
+  Check(backend.Get("eatlead.fov") == "50", "slider clamps at its minimum");
+  Check(menu.ValueText(*menu.Current(), Lang::kEnglish) == "50°", "degrees shown");
+
+  // Log slider for the mouse sensitivity.
+  menu.SetPage(Page::kControls);
+  backend.entries["eatlead_kbm.sensitivity"].value = "0.012";
+  Check(GoTo(menu, "row.sensitivity"), "sensitivity row");
+  menu.Handle(Command::kRight);
+  const double up = std::stod(backend.Get("eatlead_kbm.sensitivity"));
+  Check(up > 0.0129 && up < 0.0135, "log step multiplies by 1.1 (" + backend.Get("eatlead_kbm.sensitivity") + ")");
+  menu.Handle(Command::kLeft);
+  Check(SameValue(backend.Get("eatlead_kbm.sensitivity"), "0.012"), "and divides back");
+
+  // Inverted slider: FSR sharpness shows 100% at reduction 0, and Right sharpens.
+  menu.SetPage(Page::kGraphics);
+  backend.entries["gpu.xenos.present_effect"].value = "fsr";
+  backend.entries["gpu.xenos.present_fsr_sharpness_reduction"].value = "0.2";
+  Check(GoTo(menu, "row.sharpness"), "FSR sharpness shown for FSR");
+  Check(menu.Current()->setting == "gpu.xenos.present_fsr_sharpness_reduction", "the FSR one");
+  Check(menu.ValueText(*menu.Current(), Lang::kEnglish) == "90%", "0.2 stops shows as 90%");
+  menu.Handle(Command::kRight);
+  Check(SameValue(backend.Get("gpu.xenos.present_fsr_sharpness_reduction"), "0.1"), "Right sharpens");
+}
+
+void TestVisibility() {
+  FakeBackend backend;
+  Menu menu(backend, Rows());
+  menu.Open();
+  menu.SetPage(Page::kGraphics);
+  backend.entries["gpu.xenos.present_effect"].value = "bilinear";
+  Check(!GoTo(menu, "row.sharpness"), "no sharpness under bilinear");
+  backend.entries["gpu.xenos.present_effect"].value = "cas";
+  Check(GoTo(menu, "row.sharpness") && menu.Current()->setting == "gpu.xenos.present_cas_sharpness",
+        "CAS sharpness under CAS");
+  Check(!GoTo(menu, "row.dither"), "advanced rows start hidden");
+  Check(GoTo(menu, "row.advanced"), "the Advanced row");
+  menu.Handle(Command::kAccept);
+  Check(GoTo(menu, "row.dither"), "advanced rows shown after A on Advanced");
+
+  // A setting that is not registered hides its row (FOV before its branch merges, d3d12 on Linux).
+  backend.entries.erase("eatlead.fov");
+  backend.entries.erase("gpu.d3d12.render_target_path");
+  Check(!GoTo(menu, "row.fov"), "unregistered setting: row hidden");
+  Check(!GoTo(menu, "row.render_path"), "no render path without d3d12");
+  Check(!GoTo(menu, "row.depth_fix"), "its dependent row hidden too");
+
+  menu.SetPage(Page::kControls);
+  backend.entries["eatlead_kbm.aim"].value = "raw";
+  Check(GoTo(menu, "row.zoom_sens") && !GoTo(menu, "row.stick_rate"), "direct aim rows");
+  backend.entries["eatlead_kbm.aim"].value = "stick";
+  Check(!GoTo(menu, "row.zoom_sens") && GoTo(menu, "row.stick_rate"), "stick aim rows");
+
+  // Every page has rows and every row's settings and choices are well formed.
+  for (size_t page = 0; page < static_cast<size_t>(Page::kCount); ++page) {
+    FakeBackend full;
+    Menu all(full, Rows());
+    all.Open();
+    all.SetPage(static_cast<Page>(page));
+    Check(all.Visible().size() >= 2, "page " + std::to_string(page) + " has rows");
+  }
+  for (const Row& row : Rows()) {
+    if (row.control == Control::kChoice) {
+      Check(row.choices.size() >= 2, row.label + " has choices");
+    }
+    if (row.control == Control::kSlider) {
+      Check(row.min < row.max && row.step > 0, row.label + " slider range");
+    }
+  }
+}
+
+void TestBindings() {
+  FakeBackend backend;
+  Menu menu(backend, Rows());
+  menu.Open();
+  menu.SetPage(Page::kKeys);
+  Check(menu.Visible().size() == 22, "21 bindings and Reset this page");
+  Check(GoTo(menu, "action.rt"), "fire binding");
+  backend.entries["eatlead_keys.rt"].value = "LMB";
+  backend.entries["eatlead_keys.rt"].ours = "LMB";
+  Check(menu.ValueText(*menu.Current(), Lang::kFrench) == "Clic gauche", "key names translated");
+
+  Effect effect = menu.Handle(Command::kAccept);
+  Check(effect.kind == Effect::kStartCapture && menu.GetState() == State::kCapture, "A starts a capture");
+  Check(menu.Handle(Command::kDown).kind == Effect::kNone && menu.GetState() == State::kCapture,
+        "navigation is ignored while capturing");
+  effect = menu.OnCaptured(std::string("Mouse4"));
+  Check(effect.kind == Effect::kChanged && backend.Get("eatlead_keys.rt") == "LMB,Mouse4",
+        "a captured key is added");
+  menu.Handle(Command::kAccept);
+  effect = menu.OnCaptured(std::string("Mouse4"));
+  Check(effect.kind == Effect::kNone && backend.Get("eatlead_keys.rt") == "LMB,Mouse4",
+        "the same key twice is not added");
+  menu.Handle(Command::kAccept);
+  Check(menu.Handle(Command::kBack).kind == Effect::kNone && menu.GetState() == State::kBrowse && menu.IsOpen(),
+        "B during a capture cancels it, the menu stays open");
+  menu.Handle(Command::kAccept);
+  Check(menu.OnCaptured(std::nullopt).kind == Effect::kNone && backend.Get("eatlead_keys.rt") == "LMB,Mouse4",
+        "a canceled capture changes nothing");
+  menu.Handle(Command::kAlt);
+  Check(backend.Get("eatlead_keys.rt") == "LMB", "X removes the last key");
+  menu.Handle(Command::kAlt);
+  Check(backend.Get("eatlead_keys.rt").empty() &&
+            menu.ValueText(*menu.Current(), Lang::kEnglish) == "(none)",
+        "and the last one, leaving it unbound");
+  menu.Handle(Command::kDefault);
+  Check(backend.Get("eatlead_keys.rt") == "LMB", "Y restores the default keys");
+}
+
+void TestResetAndLocks() {
+  FakeBackend backend;
+  backend.entries["gpu.resolution_scale_x"] = {"1", "1", "2", Mode::kRestart};
+  backend.entries["gpu.resolution_scale_y"] = {"1", "1", "2", Mode::kRestart};
+  backend.entries["eatlead.skip_intro"].value = "true";
+  Menu menu(backend, Rows());
+  menu.Open();
+  menu.SetPage(Page::kGraphics);
+  Check(GoTo(menu, "row.res_scale"), "resolution scale row");
+  menu.Handle(Command::kDefault);
+  Check(backend.Get("gpu.resolution_scale_x") == "2" && backend.Get("gpu.resolution_scale_y") == "2",
+        "Y resets to OUR default (2x), not the SDK's (1x)");
+
+  // Reset page asks first, and only touches its page.
+  backend.entries["eatlead.fov"].value = "90";
+  Check(GoTo(menu, "row.reset_page"), "reset page row");
+  Effect effect = menu.Handle(Command::kAccept);
+  Check(menu.GetState() == State::kConfirmResetPage && backend.Get("eatlead.fov") == "90",
+        "reset page asks first");
+  menu.Handle(Command::kBack);
+  Check(menu.GetState() == State::kBrowse && backend.Get("eatlead.fov") == "90", "B declines");
+  menu.Handle(Command::kAccept);
+  effect = menu.Handle(Command::kAccept);
+  Check(effect.kind == Effect::kChanged && SameValue(backend.Get("eatlead.fov"), "50"), "A confirms");
+  Check(backend.Get("eatlead.skip_intro") == "true", "another page is left alone");
+
+  menu.SetPage(Page::kGameplay);
+  Check(GoTo(menu, "row.reset_all"), "reset all row");
+  menu.Handle(Command::kAccept);
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("eatlead.skip_intro") == "false", "reset all reaches every page");
+
+  // A locked setting (command line) cannot change.
+  backend.entries["eatlead.no_min_load_time"].locked = true;
+  Check(GoTo(menu, "row.faster_loads"), "faster loads row");
+  const std::string before = backend.Get("eatlead.no_min_load_time");
+  menu.Handle(Command::kAccept);
+  menu.Handle(Command::kDefault);
+  Check(backend.Get("eatlead.no_min_load_time") == before, "locked rows do not change");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish) == "Locked", "and say so");
+}
+
+void TestRestart() {
+  FakeBackend backend;
+  backend.entries["eatlead.fps"].mode = Mode::kRestart;
+  Menu menu(backend, Rows());
+  menu.Open();
+  Check(menu.Handle(Command::kAlt).kind == Effect::kNone, "X does nothing with no pending change");
+  GoTo(menu, "row.fps");
+  menu.Handle(Command::kRight);
+  Check(menu.Handle(Command::kAlt).kind == Effect::kRestart, "X restarts at once in the front end");
+
+  menu.SetInLevel(true);
+  Effect effect = menu.Handle(Command::kAlt);
+  Check(effect.kind == Effect::kNone && menu.GetState() == State::kConfirmRestart, "in a level it asks");
+  Check(menu.Handle(Command::kDown).kind == Effect::kNone && menu.GetState() == State::kConfirmRestart,
+        "the question waits for A or B");
+  Check(menu.Handle(Command::kBack).kind == Effect::kNone && menu.IsOpen(), "B keeps playing");
+  menu.Handle(Command::kAlt);
+  Check(menu.Handle(Command::kAccept).kind == Effect::kRestart, "A restarts");
+
+  // Updater rows: tagged Next start, never counted in the banner.
+  FakeBackend updater;
+  Menu menu2(updater, Rows());
+  menu2.Open();
+  menu2.SetPage(Page::kUpdates);
+  GoTo(menu2, "row.channel");
+  Check(menu2.AppliesText(*menu2.Current(), Lang::kEnglish) == "Next start", "updater: next start");
+  menu2.Handle(Command::kRight);
+  Check(menu2.PendingCount() == 0, "updater changes do not ask for a restart");
+  GoTo(menu2, "row.rollback");
+  menu2.Handle(Command::kAccept);
+  Check(menu2.GetState() == State::kConfirmRollback, "rollback asks");
+  menu2.Handle(Command::kAccept);
+  Check(updater.Get("updater.rollback_on_next_start") == "true" &&
+            menu2.ValueText(*menu2.Current(), Lang::kEnglish) == "Scheduled",
+        "rollback scheduled");
+  menu2.Handle(Command::kAccept);
+  Check(updater.Get("updater.rollback_on_next_start") == "false", "A again unschedules it");
+}
+
+void TestPadNav() {
+  PadNav nav;
+  auto has = [](const std::vector<Command>& commands, Command c) {
+    return std::find(commands.begin(), commands.end(), c) != commands.end();
+  };
+  nav.Reset(0x1000);  // A held while the menu opens
+  Check(nav.Update(0x1000, 0, 0, 0.0).empty(), "a button held at open is not a press");
+  Check(nav.Update(0x0000, 0, 0, 0.1).empty(), "release");
+  Check(has(nav.Update(0x1000, 0, 0, 0.2), Command::kAccept), "the next press is");
+  Check(nav.Update(0x1000, 0, 0, 0.3).empty(), "holding A does not repeat");
+  Check(has(nav.Update(0x2000, 0, 0, 0.4), Command::kBack), "B is back");
+  Check(has(nav.Update(0x0010, 0, 0, 0.5), Command::kBack), "START is back");
+  Check(has(nav.Update(0x0020, 0, 0, 0.6), Command::kBack), "BACK is back");
+  Check(has(nav.Update(0x4000, 0, 0, 0.7), Command::kAlt) && has(nav.Update(0x8000, 0, 0, 0.8), Command::kDefault),
+        "X and Y");
+  Check(has(nav.Update(0x0100, 0, 0, 0.9), Command::kPrevPage) && has(nav.Update(0x0200, 0, 0, 1.0), Command::kNextPage),
+        "LB and RB");
+
+  // D-pad down held: one step, then repeats after the delay.
+  nav.Update(0, 0, 0, 2.0);
+  Check(has(nav.Update(0x0002, 0, 0, 2.0), Command::kDown), "first step at once");
+  Check(nav.Update(0x0002, 0, 0, 2.3).empty(), "no repeat before the delay");
+  Check(has(nav.Update(0x0002, 0, 0, 2.41), Command::kDown), "repeat after 0.4 s");
+  Check(nav.Update(0x0002, 0, 0, 2.45).empty(), "then not before the interval");
+  Check(has(nav.Update(0x0002, 0, 0, 2.50), Command::kDown), "then every 0.08 s");
+  // Left stick works like the d-pad.
+  nav.Update(0, 0, 0, 3.0);
+  Check(has(nav.Update(0, 30000, 0, 3.1), Command::kRight) && has(nav.Update(0, 0, 0, 3.2), Command::kUp) == false,
+        "stick right");
+  Check(has(nav.Update(0, 0, 30000, 3.3), Command::kUp), "stick up");
+  Check(nav.Update(0, 0, 10000, 3.4).empty(), "a small push is not a direction");
+  // A direction held while the menu opens does not step or repeat.
+  nav.Reset(0x0001);
+  Check(nav.Update(0x0001, 0, 0, 4.0).empty() && nav.Update(0x0001, 0, 0, 5.0).empty(),
+        "a held direction at open waits for release");
+}
+
+}  // namespace
+
+int main() {
+  TestStrings();
+  TestValues();
+  TestNavigation();
+  TestChanges();
+  TestVisibility();
+  TestBindings();
+  TestResetAndLocks();
+  TestRestart();
+  TestPadNav();
+  if (g_failures == 0) {
+    std::printf("settings_menu_logic_test: all passed\n");
+  }
+  return g_failures == 0 ? 0 : 1;
+}
