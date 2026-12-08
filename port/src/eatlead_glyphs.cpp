@@ -575,12 +575,13 @@ namespace {
 
 // Dialog ops (eatlead_dialog_ops): notice the Controller Layout screen. Showing the layout opens
 // the panel; showing anything else closes it.
-void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
+bool OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
   if (kind == dialog_ops::Kind::kShow) {
     g_layout_shown.store(IsLayoutOp(ctx, base, op, "show"));
   } else if (IsLayoutOp(ctx, base, op, "hide")) {
     g_layout_shown.store(false);
   }
+  return false;
 }
 
 }  // namespace

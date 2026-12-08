@@ -14,7 +14,8 @@ enum class Kind { kShow, kHide };
 
 // Called on the game thread before the game runs the op. `op` is the op object (the hook's r3);
 // ctx and base are the hook's, so a listener may read guest memory or call guest functions.
-using Listener = void (*)(Kind kind, uint32_t op, PPCContext& ctx, uint8_t* base);
+// Returns true to consume the op: the game then does not run it (the later listeners still see it).
+using Listener = bool (*)(Kind kind, uint32_t op, PPCContext& ctx, uint8_t* base);
 
 // Adds a listener after the others; adding one that is already there does nothing. Call during
 // start-up (OnInit / OnTitleLaunch), not while the game runs.

@@ -28,11 +28,16 @@ struct Built {
   std::filesystem::path dir;          // root of the patched files, mirrors the disc layout
   u32 main_menu_show_dialog = 0;  // front end map: "Quit Game" ShowDialog(DG_YesNo) position
   u32 pause_show_dialog = 0;      // game data: "Quit to Desktop" ShowDialog(DG_YesNo) position
+  u32 options_show_dialog = 0;    // game data: "PC Settings" ShowDialog position, in DG_Options
+  bool front_end_patched = true;  // false: the front end map is served from the disc
 };
 
 // Reads the retail files through the title's file system (a folder or a disc image), checks that
 // every byte the patch touches is what this build expects, and writes the patched copies under
-// cache_dir. Reuses an earlier build when its stamp matches. Never writes to the disc.
-rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem::path& cache_dir);
+// cache_dir. Reuses an earlier build when its stamp matches. Never writes to the disc. Without
+// quit_rows (eatlead_quit.menu_items off) only the PC Settings row is added, so the PC Settings
+// menu stays reachable.
+rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem::path& cache_dir,
+                         bool quit_rows);
 
 }  // namespace eatlead::quit::data

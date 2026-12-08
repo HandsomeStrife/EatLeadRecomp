@@ -3,9 +3,11 @@
 
 #include "eatlead_settings_menu.h"
 
+#include "eatlead_dialog_ops.h"
 #include "eatlead_game_state.h"
 #include "eatlead_kbm.h"
 #include "eatlead_pad.h"
+#include "eatlead_quit.h"
 #include "eatlead_settings_menu_logic.h"
 #include "eatlead_strings.h"
 #include "eatlead_title_defaults.h"
@@ -412,6 +414,16 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   }
 }
 
+// The "PC Settings" row in the game's Options (served with the quit menu data): its ShowDialog op
+// opens the panel instead, and the game shows nothing, so Options stays up with the row focused.
+bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext&, u8*) {
+  if (kind != dialog_ops::Kind::kShow || op == 0 || op != quit::PcSettingsOp()) {
+    return false;
+  }
+  Open(Origin::kOptionsRow);
+  return true;
+}
+
 void OnMap(const std::string& map) {
   if (map == "maps\\ce314ea5f3f1f99e.map") {
     g_front_end_ms = NowMs();
@@ -808,6 +820,7 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_lang = LangFromXLanguage(static_cast<int>(title.GetUserLanguage()));
   pad::AddFilter(MenuPadFilter);
   game_state::AddMapCallback(OnMap);
+  dialog_ops::AddListener(OnOptionsRow);
   REXLOG_INFO("settings_menu: ready, language {}", LangCode(g_lang));
   return {};
 }

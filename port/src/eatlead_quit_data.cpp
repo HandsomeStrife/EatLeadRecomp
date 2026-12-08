@@ -31,7 +31,7 @@ using Bytes = std::vector<u8>;
 constexpr u32 kBegin = 0xBBBBBBBB;
 constexpr u32 kEnd = 0xBEBEBEBE;
 // Bump when any patch below changes, so cached copies are rebuilt.
-constexpr char kPatchVersion[] = "eatlead-quit-7";
+constexpr char kPatchVersion[] = "eatlead-quit-8";
 
 struct PatchError {
   std::string what;
@@ -159,32 +159,37 @@ const Bytes kMainMenuTable = Hex("667525cbed84e60c");  // DG_MainMenu string tab
 const Bytes kPauseTable = Hex("4fc9e19d5578c81d");     // DG_Pause string table
 const Bytes kOptionsDialog = Hex("d8953afaa872de3e");  // DG_Options
 const Bytes kYesNoDialog = Hex("fde6d6727c8e6727");    // DG_YesNo
+const Bytes kOptionsTable = Hex("d030f794d26f8d39");   // DG_Options string table
 
 // New string table entries: (hash, index). The hashes only need to be unused in their table.
 constexpr u16 kMainMenuLabelHash = 0x5171, kMainMenuLabelIndex = 12;
 constexpr u16 kConfirmHash = 0x5173, kConfirmIndex = 13;  // in DG_MainMenu, used by both menus
 constexpr u16 kPauseLabelHash = 0x5175, kPauseLabelIndex = 7;
+constexpr u16 kSettingsLabelHash = 0x5177, kSettingsLabelIndex = 14;  // in DG_MainMenu
 
 struct LanguageStrings {
   const char* folder;
   const char* main_menu_label;
   const char* pause_label;
   const char* confirm;  // the question both items ask (DG_YesNo shows one default text)
+  const char* settings_label;  // "PC Settings" in the game's Options
 };
 
 // {nbsp} is the engine's own markup (the French tables use it).
 constexpr std::array<LanguageStrings, 5> kStrings{{
     {"eng", "Quit Game", "Quit to Desktop",
-     "Are you sure you want to quit to the desktop?  All unsaved data will be lost."},
+     "Are you sure you want to quit to the desktop?  All unsaved data will be lost.", "PC Settings"},
     {"fre", "Quitter le jeu", "Quitter vers le bureau",
      "Voulez-vous vraiment quitter vers le bureau{nbsp}? Toute donnée non sauvegardée sera "
-     "perdue."},
+     "perdue.",
+     "Paramètres PC"},
     {"ger", "Spiel beenden", "Spiel beenden",
-     "Spiel wirklich beenden? Alle ungespeicherten Daten gehen verloren."},
+     "Spiel wirklich beenden? Alle ungespeicherten Daten gehen verloren.", "PC-Einstellungen"},
     {"ita", "Esci dal gioco", "Esci al desktop",
-     "Uscire dal gioco? Tutti i dati non salvati andranno perduti."},
+     "Uscire dal gioco? Tutti i dati non salvati andranno perduti.", "Impostazioni PC"},
     {"spa", "Salir del juego", "Salir al escritorio",
-     "¿Seguro que deseas salir al escritorio?  Se perderán los datos no guardados."},
+     "¿Seguro que deseas salir al escritorio?  Se perderán los datos no guardados.",
+     "Ajustes de PC"},
 }};
 
 std::u16string Utf16(std::string_view s) {
@@ -268,6 +273,7 @@ void PatchLoc(Bytes& d, const LanguageStrings& s) {
   AddLocEntry(d, kMainMenuTable, s.main_menu_label, kMainMenuLabelHash, kMainMenuLabelIndex);
   AddLocEntry(d, kMainMenuTable, s.confirm, kConfirmHash, kConfirmIndex);
   AddLocEntry(d, kPauseTable, s.pause_label, kPauseLabelHash, kPauseLabelIndex);
+  AddLocEntry(d, kMainMenuTable, s.settings_label, kSettingsLabelHash, kSettingsLabelIndex);
 }
 
 // Menu items are template widgets. After the base fields each holds four navigation handles
@@ -485,6 +491,60 @@ u32 PatchGame(Bytes& d) {
   return static_cast<u32>(c.insert_at + show_dialog);
 }
 
+// Game data: "PC Settings" at the end of the game's Options (DG_Options, which the main menu and
+// the pause menu both show), cloned from "Controller Layout", the only button row there. The
+// clone keeps the row's look, focus handlers and select sound; its A handler's evaluation (which
+// opens the controller picture, inline, about 1.9 MB) becomes a ShowDialog(DG_Options) taken from
+// the pause menu's Options row. eatlead_settings_menu consumes that op and opens the PC Settings
+// panel, so DG_Options is never shown twice. Runs after PatchGame, whose edits all lie elsewhere
+// and whose insert comes later in the file. Returns the position of the clone's ShowDialog.
+u32 PatchOptions(Bytes& d) {
+  constexpr size_t kRowStart = 0xAB4FB4, kRowEnd = 0xC8CAB8;  // Controller Layout
+  constexpr size_t kEvaluation = 0xAB55BC, kEvaluationEnd = 0xC85E78;
+  constexpr size_t kShowDialog = 0x265F320, kShowDialogEnd = 0x265F4DC;  // pause "Options"
+  constexpr size_t kGroupMainCount = 0xAA9A09, kWidgetCount = 0xAA7EB4, kInstanceSize = 0xA87BBC;
+  Expect(Get32(d, kGroupMainCount) == 10 && Get32(d, kWidgetCount) == 28 &&
+             Get32(d, kInstanceSize) == 0x9384,
+         "options counts");
+  Expect(Get32(d, kEvaluation) == 0x76 && Get32(d, kEvaluation + 4) == kBegin &&
+             Get32(d, kEvaluation + 8) == kEvaluationEnd - 4 && Get32(d, kEvaluationEnd - 4) == kEnd,
+         "Controller Layout evaluation");
+  Bytes show_ref = DialogRef(kOptionsDialog, 0x5CE8);
+  show_ref.push_back(0);  // a reference, not inline
+  Expect(Get32(d, kShowDialog) == 0x8A && Get32(d, kShowDialog + 4) == kBegin &&
+             Get32(d, kShowDialogEnd - 4) == kEnd &&
+             Find(d, show_ref, kShowDialog, kShowDialogEnd) != std::string_view::npos,
+         "pause Options ShowDialog");
+  const ItemClone c{
+      .start = kRowStart, .end = kRowEnd, .insert_at = kRowEnd,
+      .old_name = "ControllerLayout", .new_name = "PcSettings",
+      .old_handle = 0x14AD000D, .new_handle = 0x5177001C,      // a new slot (28)
+      .old_links = Hex("6a3b0007000000006a3b00076a3b0007"),   // up Display Gamma, below it
+      .new_links = Hex("14ad000d0000000014ad000d14ad000d"),   // up Controller Layout, below it
+      .old_label = StringRef(kOptionsTable, 0x4AC, 0x03D1, 14),
+      .new_label = StringRef(kMainMenuTable, 0x358, kSettingsLabelHash, kSettingsLabelIndex),
+      .layout = {},
+      .retarget_options = false,
+  };
+  auto [item, unused] = CloneItem(d, c);
+  (void)unused;  // a ShowDialog inside the evaluation, which goes
+  const size_t at = kEvaluation - kRowStart;
+  Erase(item, at, kEvaluationEnd - kEvaluation);
+  Insert(item, at, Rebase(d, kShowDialog, kShowDialogEnd, at));
+  Expect(Find(item, Bytes{0, 0, 0, 0x8A, 0xBB, 0xBB, 0xBB, 0xBB}, 0, item.size()) == at,
+         "PC Settings ShowDialog");
+  EditItem(d, kRowStart, kRowEnd, c.old_links, Hex("6a3b00075177001c6a3b00076a3b0007"), {},
+           "Controller Layout");
+  // The bottom filler of the scrolling list follows the last row.
+  EditItem(d, 0xAA9A14, 0xAA9B48, Hex("14ad000d19e3000a572f001419e3000a"),
+           Hex("5177001c19e3000a572f001419e3000a"), {}, "Options filler");
+  Put32(d, kWidgetCount, 29);
+  Put32(d, kInstanceSize, 0x9384 + kInstanceHeadroom);
+  Insert(d, c.insert_at, Rebase(item, 0, item.size(), c.insert_at));
+  Put32(d, kGroupMainCount, 11);
+  return static_cast<u32>(c.insert_at + at);
+}
+
 rex::Result<Bytes> ReadDisc(rex::filesystem::IFileSystem& fs, const std::string& rel) {
   const std::string path = "game:\\" + rel;
   auto opened = fs.Open(path, {});
@@ -545,8 +605,10 @@ rex::Result<std::string> Fingerprint(rex::filesystem::IFileSystem& fs, const std
 
 }  // namespace
 
-rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem::path& cache_dir) {
-  Built built{.dir = cache_dir / kPatchVersion};
+rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem::path& cache_dir,
+                         bool quit_rows) {
+  const std::string version = std::string(kPatchVersion) + (quit_rows ? "" : "-noquit");
+  Built built{.dir = cache_dir / version, .front_end_patched = quit_rows};
   const auto fail = [](std::string message) {
     return rex::Err<Built>(rex::ErrorCategory::kValidation, std::move(message));
   };
@@ -555,16 +617,20 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
     std::string rel;
     Bytes data;
   };
+  // Without the quit rows only the game data and the strings change (PC Settings in Options).
   std::vector<Source> sources;
-  sources.push_back({"Maps\\CE314EA5F3F1F99E.map", {}});
+  if (quit_rows) {
+    sources.push_back({"Maps\\CE314EA5F3F1F99E.map", {}});
+  }
   sources.push_back({"Games\\0000000100000001.gam", {}});
+  const size_t game = quit_rows ? 1 : 0;
   for (const LanguageStrings& s : kStrings) {
     sources.push_back({std::format("Games\\{}\\0000000100000001.loc", s.folder), {}});
   }
   // The stamp names the sources' fingerprints; the stamp file adds the outputs' sizes and the two
   // object positions the runtime watches, so a matching stamp with every output present needs no
   // reading or patching at all.
-  std::string stamp = kPatchVersion;
+  std::string stamp = version;
   for (Source& src : sources) {
     auto print = Fingerprint(fs, src.rel);
     if (!print) {
@@ -581,9 +647,10 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
   {
     std::istringstream stored(ReadText(stamp_path));
     std::string line;
-    u32 main_menu = 0, pause = 0;
+    u32 main_menu = 0, pause = 0, options = 0;
     bool reusable = std::getline(stored, line) && line == stamp &&
-                    (stored >> main_menu >> pause) && main_menu != 0 && pause != 0;
+                    (stored >> main_menu >> pause >> options) && options != 0 &&
+                    (!quit_rows || (main_menu != 0 && pause != 0));
     for (const Source& src : sources) {
       u64 size = 0;
       std::error_code ec;
@@ -593,6 +660,7 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
     if (reusable) {
       built.main_menu_show_dialog = main_menu;
       built.pause_show_dialog = pause;
+      built.options_show_dialog = options;
       REXLOG_INFO("eatlead_quit: patched menu data already written ({})", built.dir.string());
       return built;
     }
@@ -606,10 +674,18 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
     src.data = std::move(*read);
   }
   try {
-    built.main_menu_show_dialog = PatchFrontEnd(sources[0].data);
-    built.pause_show_dialog = PatchGame(sources[1].data);
+    if (quit_rows) {
+      built.main_menu_show_dialog = PatchFrontEnd(sources[0].data);
+      built.pause_show_dialog = PatchGame(sources[game].data);
+    }
+    const size_t before = sources[game].data.size();
+    built.options_show_dialog = PatchOptions(sources[game].data);
+    if (quit_rows) {
+      // The Options row goes in before the pause row, which moves by its size.
+      built.pause_show_dialog += static_cast<u32>(sources[game].data.size() - before);
+    }
     for (size_t i = 0; i < kStrings.size(); ++i) {
-      PatchLoc(sources[2 + i].data, kStrings[i]);
+      PatchLoc(sources[game + 1 + i].data, kStrings[i]);
     }
   } catch (const PatchError& e) {
     return fail(std::format("the disc data is not the expected retail version ({})", e.what));
@@ -621,7 +697,8 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
     }
   }
   std::ofstream out(stamp_path, std::ios::binary | std::ios::trunc);
-  out << stamp << "\n" << built.main_menu_show_dialog << " " << built.pause_show_dialog << "\n";
+  out << stamp << "\n" << built.main_menu_show_dialog << " " << built.pause_show_dialog << " "
+      << built.options_show_dialog << "\n";
   for (const Source& src : sources) {
     out << src.data.size() << "\n";
   }
