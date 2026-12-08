@@ -73,11 +73,16 @@ rejects at merge. So this PR stacks on #6.
 - **Unit tests,** `port/tests/fov_logic_test.cpp`: the mapping (exact at 60/50/110, zoom magnification kept, order kept), the gate
   (main camera only, level, player camera, pause, cutscene), and the 60-70 band (70 and 75 kept, the mapping continuous from 40 to
   70 at S = 50, 90 and 110).
-- **Headless,** `port/tests/headless/fov_suite.sh`, 13 checks, all PASS:
-  - run V (`fov=90`, every main-camera build logged with `eatlead_debug.log_fov_every_call`): front end 75 and cutscene 70 never
-    scaled, gameplay 60 → 90, zoom 48 → 75.3, the per-frame update and 0x82135F38 both go through the hook, other projections left
-    alone, no gameplay build keeps 60 or 48 (zoom in and out included), the pause menu keeps 90;
-  - run D (default): nothing scaled.
+- **Headless,** `port/tests/headless/fov_suite.sh`, 17 checks, all PASS at load average 49-63:
+  - Both runs play `port/tests/autoplay/fov.txt`, which waits on the game's log for each step (map loads, the Intro movie, the
+    cutscene's 70, the pause flag for each popup) instead of wall-clock presses. The wall-clock version failed under load: a
+    popup paused the game where the script expected gameplay. Windows are bounded by script markers.
+  - run V (`fov=90`, every main-camera build logged with `eatlead_debug.log_fov_every_call`): the script finished with 0 failures;
+    front end 75 and cutscene 70 never scaled, including while the cutscene is paused; gameplay 60 → 90; zoom 48 → 75.3 inside
+    the gameplay window; the per-frame update and 0x82135F38 both go through the hook, and other projections are left alone; no
+    gameplay build keeps 60, 48 or anything under 60, zoom in and out included; the pause menu over gameplay keeps 90 (window
+    from 1 s after the pause flag).
+  - run D (default): the script finished; gameplay 60, nothing scaled.
 - **Mutations, all KILLED:**
   - Unit tests:
     - the value rule (before the band)
@@ -92,6 +97,8 @@ rejects at merge. So this PR stacks on #6.
     - the pause rule
     - every projection treated as the main camera's (V2): "other cameras are left alone" fails
     - the hook back on the 0x82172A48 call site (V1): the coverage checks fail
+    - on the autoplay version, the pause rule off: "the pause menu keeps the scaled view" fails. (It survived while that window
+      began at the START press, whose first frames still count as player-camera frames; the window now starts 1 s after the pause.)
 - **Not tested:** the atomics (V4). They change no behaviour.
 - **Windows (Dan's PC, 23:49-23:52, f735790, depth-bias SDK, shipping defaults, under `pc.lock`, game closed after each run):**
   - Runs `fov60` and `fov90`.

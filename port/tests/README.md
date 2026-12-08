@@ -57,7 +57,7 @@ port/tests/headless/autoplay_suite.sh       # all runs, or pass some of: S Q
 | Q | `wait 3`, `quit` | exit code 0 |
 
 ```
-port/tests/headless/fov_suite.sh            # V (fov=90) and D (default); see notes/fov-subtitles.md
+port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
 ```
 
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
