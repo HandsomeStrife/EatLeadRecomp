@@ -30,7 +30,7 @@ using Bytes = std::vector<u8>;
 constexpr u32 kBegin = 0xBBBBBBBB;
 constexpr u32 kEnd = 0xBEBEBEBE;
 // Bump when any patch below changes, so cached copies are rebuilt.
-constexpr char kPatchVersion[] = "eatlead-quit-6";
+constexpr char kPatchVersion[] = "eatlead-quit-7";
 
 struct PatchError {
   std::string what;
@@ -389,13 +389,20 @@ u32 PatchFrontEnd(Bytes& d) {
       .new_links = Hex("6a69000b25c300016a69000b6a69000b"),   // up Credits, down New, anchor Credits
       .old_label = StringRef(kMainMenuTable, 0x358, 0x01A5, 2),
       .new_label = StringRef(kMainMenuTable, 0x358, kMainMenuLabelHash, kMainMenuLabelIndex),
-      .layout = {.x = 0.0f, .order = -0.5f},  // in front of the frame, behind Credits
+      .layout = {.x = 0.0f, .order = -1.0f},
   };
   auto [item, show_dialog] = CloneItem(d, c);
+  // Rows draw in depth order, each in front of the row below it so their plates overlap the right
+  // way: retail New -6, Options -4, Select Map -2, Credits -1, frame 0. A row's plates sit just
+  // behind its text, so a row less than 1 in front of the frame loses its plates to the frame on
+  // some renderers (the focus plate vanished on D3D12 at -0.5). Make room: Select Map -3,
+  // Credits -2, Quit Game -1.
   EditItem(d, 0x645D1C, 0x64787C, Hex("6a69000b5c3d00060000000000000000"),
            Hex("618f000a5c3d00060000000000000000"), {}, "New");
+  EditItem(d, 0x5E0C20, 0x6459B4, Hex("5c3d00066a69000b5c3d00065c3d0006"), {}, {.order = -3.0f},
+           "Select Map");
   EditItem(d, 0x5E045C, 0x5E0C18, Hex("30d3000025c3000130d3000030d30000"),
-           Hex("30d30000618f000a30d3000030d30000"), {}, "Credits");
+           Hex("30d30000618f000a30d3000030d30000"), {.order = -2.0f}, "Credits");
   // Frame (sprite) transform at 0x57F6CC, footer bar (FooterB) at 0x51E654: u8 5, then
   // position x, depth, vertical; rotation; scale x, depth, vertical.
   Expect(d[0x57F6CC] == 5 && GetF(d, 0x57F6CC + 33) == 1.1f, "frame scale");
@@ -412,7 +419,7 @@ u32 PatchFrontEnd(Bytes& d) {
 }
 
 // Game data: "Quit to Desktop" below the pause menu's own "Quit" (which still quits to the main
-// menu), cloned from the pause "Options". Returns the position of its ShowDialog record.
+// menu), cloned from the pause "Restart". Returns the position of its ShowDialog record.
 u32 PatchGame(Bytes& d) {
   Expect(d.size() == 68676540, "game data size");
   // DG_YesNo's default text (every retail caller sets its own) becomes our question.
