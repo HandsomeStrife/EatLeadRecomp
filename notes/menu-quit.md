@@ -251,12 +251,13 @@ workable once the file format was understood; Option A (building widgets in code
 ### Files
 - `port/src/eatlead_quit_data.{h,cpp}`: builds the patched data. Reads the retail files through the title's file
   system (folder or disc image), checks every byte it touches against the retail bytes, and writes copies under
-  `<cache_root>/eatlead_patch/eatlead-quit-6/` (stamp file; rebuilt when the version or source sizes change). On any
+  `<cache_root>/eatlead_patch/eatlead-quit-7/` (stamp file; rebuilt when the version or source sizes change). On any
   mismatch nothing is served and the menus stay retail (logged: "menu items disabled, ..."). Never writes the disc.
 - `port/src/eatlead_quit.{h,cpp}`: mounts that folder as `\Device\EatleadPatch` (`patch:`), redirects the CRT
   `CreateFileA` (0x82268A50) for the 7 patched files, recognises our objects while they load, and turns YES into
   the quit. Settings (scope `eatlead_quit`): `menu_items` (default true), `debug_quit_after_s`,
   `debug_relaunch_after_s` (test triggers, counted from the front end map opening).
+- `port/src/eatlead_dialog_ops.{h,cpp}`: the one hook on the show / hide dialog ops, with listeners (quit, glyphs).
 - `port/src/main.cpp`: `OnTitleLaunch` (build + mount) and `OnTitleExit` (close only for our quit).
 
 ### The data format (what the patch relies on)
@@ -279,12 +280,12 @@ workable once the file format was understood; Option A (building widgets in code
 |-|-|
 | `Games/<lang>/0000000100000001.loc` (x5) | `DG_MainMenu` += [12] label, [13] question; `DG_Pause` += [7] label. Extra NULs keep each entry a multiple of 8 bytes. |
 | `Games/0000000100000001.gam` | DG_YesNo's default text -> DG_MainMenu[13] (every retail caller sets its own text, so only ours shows it). New pause row cloned from Restart: renamed QuitToDesktop, handle slot 12, label DG_Pause[7], its OnShow text -> the question, its YES fade actions emptied (no restart). Quit.down and Options.up -> new row. Slot count 12 -> 13, instance size +0x1000. |
-| `Maps/CE314EA5F3F1F99E.map` (front end) | New row cloned from Options: QuitGame, Btn_Debug's handle slot (Btn_Debug, a hidden debug-only widget, removed), label DG_MainMenu[12], ShowDialog retargeted DG_Options -> DG_YesNo, depth -0.5 (in front of the frame). Credits.down and New.up -> new row. Frame vertical scale 1.1 -> 1.7; footer bar down 72. Instance size +0x1000. |
+| `Maps/CE314EA5F3F1F99E.map` (front end) | New row cloned from Options: QuitGame, Btn_Debug's handle slot (Btn_Debug, a hidden debug-only widget, removed), label DG_MainMenu[12], ShowDialog retargeted DG_Options -> DG_YesNo, depth -1. Select Map depth -3, Credits -2 (see the fix below). Credits.down and New.up -> new row. Frame vertical scale 1.1 -> 1.7; footer bar down 72. Instance size +0x1000. |
 
 The runtime recognises three objects by their stream position while the data loads (`sub_82099640`, the object
 factory; the reader stream is one shared object, so `sub_82098860` records which file it is reading): our two
-`ShowDialog`s and DG_YesNo's YES/NO `HideDialog`s. `ShowDialog` (0x82259630) remembers whether the last dialog
-shown was ours; `HideDialog` (0x82259258) on YES quits only then.
+`ShowDialog`s and DG_YesNo's YES/NO `HideDialog`s. A dialog-op listener (`eatlead_dialog_ops`, on 0x82259630 /
+0x82259258) remembers whether the last dialog shown was ours, and on YES quits only then.
 
 ### Dead ends worth knowing
 - Copying a ShowDialog **with nested handlers** into a *new front end widget* crashed on front end unload (quit and
@@ -312,9 +313,29 @@ shown was ours; `HideDialog` (0x82259258) on YES quits only then.
   pause menu with Options, Restart, Quit, Quit to Desktop (highlighted, readable); both confirmation boxes.
 
 ### Open points
-- **Bug: Quit Game is hard to read when highlighted.** The focused row's text turns dark as designed, but the bright
-  focus plate behind it does not show (dark text on the dark plate; compare New when focused). Unfocused, the row is
-  fine. Likely the focus plate is a separate child drawn at the cloned depth/behind the stretched frame, or the
-  frame now covers it; next step is to compare the Options row's focus children with the clone's and adjust depth.
-- The Quit Game plate looks slightly lighter than the others (the stretched frame's lower metal shows through).
 - The pause confirmation defaults to NO and the main menu one to YES; making both NO would need DG_YesNo focus edits.
+
+### Fixed: Quit Game unreadable when highlighted (2026-12-08, eatlead-quit-7)
+- **Symptom (Windows, D3D12):** with Quit Game focused its text turned dark as designed but the bright focus plate
+  did not show: dark text on a dark plate. Unfocused, the row showed the frame's metal instead of its own plate.
+- **Cause, confirmed:** depth (draw order), not the frame stretch as such. The menu rows are layered by depth
+  (negative = in front): retail New -6, Options -4, Select Map -2, Credits -1, the frame sprite 0, the footers +1.
+  The clone sat at -0.5, half a unit in front of the frame; a row's plates draw just behind its text, so they lost
+  to the frame (which, stretched, now lies behind the fifth row). Evidence, by serving edited copies of the map
+  under the same stamp and rendering on Linux (lavapipe): at -0.5 the unfocused plate is frame metal and the focus
+  plate only just wins (Linux showed it, D3D12 did not); with every gap at least 1 the row shows its own dark plate.
+- **Fix:** Select Map -2 -> -3, Credits -1 -> -2, Quit Game -1 (every gap >= 1, as in retail).
+- **Verified:** C++ output byte-identical to the Python reference (7 files); Linux: unfocused row shows its own plate;
+  Windows D3D12 (autoplay harness screenshots, from the game's own frame): Quit Game unfocused dark plate, focused
+  bright plate with dark text, like New; confirmation shown, NO answered, exit 0.
+
+### Rebase onto main (2026-12-08)
+- Built against the pinned SDK without rebuilding it: Linux `-DEATLEAD_REXGLUE_PREFIX=/srv/apps/matt-hazard-wt/sdk-shared/install`
+  (0.13.1.1-dev.g65a50da1), Windows `D:/matt-hazard/wt-sdk-depthbias/out/install/win-amd64`.
+- Main's keyboard and mouse glyphs hook the same two dialog ops (to notice the Controller Layout screen), a duplicate
+  symbol at link. `port/src/eatlead_dialog_ops.{h,cpp}` now owns both hooks and calls listeners before the op runs
+  (like `eatlead_pad`'s filter chain); quit and glyphs each add one listener in `OnTitleLaunch`.
+- Rechecked after the rebase: the Quit suite (6 runs, all pass), the Controller Layout still seen by glyphs
+  (headless: pause > Options > Controller Layout, show and hide logged), port unit tests all pass
+  (`EATLEAD_IMGUI_DIR` pointed at the installed SDK's include folder, as the worktree has no submodule checkout),
+  the "any YES quits" mutation again fails the native pause Quit check, and the Windows autoplay check above.
