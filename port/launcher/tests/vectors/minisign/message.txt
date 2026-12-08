@@ -1,0 +1,2 @@
+EatLeadRecomp minisign test vector.
+Not a secret; the key is for tests only.

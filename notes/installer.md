@@ -264,85 +264,115 @@ turn up.
   is the well-trodden path and is what all our testing uses.
 
 ## 5. The updater
+*Rewritten to match the code after the updater security review (`notes/review-updater.md`). Code:
+`port/launcher/updater/`, startup flow in `port/launcher/ui/update_flow.cpp`.*
 
 ### 5.1 Check
-- **Setting:** `updater.check_on_startup = true`.
-  - It is shown on the wizard's Done page and in the PC settings overlay.
-  - Other settings: `updater.channel = "stable" | "beta"` and `updater.skipped_version`.
-  - The only request goes to GitHub. There is no telemetry.
-- **Stable channel:**
-  `GET https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest/download/update.json`
-  and `.../update.json.minisig`. GitHub redirects this to the asset of the newest non-prerelease
-  release.
-  - **No API call**, so no 60-requests-per-hour limit and no JSON from GitHub to parse.
-- **Beta channel:** `GET api.github.com/repos/HandsomeStrife/EatLeadRecomp/releases?per_page=10`
-  with a `User-Agent` header and an ETag cache. It picks the newest release, including
-  prereleases, that has a signed `update.json`.
-- **HTTP:** WinHTTP. It is built into Windows, uses system TLS and system proxy settings, and adds
-  no dependency.
+- **Settings:**
+  - `updater.check_on_startup` (default on; the wizard's Done page has the tick box)
+  - `updater.channel` (`stable` or `beta`), `updater.check_interval_hours` (6)
+  - `updater.keep_previous_version`, `updater.rollback_on_next_start`
+  - `updater.skipped_version` and `updater.feed_url` (debug only)
+- **Feeds:** `update.toml` plus `update.toml.minisig`, fetched from a folder URL.
+  - **Stable:** `https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest/download/`.
+    This is GitHub's redirect to the newest non-prerelease, with no API call and no JSON.
+  - **Beta / playtest:** a fixed prerelease named `beta-channel`, whose `update.toml` the release
+    script replaces.
+  - A build on the beta channel, **or any prerelease build** (playtest builds are prereleases),
+    checks both feeds and takes the newer release. GitHub's `latest` link skips prereleases, so
+    playtesters would otherwise never be offered an update.
+- **Transport:** WinHTTP on Windows (system TLS and proxy, https only, no https→http redirects,
+  status 200 only); `file://` for tests. Linux builds have no https updater.
 - **When:**
-  - On a background thread at startup, with a 5 s timeout. At most once every 6 hours.
-  - The result is cached in `%LOCALAPPDATA%\...\updates\check.json`.
-  - It **never blocks startup or interrupts play**. If the result arrives while the game is
-    running, a small toast reads "Update 0.4.0 available. You'll be asked next time you start."
-  - The **next launch shows the prompt** before the title starts:
-    **What's new** (release notes), **Update now**, **Later**, **Skip this version**.
+  - Not at startup. The check runs on a detached background thread once the title has launched,
+    at most every `check_interval_hours`, and only when `check_on_startup` is on.
+  - The result goes to `<program>/.update/check.toml`.
+  - **The next start** offers it before the title, with **Update**, **Later** and **Skip this
+    version**, and the release notes.
+  - No cached offer is shown while `check_on_startup` is off (V3).
+  - Dev mode (`--title.game_root`) skips the updater entirely.
+- **Fails closed:**
+  - **No release key compiled in:** `release/minisign.pub` is missing, so the key is all zero and
+    every check is refused.
+  - **No valid version:** CMake refuses a malformed `EATLEAD_VERSION`, and a check is refused when
+    the version reads as 0.0.0 (V6).
 
 ### 5.2 Verify
-- **`update.json`** (schema 1) carries:
-  - `version`, `channel`, `released` and `min_from`
-  - `package`: the URL, size and SHA-256 of the zip
-  - `files`: path, size and SHA-256 for every file in the zip
-  - `remove`: files to delete
-  - `notes`: short release notes
-- **Signature:** minisign (Ed25519, prehashed `ED` mode with BLAKE2b-512).
-  - Both the file signature and the trusted-comment signature are checked.
-  - The public key is compiled into the exe and printed in the README.
-  - Verification uses **Monocypher** (BSD-2 or CC0, two .c files: BLAKE2b, plus Ed25519 from
-    `optional/monocypher-ed25519`). No libsodium.
+- **`update.toml`** (TOML, schema 1) carries:
+  - `version`, `channel`, `released`, `min_from` and `notes`
+  - `[package]`: `url`, `size`, `sha256`
+  - `[[file]]` entries: `path`, `size`, `sha256`
+  - `[remove] paths`
+- **Signature:** minisign Ed25519, prehashed (`ED`) or legacy (`Ed`), checked with Monocypher,
+  together with the trusted-comment signature.
+  - The key is compiled in from `release/minisign.pub` and must be made with `minisign -G -E`.
+    minisign 2.x defaults to SLH-DSA keys, which this code doesn't read; `release.ps1` checks.
+  - The signature is checked over the fetched bytes before they are parsed. The trusted comment
+    is not compared to the manifest: the version check uses the signed TOML itself.
 - **Checks before anything is downloaded:**
-  - The signature is valid.
-  - `version` > the current version (semver compare). This blocks replay of an old signed
-    manifest.
-  - `min_from` ≤ the current version.
-  - The package URL is https on `github.com` / `objects.githubusercontent.com`.
-  - Every `files`/`remove` path is relative, has no `..`, no drive or UNC prefix, and is **not
-    under `game\`, `user\`, `mods\`, `cache\`, `logs\` or `updates\`**. Anything else rejects
-    the whole update.
-- **Download:** the zip goes to `updates\<version>\package.zip`, with resume via HTTP Range. Its
-  SHA-256 is checked with BCrypt, then it is extracted to `updates\<version>\staged\` and every
-  file's SHA-256 is checked against the manifest.
-- **Note on SmartScreen:** files our updater downloads get **no Mark-of-the-Web**, so updated exes
-  never trigger SmartScreen. That makes this signature check the **only** gate on what runs.
-  It must be mutation-tested: break the check and a test must go red.
+  - `version` > the current version (this blocks replays) and `min_from` ≤ the current version.
+  - Prereleases only on the beta channel or for prerelease builds.
+  - The package URL is a bare name next to `update.toml`, or `https://github.com/...`. GitHub's
+    CDN is reached by redirect.
+  - Every file and remove path passes `IsAllowedUpdatePath`:
+    - relative, with every part `IsSafeName` (no device names, trailing dots or Windows-invalid
+      characters)
+    - no `~<digit>` 8.3 short names (V7)
+    - not under `game/`, `user/`, `mods/`, `cache/`, `logs/`, `updates/` or `.update/`, and not
+      `eatlead.toml`, `install.toml` or `portable.txt`
+- **Download:**
+  - The zip goes to `.update/download/<version>.zip`. It **restarts from zero** (no HTTP Range;
+    packages are about 15 MB) and is capped at the signed size.
+  - **SHA-256** (in-tree, not BCrypt) and size must match the signed values before miniz ever
+    parses the zip. A same-size zip with other bytes is refused (V2 test).
+  - Only entries listed in the manifest are extracted, each into
+    `.update/staged/<version>/<manifest path>`. Each file's SHA-256 and size are checked, and the
+    POSIX execute bit is kept.
+- **SmartScreen:** files the updater downloads get no Mark-of-the-Web, so this signature check is
+  the only gate on what runs.
 
-### 5.3 Apply (atomic swap, no separate helper)
-Windows lets a process **rename** its own running exe and loaded DLLs on the same volume. It
-can't delete or overwrite them. So:
-1. Write `updates\journal.json` with the version, the file list and `state: swapping`.
-2. For each file: move the current `X` to `updates\backup\<oldversion>\X`. This is a same-volume
-   rename, which works while running. Then move `staged\X` to `X`. `remove` entries are moved to
-   backup only.
-3. If any step fails, undo the completed steps in reverse order, set the journal to
-   `rolled_back`, and show the error. The old version keeps running.
-4. Set the journal to `swapped`, start the new exe with `--updated-from=<old>`, and exit.
-5. On startup the new exe sees `swapped` and:
-   - writes `state: verifying`
-   - deletes the staging folder
-   - keeps **one** backup version
-- If the program folder isn't writable (an admin or Program Files install), it falls back.
-  It downloads the signed `Setup.exe`, verifies it the same way, runs it with UAC, and exits.
-- Inno Setup's uninstall registry entry (`HKCU\...\Uninstall\{AppId}_is1`, `DisplayVersion`) is
-  updated so Apps & Features shows the right version.
+### 5.3 Apply (rename swap with a write-ahead journal, no helper)
+Windows lets a process rename its own running exe and DLLs on the same volume, and everything lives
+in `<program>/.update/`, so every move is a rename.
+1. **Start:** remove the previous backup (one version is kept), and write `journal.toml` with state
+   `swapping`.
+2. **For each changed file:**
+   1. **Re-hash the staged file**, size and SHA-256 (V5).
+   2. **Append the step** (`replace`, `add` or `remove`) to the journal and sync it.
+   3. Only then make the moves: the current file to `.update/backup/`, then the staged file into
+      place.
+   - Files whose SHA-256 already matches are skipped.
+3. **Any failure:** undo the recorded steps in reverse. Then state `rolled_back`, and the old
+   version keeps running.
+4. State `swapped`. The launcher restarts the program with the same arguments, minus one-shot
+   flags. The exe path is captured before the swap, because Linux's `/proc/self/exe` follows the
+   rename.
+5. **Undo is idempotent from any half-done state:**
+   - If a step's backup exists, it goes back over whatever is at the target.
+   - If there's no backup, the old file never left, so it's left alone.
+   - An `add` just removes the new file.
+   - A power cut after *any* single move therefore recovers to a complete old version at the next
+     start (`FinishPending` reports `kRecovered`). There's a test that cuts after each move (V1).
+- **The "Update" button** runs `DownloadAndApply` on a worker:
+  - Closing the window cancels the download.
+  - A swap is never started after a cancel, and one that has started always finishes.
+  - The game is only restarted if the window is still open (V4).
+- **A folder the game can't write to** (for example Program Files): the offer becomes **Open the
+  download page**. There's no automatic Setup.exe with UAC.
 
 ### 5.4 Rollback
-- **Health marker:** `state: verifying` changes to `state: done` after the title has run for 60
-  seconds, or after the first level loads.
-- **Crash detection:** if the new version starts twice and dies before reaching `done`, the next
-  launch asks: **"Version X didn't start properly. Go back to version Y?"**
-- **Manual rollback:** a **Roll back to previous version** button in the settings overlay runs
-  the same swap from `updates\backup\`.
-- **Rollback is local only.** The server never offers older versions.
+- The first start of the new version moves `swapped` to `verifying`, and each start counts a boot.
+- After **60 seconds from `LaunchTitle`** the health timer marks it `done`. Staging and the
+  download are cleaned up; the backup is kept unless `keep_previous_version` is off.
+  - A version that crashes later (say, at the first level) is still marked healthy. The manual
+    rollback covers that.
+- **Three starts without reaching `done`** offer "Version X didn't start properly. Go back to Y?".
+  "Keep" marks it healthy, so the question isn't repeated.
+- `updater.rollback_on_next_start` (in the settings menu) runs the same idempotent undo from the
+  backup, then restarts.
+- Rollback is local only: the server never offers an older version.
+- **Re-review needed:** the write-ahead journal and its undo are new code. The review asked for a
+  second look after V1.
 
 ### 5.5 Mods and fixes folder
 - **`<program>\fixes\`**: official data fixes, owned and replaced by the updater.
@@ -776,3 +806,271 @@ corner of the game, or an unusual setting combination. Options:
 6 update check on by default (an untick box on the Done page). 7 the reading is confirmed: never publish generated C++, PDBs or map files.
 8 ship both Setup.exe and a zip. 9 ship the pipeline description list and hashes only; never ship microcode.
 10 deferred until notes/shaders.md (ubershaders may supersede it).
+
+## Implementation log
+
+### Milestone 1: install wizard (2026-12-07, branch feature/installer)
+- **Code:** `port/launcher/`.
+  - `core/` is plain C++23 with no SDK dependency, unit-tested on Linux.
+  - `ui/` is the ReXGlue layer: settings, the startup flow, and the ImGui wizard dialog.
+  - `tools/disc_tool.cpp` builds `eatlead-disc-tool`: manifest, hash-report, probe, install,
+    verify and check.
+  - Vendored code is in `port/thirdparty/` (see its README).
+- **Manifest:** `port/data/disc_445007EB.txt` holds 11,265 files and 5,877,963,527 bytes, with
+  `$SystemUpdate/` skipped. It contains XXH3-128 hashes, sizes and names only.
+  - It was generated twice, from Dan's ISO through our XDVDFS reader and from the extract-xiso
+    folder. The two match on every file.
+  - It is compiled into the exe through `cmake/embed_bytes.cmake`.
+- **Format change from the design:** the manifest is a small line format, not TOML (11k entries).
+  `install.toml` is TOML (toml++).
+- **Startup:**
+  - `main.cpp` now uses `REX_TITLE_APP_MAIN(EatleadApp, eatlead::launcher::Main)`, and
+    `OnConfigure` calls `launcher::Configure`. Those are the only edits to existing files, plus
+    `add_subdirectory(launcher)` in `port/CMakeLists.txt`.
+  - **Dev mode:** any `--title.game_root` (command line, config file or environment) skips the
+    launcher, so the existing Windows and Linux launch commands are unchanged.
+  - **Portable mode:** `portable.txt` **or an existing `eatlead.toml` next to the exe** keeps
+    everything in the exe folder, as before. Otherwise settings and saves move to
+    `%APPDATA%\EatLeadRecomp` and the cache and logs to `%LOCALAPPDATA%\EatLeadRecomp`.
+- **Settings** (all registered, so the PC Settings menu can list them):
+  - `installer.run_wizard` and `installer.verify_on_next_start`: one-shot, restart-only, cleared
+    once acted on.
+  - `updater.check_on_startup`, `updater.channel` (stable or beta), `updater.check_interval_hours`,
+    `updater.keep_previous_version`, `updater.rollback_on_next_start`.
+  - `updater.skipped_version` and `updater.feed_url` are debug-only.
+- **Measured on this box (page cache warm):**
+  - Probing the ISO: 48 ms.
+  - Copy plus hash from the ISO: about 470 MB/s. A full verify of the ISO in place: 12 s.
+  - Resume after a hard kill re-copies at most the last 256 MB or 50 files (the journal sync
+    interval).
+- **Not done yet:** a "Verify game files" button on the title-data-error prompt. It needs
+  `OnTitleExit` in main.cpp, which the Quit Game work owns; `installer.verify_on_next_start`
+  covers it for now.
+- **Verified on Linux:** the real exe under Xvfb with lavapipe Vulkan, driven by xdotool with
+  screenshots, ran this sequence:
+  - Welcome, type the ISO path, Options (7.0 GB needed), Install with progress.
+  - Cancel with confirmation, Paused, Quit.
+  - The next start opened on "Finish installing?", and Resume reached "Installed and verified"
+    (11,265 files).
+  - The update box was unticked (saved as `updater.check_on_startup = false`), then Play launched
+    the title from the installed copy into its intro FMVs.
+  - Config landed in `$XDG_CONFIG_HOME/EatLeadRecomp`, cache and logs in
+    `$XDG_CACHE_HOME/EatLeadRecomp`.
+- **Spike results:**
+  - (a) ImGui pages draw before `LaunchTitle`. With no title running the present loop waits 100 ms
+    for a guest frame (`present_thread.cpp` `kFrameWaitMs`), so the wizard repaints at **about
+    8-10 fps**.
+  - The SDK writes `io.MouseDown` directly instead of queueing button events. At that frame rate
+    a normal click (press and release inside one frame) is lost.
+  - **Workaround in the dialog, no SDK change:** the dialog listens to raw input and treats a
+    left-button release that no frame saw held as a click on the hovered item. Enter's key-up
+    submits a typed path the same way, and input trickling is off while the wizard shows.
+  - **Upstream fixes worth sending to ReXGlue:** queue mouse buttons with
+    `io.AddMouseButtonEvent`, and use a shorter present wait when no guest frames arrive.
+  - (b) The title boots straight from the 7.8 GB ISO via `--title.game_root=<iso>` on Linux. It
+    still needs testing on Windows D3D12.
+  - (c) The `app.root` / `user_root` / `cache_root` / `log_root` override from `OnConfigure` works.
+- **Mutation testing:** 13 load-bearing guards were broken one at a time, and each turned a test
+  red:
+  - executable hash, title ID and truncation checks
+  - per-file hash compare, resume source stamp and resume size check
+  - marker and image stamp in the startup check
+  - "folder has other files" and "target inside source"
+  - delete-only-our-files, manifest path checks, and the XDVDFS loop guard
+- **Integration note for the Quit Game work:** `eatlead_quit.cpp` mounts
+  `{cache_root}/eatlead_patch`. With the launcher, cache_root is
+  `%LOCALAPPDATA%\EatLeadRecomp\cache` (unless portable), and nothing creates that folder on a
+  player's machine yet. It probably needs generating at install time from the player's files, as
+  the shader recipe does.
+
+### Milestone 2 log: updater (2026-12-07)
+- **End-to-end on Linux.** I built the real exe twice, as 0.0.1 and 0.0.2, from this branch, then
+  ran it under Xvfb.
+  - The local feed held a zip, `update.toml` (made by `eatlead-disc-tool make-update`) and a
+    signature from the official minisign 2.0.0.
+  - Run 1: no wizard (installed), the title started, and the background check found 0.0.2 and
+    cached it.
+  - Run 2: the offer showed the notes. Update now downloaded, verified and swapped, then
+    restarted. The new copy logged `version 0.0.2, pending state 1` and launched the title.
+  - The journal went `swapped` → `verifying` (boots 1) → `done` after 60 s of play. Staging was
+    cleaned up and the backup kept.
+  - `--updater.rollback_on_next_start=true` restored 0.0.1, exited cleanly and restarted as 0.0.1.
+- **Bugs found and fixed on the way:**
+  - A release ranked below its own betas (semver; a test caught it).
+  - On Linux the restart launched `.update/backup/eatlead`, because `/proc/self/exe` follows the
+    rename. The exe path is now captured before the swap.
+  - Zip extraction dropped the execute bit (Linux).
+  - The restart passed one-shot flags (`--updater.rollback_on_next_start`) to the new copy.
+- **SDK bug (Vulkan only, upstream it):** `VulkanImmediateDrawer::OnLeavePresenter`
+  (`src/gpu/xenos/host/vulkan/vulkan_immediate_drawer.cpp:475`) destroys and frees
+  `texture_upload_buffers_submitted_` but doesn't clear the vector, and the destructor frees them
+  again at shutdown.
+  - ASan confirmed the double free. It shows as a crash report when the app exits soon after a UI
+    texture upload: the old copy after an update, exit 134.
+  - The D3D12 drawer clears its list, so the Windows default is not affected.
+  - The fix is `texture_upload_buffers_submitted_.clear();` after the loop.
+- **minisign 2.x makes post-quantum (SLH-DSA) keys by default.** The release key must be made with
+  `minisign -G -E`; the release script checks the key type.
+- **Beta channel:** instead of parsing the GitHub API, a fixed prerelease named `beta-channel`
+  carries the current beta's `update.toml`, which the release script updates. Stable reads
+  `releases/latest/download/`. A beta-channel client checks both and takes the newer.
+
+### Review fixes (notes/review-skips-installer.md §2), and where the code now differs from the design above
+- **I1 (security).**
+  - Only files listed in the disc manifest are installed. Anything else in an image is counted and
+    skipped.
+  - Names from an image must pass `IsSafeName`, which refuses `C:x`, `..`, Windows-invalid
+    characters, trailing dots and spaces, and device names such as `nul` or `COM1.txt`.
+  - Every target path goes through `ContainedPath`, which must stay inside the install folder.
+  - "Start over" deletes only manifest files (and their `.partial` copies) inside the folder. It
+    no longer replays the journal's paths.
+- **I2.**
+  - Space needed counts only manifest files that are missing or the wrong size, plus the largest
+    file (its `.partial` sits beside the old copy). So a repair over an existing install needs
+    little more than one file.
+  - The wizard targets the existing install for a repair, not a fresh default folder.
+- **I3.**
+  - Free space is injectable (`InstallPlan::free_space`, `WizardModel::SetFreeSpaceProvider`), so
+    tests drive the refusal itself.
+  - The space check now runs *before* the completion marker is removed, so a refused repair leaves
+    the working install recognised.
+- **I4:** the updater landed (`ad66d7a`, `a36fa8b`), so the `updater.*` settings and the update
+  tick box now act.
+- **I5.**
+  - "Start over" takes a second, deliberate confirmation (`RequestStartOver` then `StartOver`).
+  - A latched missed click only counts on an item the pointer rested on the previous frame. Latched
+    input is dropped for two frames after a native file picker closes.
+- **I6:** a cancelled *verify* offers "Carry on checking" or "Back to the game", and never touches
+  `install.toml`.
+- **I7:** install folders longer than 200 characters are refused on the Options page, with a
+  suggestion (Windows MAX_PATH).
+- **I8:** `report_.resumed` is now written under the lock.
+- **I9:**
+  - The startup check deliberately ignores the manifest ID in the marker. A new release that adds
+    known dumps must not force a reinstall; the `default.xex` hash is what matters.
+  - The resume journal is an append-only text log, `.eatlead-install.log` (`D path` / `M path`
+    lines after a header). It is not a rewritten JSON file.
+- **Tests:** each fix has a test in `tests/test_review.cpp`. Reverting each fix (14 mutations) turns
+  its test red.
+
+### Re-review fixes (R1-R4)
+- **R1:** the target and space check (it looks at every game file already in the folder) runs on a
+  background thread, and only again when the target, the choice or the disk changes (a finished
+  job, "Check again"). There is no 2-second timer any more. The Options page shows "Checking the
+  space on your drive..." until it has an answer.
+- **R2:** opening an image refuses only names the reader can't handle (`..`, slashes, control
+  characters). Windows-unsafe names such as `aux.dat` or `C:x` can't reject a good image: they are
+  never in the manifest, so they are never installed.
+- **R3:** a missed click counts on an ordinary item that is under the pointer now, so a quick
+  move-and-click works again. Destructive buttons ("Yes, delete…") also need the pointer to have
+  rested on them in the previous frame (`AcceptMissedClick`, unit tested).
+- **R4:** when the copy is a repair of a finished install, "Start over" removes only the resume log
+  and `.partial` files, and says so. The game files stay until they're replaced. The pending
+  `install.toml` keeps the old file count, so a restart mid-repair still knows it is a repair.
+- **R5 (info):** the `ContainedPath` component loop is defence in depth behind
+  `IsSafeRelativePath`; only Windows-specific roots would reach it.
+- Each fix has a test in `tests/test_review.cpp`; 7 mutations (each fix reverted) all turn a test
+  red. 65 tests.
+- **First Windows desktop run (portable build, under `pc.lock`):** D3D12 on the RTX 4070 SUPER.
+  - The wizard opened and preflight found 0 issues (driver 591.86 read correctly, Windows 11
+    26200).
+  - Closing the window exited the game with code 0.
+  - The installer engine copied all 11,265 files on Windows in 115 s (CLI, from the extracted
+    folder).
+
+### Re-review 2 fixes (Q1, Q3-Q6)
+
+- **Q4, uninstall.** `setup.iss` no longer deletes any folder. On a "Yes" it runs
+  `eatlead.exe --delete-game-files` before the program files go. That calls `DeleteInstalledGame`,
+  which runs only for a wizard-made copy (`kind = copy`, with our marker or journal present) and
+  deletes through `DeletePartialInstall`: manifest files, `.partial` files, the journal and marker,
+  then folders left empty. A player's own folder or disc image is never touched, and neither is
+  anything else in the install folder. The prompt names the folder and says what's kept.
+  `[UninstallDelete]` also removes program DLLs an update added (Q7).
+- **Q1, stale backup.** `ApplyStaged` refuses to start a swap while `.update/backup` still exists
+  after the cleanup.
+- **Q3, secrets.** `.gitignore` covers `release/out/`, `*.key`, `*.pdb`, `*.map` and `*.minisig`
+  (except the test vectors). `release.ps1` refuses to run if any of them is tracked, or if git
+  can't be asked.
+- **Q5, publishing.** `-Publish` never rebuilds. It verifies the files in `out/<version>` and
+  uploads exactly those:
+  - checksums against the signed `SHA256SUMS`
+  - both signatures
+  - `update.toml` is for this version and lists the staged exe
+  - the exe's built-in version
+  
+  Every build also checks the exe's version (`eatlead-disc-tool exe-version` reads an
+  `EATLEAD_VERSION=` marker string).
+- **Q6, zip names.** The zip is written with `System.IO.Compression` using `/` names, and
+  `make-update` refuses a package whose entries don't match the manifest paths exactly.
+- **Q2** is documented in PLAYTEST.md (run Setup again to repair). Swapping the exe last with
+  `ReplaceFileW` is not done; the updater code stays as reviewed.
+
+### Fresh-install test on Dan's PC (2026-12-07, 0.1.0-playtest.1, unsigned dry run)
+
+- **Setup:**
+  - It installed to `%LOCALAPPDATA%\Programs\EatLeadRecomp` in about 3 s, with the desktop
+    shortcut ticked by default.
+  - Finish started the wizard. There's no Welcome page (Inno 6's default), so the first page is the
+    shortcut task.
+- **Wizard, on D3D12 at 1.5x scale:**
+  - Preflight found 0 issues.
+  - **"Find my game file..." hung the wizard on Windows.** SDL's picker never appeared, and the
+    wizard waited forever.
+    - Running it on the UI thread didn't help.
+    - Our own `IFileOpenDialog`, owned by the game window, hung inside `Show` in the same way.
+    - With no owner window it works.
+    
+    Fixed: on Windows the launcher shows its own picker (`ShowWindowsPicker`), unowned, on an STA
+    thread of its own, while the wizard keeps drawing. It logs "picker: showing / chosen /
+    closed". Verified: click → dialog → path → Ready page with the real ISO.
+  - The pasted-path fallback (More options) worked. The real ISO was accepted, and the copy of
+    11,265 files plus verification took about 3 min.
+- **Game:** the next start went straight to the title screen. Start (Enter with `hid.mnk_mode`)
+  led into the game.
+- **Uninstall, with decoy files placed in the game folder:**
+  - `eatlead.exe --delete-game-files` removed the 11,266 installed files and the emptied folders,
+    kept all 3 decoys, and removed `install.toml`.
+  - The uninstaller then removed the program files, `.update`, both shortcuts and the uninstall
+    key.
+  - Left behind by design: settings, cache and logs, plus the player's own files.
+- **Not verified this run:**
+  - The new Q4 prompt wording, on screen.
+  - The uninstaller's GUI prompts. After the hung picker process was killed, new message boxes in
+    the desktop session stopped appearing: the uninstaller's first phase and Setup's "Exit Setup"
+    both hung invisibly. The same uninstaller ran normally outside the desktop session (SSH), and
+    its GUI had worked at 22:43 before the hang. The last uninstall was run with `/VERYSILENT`.
+- **Automation notes:**
+  - The file dialog's name box is AutomationId 1148, a combo box whose edit has no ValuePattern;
+    paste and press Enter instead.
+  - SDL ignores a synthetic click without any mouse movement, so move a pixel while the button is
+    held.
+  - SDL maps keys by scan code, so send `MapVirtualKey` scan codes.
+
+### Re-review 3 fix (Q8)
+
+- **While a native picker is open, the wizard is modal to it.** It's drawn disabled (latched clicks
+  and Enter are blocked too), under a notice saying "A file window is open. Choose your file there,
+  or close it." The notice has two buttons:
+  - "Show it" brings the picker in front, which also covers Q8b.
+  - "Close it" cancels the picker.
+- **Stale results are dropped.** `WizardModel::BeginPick` records the page and a count of page
+  changes. `ApplyPickedSource` and `ApplyPickedTarget` drop a result once either has moved, so a
+  picker result can't land after Install, or after the player leaves a page and comes back.
+  `SetTargetChoice` works only on the Options page.
+- **Quit, Finished and closing the window are checked while a picker is open.** Each one closes the
+  picker (`WM_CLOSE` to its window) and leaves without waiting for it.
+- **Tests:** two new tests. All 5 mutations of the guards were killed.
+
+### Re-review 3 follow-up (Q12)
+
+- **The wait for a native picker always has a way out**, even when the picker never shows a window
+  (the original bug's symptom). `core/pick_wait` holds the rules:
+  - Quit stays live while picking: it's drawn outside the disabled pages.
+  - "Close it" always ends the wait. When a picker window exists, it's also sent `WM_CLOSE`.
+  - After 5 s with no picker window, the notice says "The file window didn't open" and offers the
+    path box. A typed path ends the wait and goes through.
+  - Once the wait has ended, whatever the picker thread returns later is dropped. The detached
+    thread owns its shared state.
+- **Test:** a simulated picker that never creates a window. The player can quit, abandon and paste
+  a path, and the late result is dropped. All 5 mutations of the rules were killed.

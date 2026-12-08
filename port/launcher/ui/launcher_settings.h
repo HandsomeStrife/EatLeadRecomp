@@ -1,0 +1,51 @@
+// eatlead launcher - installer and updater options, registered so the PC Settings menu lists them
+
+#pragma once
+
+#include <string>
+
+#include <rex/setting.h>
+
+namespace eatlead::launcher {
+
+class InstallerSettings final : public rex::SettingOwner {
+ public:
+  InstallerSettings() : SettingOwner("installer") {}
+
+  REX_SETTING(bool, run_wizard, false,
+              "Open the install wizard on the next start, to change where the game files are, "
+              "reinstall or repair",
+              rex::kRequiresRestart);
+  REX_SETTING(bool, verify_on_next_start, false,
+              "Check every game file against the known-good hashes on the next start (about a "
+              "minute)",
+              rex::kRequiresRestart);
+};
+
+class UpdaterSettings final : public rex::SettingOwner {
+ public:
+  UpdaterSettings() : SettingOwner("updater") {}
+
+  REX_SETTING(bool, check_on_startup, true,
+              "Check GitHub for a new version when the game starts. Only GitHub is contacted");
+  REX_SETTING(std::string, channel, "stable",
+              "Which versions to offer: stable releases, or beta test versions too",
+              rex::Allowed("stable", "beta"));
+  REX_SETTING(i32, check_interval_hours, 6, "Hours to wait between update checks",
+              rex::Range{1, 168});
+  REX_SETTING(bool, keep_previous_version, true,
+              "Keep the previous version after an update, so it can be rolled back");
+  REX_SETTING(bool, rollback_on_next_start, false,
+              "Go back to the previous version on the next start", rex::kRequiresRestart);
+  REX_SETTING(std::string, skipped_version, "", "A version the player chose to skip",
+              rex::kDebugOnly);
+  REX_SETTING(std::string, feed_url,
+              "https://github.com/HandsomeStrife/EatLeadRecomp/releases/latest/download/",
+              "Where update.toml is fetched from (https, or file:// for testing)", rex::kDebugOnly,
+              rex::kRequiresRestart);
+};
+
+InstallerSettings& GetInstallerSettings();
+UpdaterSettings& GetUpdaterSettings();
+
+}  // namespace eatlead::launcher

@@ -1,0 +1,479 @@
+// eatlead launcher - install wizard dialog
+
+#include "wizard_dialog.h"
+
+#include <algorithm>
+#include <format>
+
+#include <imgui.h>
+#include <imgui_internal.h>
+
+#include <rex/logging/log_category.h>
+
+namespace eatlead::launcher {
+
+namespace {
+
+constexpr float kBigButtonHeight = 52.0f;
+
+std::string Gb(uint64_t bytes) { return std::format("{:.1f} GB", bytes / 1e9); }
+
+std::string FileName(const fs::path& path) { return PathToUtf8(path.filename()); }
+
+void Good(const std::string& text) {
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.9f, 0.55f, 1.0f));
+  ImGui::TextWrapped("%s", text.c_str());
+  ImGui::PopStyleColor();
+}
+
+void FileList(const char* title, const std::vector<std::string>& files) {
+  if (files.empty()) return;
+  ImGui::Text("%s (%zu):", title, files.size());
+  ImGui::BeginChild(title, ImVec2(0, 110 * UiScale()), ImGuiChildFlags_Borders);
+  for (const std::string& file : files) ImGui::TextUnformatted(file.c_str());
+  ImGui::EndChild();
+}
+
+}  // namespace
+
+PickRequest WizardDialog::TakePickRequest() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(pick_, PickRequest::kNone);
+}
+
+std::string WizardDialog::TakeLink() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(link_, std::string());
+}
+
+void WizardDialog::SetReportResult(std::string message) {
+  std::lock_guard lock(mutex_);
+  report_result_ = std::move(message);
+}
+
+void WizardDialog::OnUIEvent(const rex::ui::UIEvent& event) {
+  if (const auto* drop = event.As<rex::ui::FileDropEvent>()) {
+    std::lock_guard lock(mutex_);
+    dropped_ = drop->GetFilename();
+  }
+}
+
+void WizardDialog::BeginPick(PickRequest request) {
+  std::lock_guard lock(mutex_);
+  pick_wait_.Begin(request, model_.BeginPick(), PickWait::Clock::now());
+  picker_window_ = show_picker_ = close_picker_window_ = false;
+}
+
+bool WizardDialog::ObservePicker(bool picker_window) {
+  std::lock_guard lock(mutex_);
+  picker_window_ = picker_window;
+  pick_wait_.Observe(picker_window, PickWait::Clock::now());
+  return pick_wait_.Active();
+}
+
+bool WizardDialog::ApplyPick(PickRequest request, const fs::path& path) {
+  std::lock_guard lock(mutex_);
+  const std::optional<WizardModel::PickToken> token = pick_wait_.Finish(request);
+  if (path.empty()) return false;
+  bool applied = false;
+  if (token) {
+    switch (request) {
+      case PickRequest::kImage:
+      case PickRequest::kFolder:
+        applied = model_.ApplyPickedSource(*token, path);
+        break;
+      case PickRequest::kTarget:
+        applied = model_.ApplyPickedTarget(*token, path);
+        break;
+      default:
+        break;
+    }
+  }
+  if (!applied) REXLOG_INFO("wizard: dropped a file choice made after the wizard moved on");
+  return applied;
+}
+
+bool WizardDialog::TakeShowPicker() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(show_picker_, false);
+}
+
+bool WizardDialog::TakeClosePicker() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(close_picker_window_, false);
+}
+
+void WizardDialog::DrawPickerNotice() {
+  if (pick_wait_.ShowNoWindowHelp()) {
+    // The picker never appeared (or vanished): don't leave the player waiting on it.
+    Warning("The file window didn't open. You can paste where your file is here instead:");
+    const std::optional<PickRequest> request = pick_wait_.Request();
+    ImGui::PushID("no_window");
+    DrawPathEntry("Type or paste where it is:", request == PickRequest::kTarget ? PickRequest::kTarget : PickRequest::kImage);
+    ImGui::PopID();
+  } else {
+    Warning("A file window is open. Choose your file there, or close it.");
+    if (Button("Show it")) show_picker_ = true;
+    ImGui::SameLine();
+  }
+  // Always ends the wait, whether or not there is a window to close.
+  if (Button("Close it")) close_picker_window_ = pick_wait_.Close(picker_window_);
+  ImGui::Spacing();
+  ImGui::Separator();
+}
+
+bool WizardDialog::BigButton(const char* label, bool enabled) {
+  const float scale = UiScale();
+  ImGui::SetWindowFontScale(1.4f * scale);
+  ImGui::BeginDisabled(!enabled);
+  const float width = std::max(220.0f * scale, ImGui::CalcTextSize(label).x + 48.0f * scale);
+  const bool pressed = Clicked(ImGui::Button(label, ImVec2(width, kBigButtonHeight * scale))) && enabled;
+  ImGui::EndDisabled();
+  ImGui::SetWindowFontScale(BaseFontScale());
+  return pressed;
+}
+
+bool WizardDialog::LinkButton(const char* label) {
+  ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+  ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.55f, 0.75f, 1.0f, 1.0f));
+  const bool pressed = Clicked(ImGui::Button(label));
+  ImGui::PopStyleColor(2);
+  return pressed;
+}
+
+bool WizardDialog::Draw(ImGuiIO& io) {
+  std::lock_guard lock(mutex_);
+  BeginLatchedFrame(io);
+  model_.Tick();
+  // A file dropped while a picker is open waits for the picker to close.
+  if (dropped_ && !pick_wait_.Active()) {
+    const fs::path path = *std::exchange(dropped_, std::nullopt);
+    if (model_.Page() == WizardPage::kOptions) model_.Back();
+    if (model_.Page() == WizardPage::kWelcome || model_.Page() == WizardPage::kResume) {
+      model_.PickSource(path);
+    }
+  }
+  if (model_.Finished() || quit_) return false;
+  if (model_.Page() != logged_page_ || model_.Found().has_value() != logged_found_) {
+    // Page changes go to the log, so a run can be followed without screenshots.
+    logged_page_ = model_.Page();
+    logged_found_ = model_.Found().has_value();
+    REXLOG_INFO("wizard: page {}{}{}", static_cast<int>(*logged_page_), logged_found_ ? ", game file found" : "",
+                model_.NoticeHeadline().empty() ? "" : ", notice: " + model_.NoticeHeadline());
+  }
+  BeginPanel(io, "##eatlead_wizard");
+
+  // While a native picker is open the pages are modal to it. The notice and the footer's Quit stay
+  // live, so a picker that never appears can't trap the player.
+  if (pick_wait_.Active()) DrawPickerNotice();
+  const bool picking = pick_wait_.Active();
+  SetInputBlocked(picking);
+  ImGui::BeginDisabled(picking);
+  switch (model_.Page()) {
+    case WizardPage::kPreflight: DrawPreflight(); break;
+    case WizardPage::kWelcome: DrawWelcome(); break;
+    case WizardPage::kChecking: DrawChecking(); break;
+    case WizardPage::kOptions: DrawOptions(); break;
+    case WizardPage::kInstalling: DrawInstalling(); break;
+    case WizardPage::kProblems: DrawProblems(); break;
+    case WizardPage::kFailed: DrawFailed(); break;
+    case WizardPage::kCancelled: DrawCancelled(); break;
+    case WizardPage::kResume: DrawResume(); break;
+    case WizardPage::kDone: DrawDone(); break;
+  }
+  ImGui::EndDisabled();
+  SetInputBlocked(false);
+  DrawFooter();
+
+  EndPanel();
+  return !model_.Finished() && !quit_;
+}
+
+void WizardDialog::DrawFooter() {
+  ImGui::Spacing();
+  ImGui::Separator();
+  const bool picking = pick_wait_.Active();
+  ImGui::BeginDisabled(picking);  // The report waits for the picker; Quit doesn't.
+  if (LinkButton("Report a problem") && !picking) pick_ = PickRequest::kReport;
+  ImGui::EndDisabled();
+  if (model_.Page() == WizardPage::kWelcome || model_.Page() == WizardPage::kPreflight ||
+      (picking && pick_wait_.QuitEnabled())) {
+    ImGui::SameLine();
+    if (LinkButton("Quit")) quit_ = true;
+  }
+  if (!report_result_.empty()) Wrapped(report_result_);
+}
+
+void WizardDialog::DrawPathEntry(const char* label, PickRequest kind) {
+  ImGui::TextDisabled("%s", label);
+  ImGui::SetNextItemWidth(-120.0f * UiScale());
+  const bool focused_before = text_focused_;
+  ImGui::PushID(static_cast<int>(kind));
+  bool entered = ImGui::InputText("##typed_path", typed_path_.data(), typed_path_.size(),
+                                  ImGuiInputTextFlags_EnterReturnsTrue);
+  ImGui::PopID();
+  text_focused_ = ImGui::IsItemActive();
+  entered = entered || (EnterThisFrame() && (focused_before || text_focused_));
+  if (Clicked(false)) ImGui::SetKeyboardFocusHere(-1);
+  ImGui::SameLine();
+  if ((Clicked(ImGui::Button("Use", ImVec2(110 * UiScale(), 0))) || entered) && typed_path_[0]) {
+    const fs::path path = PathFromUtf8(typed_path_.data());
+    pick_wait_.Abandon();  // A typed path replaces any picker still being waited for.
+    if (kind == PickRequest::kTarget) {
+      model_.SetTargetChoice(path);
+    } else {
+      model_.PickSource(path);
+    }
+    typed_path_[0] = 0;
+    text_focused_ = false;
+    ImGui::ClearActiveID();
+  }
+}
+
+void WizardDialog::DrawPreflight() {
+  const bool blocks = model_.PreflightBlocks();
+  Heading(blocks ? "This PC needs attention first" : "Before we start");
+  for (const PreflightIssue& issue : model_.PreflightIssues()) {
+    Warning(issue.headline);
+    Wrapped(issue.detail);
+    if (!issue.link.empty() && LinkButton(issue.link_label.c_str())) {
+      link_ = issue.link;
+      pick_ = PickRequest::kOpenLink;
+    }
+    ImGui::Spacing();
+  }
+  if (blocks) {
+    Wrapped("The game probably won't start until this is fixed.");
+    if (BigButton("Quit")) quit_ = true;
+    ImGui::SameLine();
+    if (Button("Try anyway")) model_.ContinueAfterPreflight();
+  } else if (BigButton("Continue")) {
+    model_.ContinueAfterPreflight();
+  }
+}
+
+void WizardDialog::DrawWelcome() {
+  Heading("Let's set up Eat Lead");
+  Wrapped("You'll need a copy of your own Xbox 360 disc of Eat Lead: The Return of Matt Hazard, "
+          "saved on this PC as a file ending in .iso.");
+  ImGui::Spacing();
+  if (!model_.NoticeHeadline().empty()) {
+    Warning(model_.NoticeHeadline());
+    Wrapped(model_.NoticeDetail());
+    ImGui::Spacing();
+  }
+  if (model_.Found()) {
+    Good(std::format("We found your game: {}", FileName(*model_.Found())));
+    ImGui::TextDisabled("in your %s folder", FileName(model_.Found()->parent_path()).c_str());
+    if (BigButton("Use this file")) model_.UseFound();
+    ImGui::Spacing();
+    Wrapped("Not the right one?");
+  } else if (model_.Searching()) {
+    ImGui::TextDisabled("Looking for your game file in Downloads, Desktop and Documents...");
+  }
+  if (BigButton("Find my game file...")) pick_ = PickRequest::kImage;
+  ImGui::TextDisabled("Or drag your .iso file onto this window.");
+  ImGui::Spacing();
+  if (LinkButton("How do I get my game file?")) pick_ = PickRequest::kOpenGuide;
+  if (Section("More options", welcome_more_)) {
+    if (Button("My game is a folder of files...")) pick_ = PickRequest::kFolder;
+    DrawPathEntry("Or type or paste where it is:", PickRequest::kImage);
+  }
+}
+
+void WizardDialog::DrawChecking() {
+  Heading("Checking your game file");
+  Wrapped(std::format("Looking at {}...", FileName(model_.SourcePath())));
+  ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 0), "");
+}
+
+void WizardDialog::DrawOptions() {
+  Heading("Ready to install");
+  Good(model_.SourceIsImage() ? std::format("Your game file is good: {}", FileName(model_.SourcePath()))
+                              : "Your game folder is good.");
+  ImGui::Spacing();
+  // Worked out in the background: it looks at every game file already in the folder.
+  const TargetStatus* status = model_.PeekTargetStatus();
+  if (model_.Choice() == InstallChoice::kCopy) {
+    if (!status) {
+      ImGui::TextDisabled("Checking the space on your drive...");
+    } else {
+      Wrapped(std::format("It will be installed to {}", PathToUtf8(status->effective_target)));
+      const SpaceCheck& space = status->space;
+      if (space.known) {
+        Wrapped(std::format("Needs {}. This drive has {} free.", Gb(space.needed), Gb(space.available)));
+        if (!space.enough) {
+          Warning("There isn't enough free space on this drive. Free some up and press \"Check again\", "
+                  "or press \"Change where it goes\" and pick another drive.");
+          if (Button("Check again")) model_.RecheckTarget();
+        }
+      }
+      Warning(status->problem);
+    }
+  } else {
+    Wrapped("We'll check every file first. This takes about a minute and nothing is copied.");
+  }
+  ImGui::Spacing();
+  if (BigButton(model_.Choice() == InstallChoice::kCopy ? "Install" : "Check and continue",
+                status && model_.CanStartWith(*status))) {
+    model_.StartInstall();
+  }
+  ImGui::SameLine();
+  if (Button("Back")) model_.Back();
+  if (model_.Choice() == InstallChoice::kCopy && Button("Change where it goes...")) pick_ = PickRequest::kTarget;
+
+  if (Section("More options", options_more_)) {
+    if (model_.SourceIsImage()) {
+      if (Radio("Install (recommended)", model_.Choice() == InstallChoice::kCopy)) {
+        model_.SetChoice(InstallChoice::kCopy);
+      }
+      if (Radio("Play straight from the .iso file (uses no extra space, but the file must stay "
+                "where it is)",
+                model_.Choice() == InstallChoice::kUseImage)) {
+        model_.SetChoice(InstallChoice::kUseImage);
+      }
+    } else {
+      if (Radio("Use the folder where it is (recommended)", model_.Choice() == InstallChoice::kUseFolder)) {
+        model_.SetChoice(InstallChoice::kUseFolder);
+      }
+      if (Radio("Copy it to a new place", model_.Choice() == InstallChoice::kCopy)) {
+        model_.SetChoice(InstallChoice::kCopy);
+      }
+    }
+    if (model_.Choice() == InstallChoice::kCopy) DrawPathEntry("Or type where to install:", PickRequest::kTarget);
+  }
+}
+
+void WizardDialog::DrawInstalling() {
+  const InstallJob* job = model_.Job();
+  if (!job) return;
+  const bool copying = !model_.IsVerifying() && model_.Choice() == InstallChoice::kCopy;
+  Heading(copying ? "Installing..." : "Checking your game files...");
+  Wrapped(copying ? "This takes a few minutes. You can leave it running."
+                  : "This takes about a minute.");
+  const uint64_t total = std::max<uint64_t>(1, job->BytesTotal());
+  const float fraction = static_cast<float>(double(job->BytesDone()) / double(total));
+  ImGui::SetWindowFontScale(1.4f * UiScale());
+  ImGui::ProgressBar(fraction, ImVec2(-1, 40 * UiScale()), std::format("{:.0f}%", fraction * 100.0f).c_str());
+  ImGui::SetWindowFontScale(BaseFontScale());
+  ImGui::TextDisabled("%s of %s", Gb(job->BytesDone()).c_str(), Gb(job->BytesTotal()).c_str());
+  ImGui::Spacing();
+  if (!confirm_cancel_) {
+    if (Button("Cancel")) confirm_cancel_ = true;
+  } else {
+    Wrapped("Stop now? What's been copied so far is kept, so you can carry on later.");
+    if (Button("Stop")) {
+      model_.Cancel();
+      confirm_cancel_ = false;
+    }
+    ImGui::SameLine();
+    if (Button("Keep going")) confirm_cancel_ = false;
+  }
+}
+
+void WizardDialog::DrawProblems() {
+  Heading("Some of the game files are damaged");
+  const InstallReport& report = model_.Report();
+  Wrapped("A few files in your copy don't match the original disc. The game might still work, but "
+          "it could crash or look wrong in places. Making a new copy of your disc usually fixes "
+          "this.");
+  if (Section("Show which files", show_files_)) {
+    FileList("Different", report.mismatched);
+    FileList("Missing", report.missing);
+  }
+  ImGui::Spacing();
+  if (BigButton("Try again")) model_.Resume();
+  ImGui::SameLine();
+  if (Button("Install anyway")) model_.AcceptProblems();
+  ImGui::SameLine();
+  if (Button("Back")) model_.Back();
+}
+
+void WizardDialog::DrawFailed() {
+  Heading("Installing stopped");
+  Warning(model_.Report().error);
+  Wrapped("What's been copied so far is kept. \"Try again\" carries on from where it stopped.");
+  ImGui::Spacing();
+  if (BigButton("Try again")) model_.Resume();
+  ImGui::SameLine();
+  if (Button("Back")) model_.Back();
+}
+
+void WizardDialog::DrawCancelled() {
+  if (model_.IsVerifying()) {
+    Heading("Checking is paused");
+    Wrapped("Your game is still installed; nothing was changed.");
+    if (BigButton("Carry on checking")) model_.Resume();
+    ImGui::SameLine();
+    if (Button("Back to the game")) model_.BackToGame();
+    return;
+  }
+  Heading("Installing is paused");
+  Wrapped("What's been copied so far is kept.");
+  if (model_.ConfirmingStartOver()) {
+    if (model_.RepairingExisting()) {
+      Warning("Start the repair again from the beginning? Your installed game stays where it is; its "
+              "files are replaced one by one as they're copied again.");
+      if (DangerButton("Yes, start again")) model_.StartOver();
+    } else {
+      Warning("Delete everything copied so far and start again from the beginning?");
+      if (DangerButton("Yes, delete and start over")) model_.StartOver();
+    }
+    ImGui::SameLine();
+    if (BigButton("No, keep it")) model_.CancelStartOver();
+    return;
+  }
+  if (BigButton("Carry on")) model_.Resume();
+  ImGui::SameLine();
+  if (Button("Start over")) model_.RequestStartOver();
+  ImGui::SameLine();
+  if (Button("Quit")) quit_ = true;
+}
+
+void WizardDialog::DrawResume() {
+  Heading("Finish installing?");
+  Wrapped(std::format("Last time, installing from {} didn't finish.", FileName(model_.SourcePath())));
+  if (model_.ConfirmingStartOver()) {
+    if (model_.RepairingExisting()) {
+      Warning("Start the repair again from the beginning? Your installed game stays where it is; its "
+              "files are replaced one by one as they're copied again.");
+      if (DangerButton("Yes, start again")) model_.StartOver();
+    } else {
+      Warning("Delete everything copied so far and start again from the beginning?");
+      if (DangerButton("Yes, delete and start over")) model_.StartOver();
+    }
+    ImGui::SameLine();
+    if (BigButton("No, keep it")) model_.CancelStartOver();
+    return;
+  }
+  if (BigButton("Carry on")) model_.Resume();
+  ImGui::SameLine();
+  if (Button("Start over")) model_.RequestStartOver();
+  ImGui::SameLine();
+  if (Button("Use a different file")) model_.Back();
+}
+
+void WizardDialog::DrawDone() {
+  const InstallReport& report = model_.Report();
+  Heading(model_.IsVerifying() ? "Your game files are fine" : "All set!");
+  if (report.override_accepted) {
+    Warning("Installed, but some files were damaged. If the game misbehaves, make a new copy of "
+            "your disc and install again.");
+  } else {
+    Good(model_.IsVerifying() ? "Every file checked out." : "The game is installed and every file checked out.");
+  }
+  ImGui::Spacing();
+  bool updates = model_.CheckForUpdates();
+  const bool toggled =
+      ImGui::Checkbox("Check for updates when the game starts (recommended)", &updates);
+  if (toggled) {
+    model_.SetCheckForUpdates(updates);
+  } else if (Clicked(false)) {
+    model_.SetCheckForUpdates(!updates);
+  }
+  ImGui::Spacing();
+  if (BigButton("Play")) finish_error_ = model_.Finish();
+  Warning(finish_error_);
+}
+
+}  // namespace eatlead::launcher

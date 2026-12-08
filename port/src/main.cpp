@@ -20,6 +20,7 @@
 #include "eatlead_quit.h"
 #include "eatlead_settings.h"
 #include "generated/default/eatlead_init.h"
+#include "ui/launcher.h"
 
 namespace {
 
@@ -85,6 +86,7 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::focus::DebugSettings()));
     eatlead::focus::OnConfigure(GetAudio());
+    REX_TRY_VOID(eatlead::launcher::Configure(*this, settings));
     return settings.Register(eatlead::Settings());
   }
 
@@ -126,4 +128,5 @@ class EatleadApp : public rex::app::TitleApp {
   }
 };
 
-REX_TITLE_APP(EatleadApp)
+// The launcher runs the install wizard and update prompt before the title starts.
+REX_TITLE_APP_MAIN(EatleadApp, eatlead::launcher::Main)

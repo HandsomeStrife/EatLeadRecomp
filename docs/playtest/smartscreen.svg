@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300" viewBox="0 0 760 300" font-family="Segoe UI, Arial, sans-serif">
+  <title>Illustration: getting past the "Windows protected your PC" message</title>
+  <rect width="760" height="300" fill="#ffffff"/>
+  <!-- Step 1 -->
+  <text x="20" y="28" font-size="16" font-weight="bold" fill="#222">Step 1: click “More info”</text>
+  <rect x="20" y="40" width="340" height="220" fill="#1f5fa8" rx="2"/>
+  <text x="40" y="82" font-size="20" fill="#fff">Windows protected your PC</text>
+  <text x="40" y="112" font-size="12" fill="#e8eef7">Microsoft Defender SmartScreen prevented an</text>
+  <text x="40" y="128" font-size="12" fill="#e8eef7">unrecognised app from starting...</text>
+  <text x="40" y="160" font-size="13" fill="#fff" text-decoration="underline">More info</text>
+  <ellipse cx="70" cy="155" rx="44" ry="16" fill="none" stroke="#ffcc00" stroke-width="3"/>
+  <rect x="270" y="215" width="76" height="30" fill="none" stroke="#fff"/>
+  <text x="290" y="235" font-size="13" fill="#fff">Don't run</text>
+  <!-- Step 2 -->
+  <text x="400" y="28" font-size="16" font-weight="bold" fill="#222">Step 2: click “Run anyway”</text>
+  <rect x="400" y="40" width="340" height="220" fill="#1f5fa8" rx="2"/>
+  <text x="420" y="82" font-size="20" fill="#fff">Windows protected your PC</text>
+  <text x="420" y="112" font-size="12" fill="#e8eef7">App: EatLeadSetup.exe</text>
+  <text x="420" y="128" font-size="12" fill="#e8eef7">Publisher: Unknown publisher</text>
+  <rect x="566" y="215" width="86" height="30" fill="none" stroke="#fff"/>
+  <text x="578" y="235" font-size="13" fill="#fff">Run anyway</text>
+  <rect x="560" y="209" width="98" height="42" fill="none" stroke="#ffcc00" stroke-width="3" rx="4"/>
+  <rect x="658" y="215" width="76" height="30" fill="none" stroke="#fff"/>
+  <text x="676" y="235" font-size="13" fill="#fff">Don't run</text>
+  <text x="20" y="288" font-size="11" fill="#666">Simplified drawing, not a screenshot. The real box looks similar; the buttons are in the same places.</text>
+</svg>

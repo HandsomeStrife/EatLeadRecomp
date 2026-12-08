@@ -11,8 +11,9 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 
 ## How to play (plain English)
 
+**Playtesting? Follow the step-by-step guide with pictures: [PLAYTEST.md](PLAYTEST.md).**
+
 > **Status: not released yet.** The first playtest build is being prepared. The steps below are how it will work.
-> A step-by-step guide with pictures will be added in [PLAYTEST.md](PLAYTEST.md).
 
 **What you need**
 - A Windows 10 or 11 PC (64-bit) with a reasonably modern graphics card (anything from the last ~8 years should be fine).
