@@ -10,13 +10,11 @@
 #include <optional>
 #include <string>
 
+#include "core/pick_wait.h"
 #include "core/wizard_model.h"
 #include "latched_dialog.h"
 
 namespace eatlead::launcher {
-
-/** Work the dialog hands to the UI thread between frames. */
-enum class PickRequest { kNone, kImage, kFolder, kTarget, kOpenGuide, kOpenLink, kReport };
 
 class WizardDialog final : public LatchedDialog {
  public:
@@ -30,16 +28,18 @@ class WizardDialog final : public LatchedDialog {
   /** The link for kOpenLink. */
   std::string TakeLink();
   /**
-   * A native picker for `request` is opening. Until ApplyPick, the wizard is drawn disabled, with a
-   * notice whose buttons ask to bring the picker forward or close it.
+   * A native picker for `request` is opening. Until ApplyPick, the pages are drawn disabled, under a
+   * notice whose buttons bring the picker forward or stop waiting for it (see PickWait).
    */
   void BeginPick(PickRequest request);
+  /** Each frame of the wait: whether the picker has a window. False once the wait has ended. */
+  bool ObservePicker(bool picker_window);
   /**
    * Applies what the native picker returned (empty when cancelled), unless the wizard has moved on
    * since BeginPick: then the result is dropped. Returns whether it was applied.
    */
   bool ApplyPick(PickRequest request, const fs::path& path);
-  /** The notice's "Show it" and "Close it", cleared as they are taken. */
+  /** The notice's "Show it", and "Close it" when there is a picker window to close; cleared as taken. */
   bool TakeShowPicker();
   bool TakeClosePicker();
   /** Shows the result of writing a problem report. */
@@ -79,13 +79,10 @@ class WizardDialog final : public LatchedDialog {
   bool confirm_cancel_ = false;
   std::string finish_error_;
   bool quit_ = false;
-  struct OpenPick {
-    PickRequest request;
-    WizardModel::PickToken token;
-  };
-  std::optional<OpenPick> open_pick_;
+  PickWait pick_wait_;
+  bool picker_window_ = false;
   bool show_picker_ = false;
-  bool close_picker_ = false;
+  bool close_picker_window_ = false;
   bool text_focused_ = false;
   bool welcome_more_ = false;
   bool options_more_ = false;

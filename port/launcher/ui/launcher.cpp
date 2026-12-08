@@ -239,8 +239,8 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
     } else if (request != PickRequest::kNone) {
       dialog.BeginPick(request);
 #ifdef _WIN32
-      // The picker runs on its own thread while the wizard keeps drawing (disabled, with a notice
-      // that can bring the picker forward or close it).
+      // The picker runs on its own thread while the wizard keeps drawing (pages disabled, under a
+      // notice that can bring the picker forward or stop waiting for it; Quit stays live).
       auto picker = std::make_shared<PickerThread>();
       std::future<fs::path> picked = picker->result.get_future();
       std::thread([picker, request, start = last_folder] {
@@ -248,6 +248,7 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
         picker->result.set_value(ShowWindowsPicker(request, start));
       }).detach();
       bool leave = false;
+      bool abandoned = false;
       while (picked.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
         if (!app.RunFrame()) {
           ClosePicker(*picker);
@@ -266,10 +267,21 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
           leave = true;
           break;
         }
-        if (dialog.TakeClosePicker()) ClosePicker(*picker);
+        // "Close it" (or a typed path) ends the wait even when the picker never showed a window;
+        // the thread is left to finish on its own and anything it returns is dropped.
+        if (!dialog.ObservePicker(PickerWindow(*picker) != nullptr)) {
+          if (dialog.TakeClosePicker()) ClosePicker(*picker);
+          abandoned = true;
+          break;
+        }
         if (dialog.TakeShowPicker()) BringPickerForward(*picker);
       }
       if (leave) break;
+      if (abandoned) {
+        REXLOG_INFO("launcher: picker: stopped waiting for it");
+        dialog.SuppressLatchedClicks();
+        continue;
+      }
       const fs::path chosen = picked.get();
 #else
       const fs::path chosen = ShowPicker(ui, request, last_folder);

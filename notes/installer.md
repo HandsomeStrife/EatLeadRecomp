@@ -1061,3 +1061,16 @@ corner of the game, or an unusual setting combination. Options:
 - **Quit, Finished and closing the window are checked while a picker is open.** Each one closes the
   picker (`WM_CLOSE` to its window) and leaves without waiting for it.
 - **Tests:** two new tests. All 5 mutations of the guards were killed.
+
+### Re-review 3 follow-up (Q12)
+
+- **The wait for a native picker always has a way out**, even when the picker never shows a window
+  (the original bug's symptom). `core/pick_wait` holds the rules:
+  - Quit stays live while picking: it's drawn outside the disabled pages.
+  - "Close it" always ends the wait. When a picker window exists, it's also sent `WM_CLOSE`.
+  - After 5 s with no picker window, the notice says "The file window didn't open" and offers the
+    path box. A typed path ends the wait and goes through.
+  - Once the wait has ended, whatever the picker thread returns later is dropped. The detached
+    thread owns its shared state.
+- **Test:** a simulated picker that never creates a window. The player can quit, abandon and paste
+  a path, and the late result is dropped. All 5 mutations of the rules were killed.

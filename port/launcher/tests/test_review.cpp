@@ -7,6 +7,7 @@
 
 #include "core/install_job.h"
 #include "core/install_state.h"
+#include "core/pick_wait.h"
 #include "core/safe_path.h"
 #include "core/wizard_model.h"
 #include "fixtures.h"
@@ -475,4 +476,63 @@ TEST(review_q8_picks_apply_only_where_they_were_opened) {
   CHECK(wizard.Page() == WizardPage::kOptions);
   CHECK(!wizard.ApplyPickedTarget(earlier, w.paths.exe_dir / "late"));
   CHECK(wizard.TargetChoice() == chosen);
+}
+
+// Re-review 3: Q12 -----------------------------------------------------------------------------------
+
+namespace {
+
+/** A picker that never creates a window: every frame reports none, as the original bug did. */
+void FramesWithoutWindow(PickWait& wait, PickWait::Clock::time_point from, std::chrono::milliseconds until) {
+  for (auto t = std::chrono::milliseconds(0); t <= until; t += std::chrono::milliseconds(100)) {
+    wait.Observe(false, from + t);
+  }
+}
+
+}  // namespace
+
+TEST(review_q12_a_picker_without_a_window_never_traps_the_player) {
+  WizardWorld w = MakeWizardWorld("q12");
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  wizard.SetFreeSpaceProvider({}, 0);
+  const auto t0 = PickWait::Clock::now();
+
+  // Quit works from the first frame of the wait, window or not.
+  PickWait wait;
+  wait.Begin(PickRequest::kImage, wizard.BeginPick(), t0);
+  FramesWithoutWindow(wait, t0, std::chrono::milliseconds(1000));
+  CHECK(wait.Active());
+  CHECK(wait.QuitEnabled());
+  CHECK(!wait.ShowNoWindowHelp());
+  CHECK(!wait.PathEntryEnabled());
+
+  // "Close it" with no window to close still ends the wait, and the late result is dropped.
+  CHECK(!wait.Close(false));
+  CHECK(!wait.Active());
+  CHECK(!wait.Finish(PickRequest::kImage).has_value());
+  CHECK(wizard.Page() == WizardPage::kWelcome);
+
+  // After a few seconds without a window, the path box comes back; a typed path ends the wait and
+  // goes through, and the picker's eventual answer is dropped.
+  wait.Begin(PickRequest::kImage, wizard.BeginPick(), t0);
+  FramesWithoutWindow(wait, t0, PickWait::kNoWindowGrace);
+  CHECK(wait.ShowNoWindowHelp());
+  CHECK(wait.PathEntryEnabled());
+  wait.Abandon();
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  CHECK(wizard.Page() == WizardPage::kOptions);
+  CHECK(!wait.Finish(PickRequest::kImage).has_value());
+
+  // A picker that does show its window: no help text, its result applies, and "Close it" asks for
+  // the window to be closed.
+  wait.Begin(PickRequest::kTarget, wizard.BeginPick(), t0);
+  wait.Observe(true, t0 + std::chrono::seconds(30));
+  CHECK(!wait.ShowNoWindowHelp());
+  const std::optional<WizardModel::PickToken> token = wait.Finish(PickRequest::kTarget);
+  CHECK(token.has_value());
+  CHECK(token && wizard.ApplyPickedTarget(*token, w.paths.exe_dir / "chosen"));
+  wait.Begin(PickRequest::kTarget, wizard.BeginPick(), t0);
+  CHECK(wait.Close(true));
+  CHECK(!wait.Active());
 }

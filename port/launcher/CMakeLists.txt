@@ -72,6 +72,7 @@ add_library(eatlead_launcher_core STATIC
   core/preflight.cpp
   core/report.cpp
   core/game_finder.cpp
+  core/pick_wait.cpp
   core/safe_path.cpp
   core/uninstall.cpp
   core/wizard_model.cpp
