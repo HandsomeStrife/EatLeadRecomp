@@ -274,7 +274,7 @@ TEST(update_refuses_a_package_whose_files_differ_from_the_manifest) {
   CHECK(check.status == CheckStatus::kAvailable);
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("checksum") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("checksum") != std::string::npos);
 }
 
 TEST(update_versions_channels_and_min_from) {
@@ -302,15 +302,18 @@ TEST(update_failure_mid_swap_puts_everything_back) {
   PublishRelease(feed, key, "0.2.0", V2Files(), {"old.dll"});
   CheckResult check = CheckForUpdate(install.context, FileUrl(feed), false);
   CHECK(DownloadAndStage(install.context, check, {}).has_value());
-  // Make the second file impossible to place, after eatlead.exe has already been swapped (files
-  // apply in manifest order): its folder exists but can't be written.
-  const fs::path locked = install.program / "new";
-  fs::create_directories(locked);
-  fs::permissions(locked, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-                  fs::perm_options::remove);
-  auto applied = ApplyStaged(install.context, *check.manifest);
-  fs::permissions(locked, fs::perms::owner_write, fs::perm_options::add);
+  // Make the second file impossible to replace, after eatlead.exe has already been swapped (files
+  // apply in manifest order): another program holds the old one.
+  const fs::path held = install.program / "new" / "helper.dll";
+  test::WriteBytes(held, Bytes("helper 0.1"));
+  std::expected<void, std::string> applied;
+  {
+    test::PinnedFile pin(held);
+    CHECK(pin.Pinned());
+    applied = ApplyStaged(install.context, *check.manifest);
+  }
   CHECK(!applied.has_value());
+  CHECK(Text(test::ReadBytes(held)) == "helper 0.1");
   CHECK(Text(test::ReadBytes(install.program / "eatlead.exe")) == "exe 0.1.0");
   CHECK(Text(test::ReadBytes(install.program / "old.dll")) == "dropped in 0.2");
   CHECK(Unchanged(install));
@@ -394,7 +397,7 @@ TEST(update_refuses_a_modified_package_even_if_its_files_match) {
   test::WriteBytes(feed / check.manifest->package_url, test::BuildZip(repacked));
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("signed checksum") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("signed checksum") != std::string::npos);
 }
 
 TEST(update_refuses_a_package_missing_a_listed_file) {
@@ -410,7 +413,7 @@ TEST(update_refuses_a_package_missing_a_listed_file) {
   CheckResult check = CheckForUpdate(install.context, FileUrl(feed), false);
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("missing") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("missing") != std::string::npos);
 }
 
 // Updater review fixes (notes/review-updater.md) ---------------------------------------------------
@@ -506,7 +509,7 @@ TEST(updater_v2_a_same_size_package_with_other_bytes_is_refused) {
   test::WriteBytes(zip, bytes);
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("signed checksum") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("signed checksum") != std::string::npos);
 }
 
 TEST(updater_v3_no_cached_offer_when_checks_are_off) {
@@ -575,17 +578,18 @@ TEST(updater_q1_no_swap_while_an_old_backup_remains) {
   const auto key = test::SigningKey::Make(26);
   CheckResult check;
   Install install = StagedUpdate("q1", key, &check);
-  // A stale backup from an earlier update that can't be removed (here: a folder without write
-  // permission; on Windows, a file another program holds open).
+  // A stale backup from an earlier update that can't be removed: another program holds it open.
   const fs::path stale = install.program / ".update" / "backup" / "locked";
   test::WriteBytes(stale / "eatlead.exe", Bytes("exe 0.0.9"));
   test::WriteBytes(install.program / ".update" / "backup" / "eatlead.exe", Bytes("exe 0.0.9"));
-  fs::permissions(stale, fs::perms::owner_write | fs::perms::group_write | fs::perms::others_write,
-                  fs::perm_options::remove);
-  auto applied = ApplyStaged(install.context, *check.manifest);
-  fs::permissions(stale, fs::perms::owner_write, fs::perm_options::add);
+  std::expected<void, std::string> applied;
+  {
+    test::PinnedFile pin(stale / "eatlead.exe");
+    CHECK(pin.Pinned());
+    applied = ApplyStaged(install.context, *check.manifest);
+  }
   CHECK(!applied.has_value());
-  CHECK(!applied || applied.error().find("backup") != std::string::npos);
+  CHECK(!applied.has_value() && applied.error().find("backup") != std::string::npos);
   CHECK(IsVersion1(install));
   // Nothing was journaled, so a recovery has nothing to "restore".
   CHECK(FinishPending(install.context).state == StartupState::kNone);

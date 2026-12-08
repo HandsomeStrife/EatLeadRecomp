@@ -2,10 +2,18 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <fstream>
 #include <set>
 
 #include "test.h"
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace test {
 
@@ -36,6 +44,41 @@ std::vector<Case>& Registry() {
 void Fail(const char* file, int line, const std::string& what) {
   ++g_failures;
   std::fprintf(stderr, "  FAIL %s (%s:%d): %s\n", g_current, file, line, what.c_str());
+}
+
+PinnedFile::PinnedFile(const std::filesystem::path& file) : file_(file) {
+#ifdef _WIN32
+  HANDLE handle = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle != INVALID_HANDLE_VALUE) {
+    handle_ = reinterpret_cast<intptr_t>(handle);
+    pinned_ = true;
+  }
+#else
+  std::error_code ec;
+  std::filesystem::permissions(file.parent_path(),
+                               std::filesystem::perms::owner_write | std::filesystem::perms::group_write |
+                                   std::filesystem::perms::others_write,
+                               std::filesystem::perm_options::remove, ec);
+  // Proved, not assumed: root (or a filesystem without permissions) ignores a read-only folder.
+  const std::filesystem::path probe = file.parent_path() / ".pin-probe";
+  std::FILE* created = ec ? nullptr : std::fopen(probe.c_str(), "wb");
+  if (created) {
+    std::fclose(created);
+    std::filesystem::remove(probe, ec);
+  }
+  pinned_ = !ec && !created && std::filesystem::exists(file, ec);
+#endif
+}
+
+PinnedFile::~PinnedFile() {
+#ifdef _WIN32
+  if (handle_ != -1) CloseHandle(reinterpret_cast<HANDLE>(handle_));
+#else
+  std::error_code ec;
+  std::filesystem::permissions(file_.parent_path(), std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::add, ec);
+#endif
 }
 
 std::filesystem::path TempDir(const std::string& name) {
@@ -186,7 +229,15 @@ int main(int argc, char** argv) {
     if (filter && !std::strstr(c.name, filter)) continue;
     test::g_current = c.name;
     const int before = test::g_failures;
-    c.fn();
+    // An exception (a std::filesystem call without an error_code, say) fails this test only,
+    // with its message, rather than ending the run with no summary.
+    try {
+      c.fn();
+    } catch (const std::exception& e) {
+      test::Fail(__FILE__, __LINE__, std::string("uncaught exception: ") + e.what());
+    } catch (...) {
+      test::Fail(__FILE__, __LINE__, "uncaught exception");
+    }
     ++run;
     std::fprintf(stderr, "%s %s\n", test::g_failures == before ? "ok  " : "FAIL", c.name);
   }

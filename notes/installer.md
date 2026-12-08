@@ -1074,3 +1074,27 @@ corner of the game, or an unusual setting combination. Options:
     thread owns its shared state.
 - **Test:** a simulated picker that never creates a window. The player can quit, abandon and paste
   a path, and the late result is dropped. All 5 mutations of the rules were killed.
+
+### Updater tests on Windows (2026-12-08, branch fix/updater-windows-tests)
+Two updater tests failed on Windows. Neither was an updater defect.
+- **`updater_q1_no_swap_while_an_old_backup_remains`: exit `0xC0000409`.** The test blocked a stale backup with a read-only folder, which on
+  Windows is only an attribute: `remove_all` deleted it anyway.
+  - The updater then correctly cleared the backup and swapped.
+  - The test's own restoring `fs::permissions(...)` (no `error_code`) threw on the vanished folder. Uncaught, that called `abort()`, which
+    Windows reports as a fail-fast (`0xC0000409`).
+  - Every later test was silently skipped.
+  - The updater calls every `std::filesystem` function with an `error_code`, and no updater code was on that path.
+- **`update_failure_mid_swap_puts_everything_back`:** the same read-only-folder trick didn't stop a move into the folder.
+- **Fix, in the tests only:**
+  - `test::PinnedFile` blocks a file the way each system really does. On Windows it holds a handle without `FILE_SHARE_DELETE`, which is what
+    a virus scanner or another program does. On Linux it makes the folder read-only, proved by a probe file, so a root run can't pass vacuously.
+  - Both tests check that the pin held. The mid-swap test now pins an existing `new/helper.dll` and checks that it comes back unchanged.
+  - The harness catches an exception per test and reports it as that test's failure, so one test can no longer end the run without a
+    summary.
+- **That exposed a third Windows-only failure,** which had been hidden behind the abort: `review_r2_odd_extra_names_dont_reject_a_good_image`.
+  - It asked `fs::exists(".../Maps/nul")`, and `nul` is a device name on Windows, so the call threw.
+  - The test now lists the folder instead. The install itself was right: none of the unsafe names were written.
+- **Results:**
+  - Launcher tests: 79/79 on Linux, and 79/79 on Dan's PC over SSH (clang-cl, VS 18, no game run).
+  - **Mutation check on both systems:** removing the "backup still there" refusal turns q1 red, and making the mid-swap abort skip the undo
+    turns the mid-swap test red.
