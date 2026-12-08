@@ -1125,3 +1125,11 @@ This builds the installer half of notes/precompile-interface.md (on `feature/pre
 
 **Mutation run:** 37 mutations of the guards (stamp inputs, cold reasons, the warm rule, merge refusals and set-aside, parse, rebuild
 hash and deltas, cancel before every commit, the lock, the job's failures and destructor, the page and Skip), and all 37 are caught.
+
+**Windows check (Dan's PC, over SSH, no game run):** the standalone launcher build at 780b9a4 compiles with clang-cl (VS 18).
+- The 30 `shader_` tests pass, including `LockFileEx`.
+- Two **updater** tests already on main fail on Windows, and this branch doesn't touch them:
+  - `update_failure_mid_swap_puts_everything_back` uses POSIX permissions to block a folder, which Windows ignores.
+  - `updater_q1_no_swap_while_an_old_backup_remains` aborts the test binary with exit `0xC0000409`, so the tests after it don't run.
+- The UI layer (the page, the start-up dialog, the launcher wiring) was compiled against the SDK headers on Linux only.
+  It hasn't been run in a window yet.
