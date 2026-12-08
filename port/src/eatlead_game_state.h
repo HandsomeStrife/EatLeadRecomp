@@ -16,6 +16,9 @@ class GameStateSettings final : public rex::SettingOwner {
 
   REX_SETTING(bool, log_game_state, false,
               "Debug: log map loads, pause changes and synthetic presses", rex::kDebugOnly);
+  REX_SETTING(bool, log_fov_every_call, false,
+              "Debug: with log_game_state, log the main camera's FOV on every projection build",
+              rex::kDebugOnly);
 };
 
 GameStateSettings& Settings();
@@ -27,7 +30,7 @@ inline constexpr u16 kA = 0x1000;
 inline constexpr u16 kB = 0x2000;
 inline constexpr u16 kY = 0x8000;
 
-// Guest main thread (game loop) only.
+// Guest main thread (game loop) only, except Paused and GameplayCameraActive (atomic, any thread).
 bool Paused();             // the world tick is holding game time (pause menu, etc.)
 bool WorldTicking();       // a world tick ran in the last 150 ms (not loading, not a modal loop)
 bool GameplayCameraActive();  // the player camera script ran in the last 150 ms

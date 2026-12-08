@@ -18,6 +18,7 @@ inline constexpr double kMaxFov = 110.0;
 
 struct FovInputs {
   double game_fov = kRetailFov;  // the FOV the game is about to use
+  bool main_camera = false;      // the projection being built is the main camera's
   bool in_level = false;         // not the front end
   bool gameplay_camera = false;  // the player camera script ran this frame
   bool paused = false;           // pause menu, tutorial popup: keep the gameplay view as it was
@@ -25,11 +26,10 @@ struct FovInputs {
 };
 
 // The player camera owns the view: scale. A pause or popup over gameplay keeps the scaled view, so
-// the background doesn't jump; a cutscene (no player camera) and the front end keep theirs. The
-// player camera is never wider than 60 (zoom only narrows it, sprint doesn't change it), so a wider
-// FOV is always someone else's: the cutscene's 70 on its first frame, the front end's 75.
-inline bool ShouldScale(const FovInputs& in) {
-  if (!in.in_level || in.game_fov > kRetailFov + 0.01) {
+// the background doesn't jump; a cutscene (no player camera) and the front end keep theirs. Other
+// cameras (anything not the main camera's projection) are never touched.
+inline bool PlayerOwnsView(const FovInputs& in) {
+  if (!in.main_camera || !in.in_level) {
     return false;
   }
   if (in.gameplay_camera) {
@@ -47,6 +47,29 @@ inline double ScaleFov(double game_fov_deg, double wanted_deg) {
   }
   const double k = std::tan(wanted_deg * kHalfRad) / std::tan(kRetailFov * kHalfRad);
   return std::atan(std::tan(game_fov_deg * kHalfRad) * k) / kHalfRad;
+}
+
+// The player camera is never wider than 60 (zoom only narrows it, sprint doesn't change it), but
+// the player-camera signal lags a cutscene's start by a few frames, and the cutscene sets its 70
+// first. So FOVs from 60 up to the cutscene's 70 fade from the player's mapping to the game's own:
+// the 70 is never scaled, and a blend between 70 and 60 (a cutscene handing back) moves smoothly
+// instead of jumping at 60.
+inline constexpr double kOwnFov = 70.0;  // Camera_CinematicFOV
+
+inline double PlayerFov(double game_fov_deg, double wanted_deg) {
+  if (game_fov_deg <= kRetailFov) {
+    return ScaleFov(game_fov_deg, wanted_deg);
+  }
+  if (game_fov_deg >= kOwnFov) {
+    return game_fov_deg;
+  }
+  const double t = (game_fov_deg - kRetailFov) / (kOwnFov - kRetailFov);
+  return ScaleFov(game_fov_deg, wanted_deg) * (1.0 - t) + game_fov_deg * t;
+}
+
+// The FOV to build the projection with.
+inline double MapFov(const FovInputs& in, double wanted_deg) {
+  return PlayerOwnsView(in) ? PlayerFov(in.game_fov, wanted_deg) : in.game_fov;
 }
 
 }  // namespace eatlead::fov
