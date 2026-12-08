@@ -345,3 +345,86 @@ Three different things can go stale. Each has its own check:
   - closing during the screen, then restarting;
   - each of these in `--eatlead.precompile_only` timing mode as well.
   - A truly cold driver cache needs Dan's OK, because clearing it is a system change.
+
+## Open questions
+
+### From the wizard side (matt-hazard-installer, 2026-12-08)
+I read this note against `eatlead/pipeline-precompile` (01b1ecd) and the launcher on main (cceb996). Each item says what I've done on
+`feature/precompile-wizard` so far. Items W1, W3 and W7 need an answer from the shaders side before the first release with shipped lists.
+
+- **W1. `recipes.bin` has no format yet, so the `.xsh` rebuild can't be written against anything.**
+  - I wrote the reader for a **proposal** (below) so the job and its tests are real. Change it if you like; only `core/shader_recipes.cpp` reads it.
+  - Proposal, little-endian:
+    - header: `'ELSR'`, `u32 version = 1`, `u32 path_count`, `u32 recipe_count`;
+    - then `path_count` × (`u16 length`, UTF-8 disc path as in the disc manifest, `/` separated);
+    - then `recipe_count` × (`u64 ucode_hash`, `u8 type` (0 VS, 1 PS), `u8 source` (0 disc file, 1 XEX image), `u16 delta_count`,
+      `u32 dword_count`, `u32 path_index`, `u64 byte_offset`, `u32 reserved = 0`: 32 bytes, then `delta_count` × (`u32 dword_index`,
+      `u32 xor`)).
+  - Paths rather than manifest file IDs: the manifest has no stable numeric IDs, and the path is what `GameSource` reads by.
+  - The XOR is applied to each dword exactly as stored (big-endian guest bytes). The result must match `ucode_hash` (XXH3-64 over those bytes,
+    which is what the SDK checks when it reads the `.xsh`).
+- **W2. Recipes that point into the decompressed XEX can't be rebuilt by the launcher core.**
+  - The core is SDK-free on purpose: it builds and tests without the SDK. `rex/filesystem/xex.h` is SDK.
+  - Options: the tool avoids XEX sources (the note found two pixel shaders there, and they'd just be created lazily), or the UI layer passes
+    the core a callback that returns the XEX image.
+  - **Done for now:** recipes with `source = 1` are dropped and counted, like any other failed recipe.
+- **W3. Merging needs the size of a stored pipeline record, which is SDK-internal.**
+  - `PipelineStoredDescription` has no `static_assert` on its size. I measured it:
+    - Vulkan: 68 bytes, from this box's `445007EB.fbo.vk.xpso` (51 records, every hash verifies).
+    - D3D12: 72 bytes, counted from the bit fields.
+  - Please have `GetShaderStorageVersions()` return the record sizes too, or add `static_assert`s that a port test can mirror.
+  - **Done for now:** the port has a table of known sizes. A shipped list whose first record doesn't verify at that size is refused, and the
+    player's file is kept.
+- **W4. Header details the note leaves out.**
+  - The version in both headers is **big-endian** (`be_u32`); the magic and API are native. The port reads them that way.
+  - The **`.xsh` version differs per backend**: D3D12 `0x20201219`, Vulkan `0x20261017`. Both backends use the same `445007EB.xsh` name.
+    - So one file can't serve both. Preparation writes the `.xsh` for the backend in use: D3D12 on Windows, Vulkan on Linux.
+    - Switching backends makes the SDK drop the file, and preparation sets it aside the next time it runs.
+  - The D3D12 pipeline storage version on the pin is `max(0x20210425, 0x20261127) = 0x20261127`. The port carries it as a constant until
+    the getter exists.
+    - A stale constant can't lose the player's discoveries: a set-aside file is kept as `.old`.
+    - It would make preparation refuse a correct shipped list, which costs pop-in, not data. W3's getter removes the constant.
+- **W5. `.prepare.lock` has to be an OS lock held for the whole session, not just while preparing.**
+  - The SDK appends to `.xsh` and `.xpso` all through play.
+  - If a second `eatlead.exe` prepares meanwhile, its rename over those files has two outcomes:
+    - Linux: the rename succeeds, and the running game's appends go to the unlinked file and are lost.
+    - Windows: the rename fails.
+  - A lock that is only an existing file goes stale after a crash.
+  - **Done:** `LockFileEx` on Windows and `flock` on Linux. `Main` takes the lock after the update check and before the wizard, and holds
+    it until the process exits, so the OS releases it on a crash too. A second instance that finds it held skips preparation and logs that.
+- **W6. Portable mode doesn't set `cache_root`.**
+  - `launcher::Configure` returns early, so the SDK default applies. Preparation computed from `LauncherPaths::CacheRoot()` could write a
+    folder the SDK never reads.
+  - **Done:** preparation uses `REX_PATHS().cache_root.Get()` at run time, which is what `AttachTitle` passes to the SDK.
+- **W7. The `[warm]` rule "`pipelines_total == 0` with a non-empty list means the storage is unusable" misfires.**
+  - The SDK leaves out of `pipelines_total` every stored pipeline whose VS or PS isn't in the `.xsh` (`pipeline_cache.cpp`, the `continue`s
+    before `BeginCreating`).
+  - So a player whose recipes all failed has `total == 0` every launch, `[warm]` is never written, and every start is "cold". That costs only
+    a flash of the screen, but it is wrong, and it hides the real failure.
+  - **Done:** preparation stamps `[prepared].pipelines_usable`: records whose shaders are all in the prepared `.xsh`. The warm rule compares
+    `total == 0` against `pipelines_usable > 0`, not against the list size.
+    - The SDK also creates pipelines the player discovered, whose shaders came from play, so `usable` counts those too.
+- **W8. "No Cancel, it takes 1-2 s" can trap the player.**
+  - No-copy mode reads recipes out of an ISO, which may be on a USB or network drive. A stalled read means a page with no way forward.
+  - **Done:**
+    - Quit works throughout.
+    - **Skip** appears after 10 s and goes to Done.
+    - A skipped job commits nothing after that point: every write checks the cancel flag before its rename.
+    - `[prepared]` stays stale, so the next start tries again.
+- **W9. The uninstaller doesn't remove the cache today.**
+  - §3 says it does, but `setup.iss` deletes `%LOCALAPPDATA%\EatLeadRecomp` only when the player says yes to deleting saves.
+  - **Done:** `cache\` is now always removed, because it is disposable.
+- **W10. Startup preparation can't use the overlay.**
+  - Before `LaunchTitle` nothing has called `app.Run()`, so overlays aren't drawn by the game loop yet.
+  - **Done:** the launcher runs its own `RunFrame` loop, as the updater's dialog does. It shows a small "Preparing shaders" dialog only once
+    the job is past 1 s, and Skip after 10 s. The in-game overlay is yours.
+  - For it, `core/shader_state.h` has `ColdReason(warm, now)`, `ShouldWriteWarm(...)` and `SaveWarm(...)`. Those are the stamp rules from §3.1
+    and §6, mutation-tested.
+- **W11. Small choices I made where the note was open:**
+  - **`.old` files:** one per file name. A newer set-aside file replaces the older one.
+  - **Failed recipes:** dropped recipes (even all of them) still write `[prepared]`, so they aren't retried every start. An I/O error writes
+    nothing. "Verify game files" forces a rerun.
+  - **Shipped lists:** `list_hash` is XXH3-64 over the shipped files in name order, each as its name, size and bytes, with `recipes.bin`
+    included.
+  - **Which lists are merged:** every shipped `*.xpso` whose header matches a known format, whatever the platform. The files are small, and
+    the release decides which lists ship.
