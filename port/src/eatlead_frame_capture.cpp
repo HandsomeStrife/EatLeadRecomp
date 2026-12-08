@@ -11,7 +11,7 @@ namespace eatlead::capture {
 Frontbuffer DecodeFetch(const std::array<uint32_t, 6>& w) {
   // xe_gpu_texture_fetch_t: dword 0 pitch (texels / 32) at bit 22, tiled at bit 31; dword 1
   // format bits 0-5, endianness 6-7, base address >> 12 at bit 12; dword 2 width - 1 and
-  // height - 1, 13 bits each.
+  // height - 1, 13 bits each; dword 3 swizzle bits 1-12.
   Frontbuffer fb;
   fb.pitch = ((w[0] >> 22) & 0x1FF) << 5;
   fb.tiled = (w[0] >> 31) & 1;
@@ -20,6 +20,7 @@ Frontbuffer DecodeFetch(const std::array<uint32_t, 6>& w) {
   fb.base = w[1] & 0xFFFFF000u;
   fb.width = (w[2] & 0x1FFF) + 1;
   fb.height = ((w[2] >> 13) & 0x1FFF) + 1;
+  fb.swizzle = (w[3] >> 1) & 0xFFF;
   return fb;
 }
 
@@ -39,9 +40,11 @@ uint32_t TiledOffset(uint32_t ux, uint32_t uy, uint32_t pitch) {
                                (((((y & 8) >> 2) + (x >> 3)) & 3) << 6));
 }
 
-void TexelToRgb(const uint8_t* t, uint32_t format, uint32_t endian, uint8_t* rgb) {
+void TexelToRgb(const uint8_t* t, uint32_t format, uint32_t endian, uint32_t swizzle,
+                uint8_t* rgb) {
   // As the GPU reads it: the 32 bits loaded in memory order, then the fetch's endian swap, then
-  // the format's components from the low bits up.
+  // the format's components from the low bits up, then the swizzle (a BGRA frontbuffer is read
+  // through ZYXW).
   uint32_t v = t[0] | (t[1] << 8) | (t[2] << 16) | (static_cast<uint32_t>(t[3]) << 24);
   switch (endian) {
     case 1:
@@ -56,21 +59,35 @@ void TexelToRgb(const uint8_t* t, uint32_t format, uint32_t endian, uint8_t* rgb
     default:
       break;
   }
+  uint8_t c[6];  // X Y Z W, then the constants 0 and 1
   if (format == kFormat2101010) {
-    rgb[0] = static_cast<uint8_t>((v & 0x3FF) >> 2);
-    rgb[1] = static_cast<uint8_t>(((v >> 10) & 0x3FF) >> 2);
-    rgb[2] = static_cast<uint8_t>(((v >> 20) & 0x3FF) >> 2);
+    c[0] = static_cast<uint8_t>((v & 0x3FF) >> 2);
+    c[1] = static_cast<uint8_t>(((v >> 10) & 0x3FF) >> 2);
+    c[2] = static_cast<uint8_t>(((v >> 20) & 0x3FF) >> 2);
+    c[3] = static_cast<uint8_t>((v >> 30) * 85);
   } else {
-    rgb[0] = static_cast<uint8_t>(v & 0xFF);
-    rgb[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
-    rgb[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    c[0] = static_cast<uint8_t>(v & 0xFF);
+    c[1] = static_cast<uint8_t>((v >> 8) & 0xFF);
+    c[2] = static_cast<uint8_t>((v >> 16) & 0xFF);
+    c[3] = static_cast<uint8_t>(v >> 24);
+  }
+  c[4] = 0;
+  c[5] = 255;
+  for (int i = 0; i < 3; ++i) {
+    rgb[i] = c[std::min<uint32_t>((swizzle >> (i * 3)) & 7, 5)];
   }
 }
 
 std::string Describe(const Frontbuffer& fb) {
+  char swizzle[5];
+  for (int i = 0; i < 4; ++i) {
+    swizzle[i] = "XYZW0111"[(fb.swizzle >> (i * 3)) & 7];
+  }
+  swizzle[4] = 0;
   char text[160];
-  std::snprintf(text, sizeof(text), "base %08X %ux%u pitch %u %s format %u endian %u", fb.base,
-                fb.width, fb.height, fb.pitch, fb.tiled ? "tiled" : "linear", fb.format, fb.endian);
+  std::snprintf(text, sizeof(text), "base %08X %ux%u pitch %u %s format %u endian %u swizzle %s",
+                fb.base, fb.width, fb.height, fb.pitch, fb.tiled ? "tiled" : "linear", fb.format,
+                fb.endian, swizzle);
   return text;
 }
 
@@ -113,7 +130,7 @@ std::optional<Frame> Read(const Frontbuffer& fb, const Translate& translate, std
   for (uint32_t y = 0; y < fb.height; ++y) {
     for (uint32_t x = 0; x < fb.width; ++x) {
       const uint32_t offset = fb.tiled ? TiledOffset(x, y, fb.pitch) : (y * fb.pitch + x) * 4;
-      TexelToRgb(texels + offset, fb.format, fb.endian,
+      TexelToRgb(texels + offset, fb.format, fb.endian, fb.swizzle,
                  &frame.rgb[(static_cast<size_t>(y) * fb.width + x) * 3]);
     }
   }

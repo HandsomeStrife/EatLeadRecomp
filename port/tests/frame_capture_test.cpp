@@ -26,11 +26,13 @@ void Check(bool ok, const char* what) {
 }
 
 std::array<uint32_t, 6> Fetch(uint32_t base, uint32_t w, uint32_t h, uint32_t pitch, bool tiled,
-                              uint32_t format, uint32_t endian) {
+                              uint32_t format, uint32_t endian,
+                              uint32_t swizzle = kSwizzleRgba) {
   std::array<uint32_t, 6> words{};
   words[0] = 2u | ((pitch >> 5) << 22) | (tiled ? 1u << 31 : 0u);
   words[1] = format | (endian << 6) | base;
   words[2] = (w - 1) | ((h - 1) << 13);
+  words[3] = 1u | (swizzle << 1);  // num_format in bit 0
   return words;
 }
 
@@ -40,28 +42,39 @@ void TestDecode() {
   Check(fb.width == 1280 && fb.height == 720, "size");
   Check(fb.pitch == 1280 && fb.tiled, "pitch and tiling");
   Check(fb.format == kFormat8888 && fb.endian == 2, "format and endian");
+  Check(fb.swizzle == kSwizzleRgba, "swizzle");
+  const uint32_t zyxw = 2 | (1 << 3) | (0 << 6) | (3 << 9);
+  const Frontbuffer bgra = DecodeFetch(Fetch(0x1E5F0000, 1280, 720, 1280, true, 6, 0, zyxw));
+  Check(bgra.swizzle == zyxw, "swizzle from dword 3 bits 1-12");
+  Check(Describe(bgra).ends_with("swizzle ZYXW"), "Describe names the swizzle");
 }
 
 void TestTexel() {
   const uint8_t bytes[4] = {0x11, 0x22, 0x33, 0x44};
   uint8_t rgb[3];
-  TexelToRgb(bytes, kFormat8888, 0, rgb);
+  TexelToRgb(bytes, kFormat8888, 0, kSwizzleRgba, rgb);
   Check(rgb[0] == 0x11 && rgb[1] == 0x22 && rgb[2] == 0x33, "8888, no swap");
-  TexelToRgb(bytes, kFormat8888, 2, rgb);
+  TexelToRgb(bytes, kFormat8888, 2, kSwizzleRgba, rgb);
   Check(rgb[0] == 0x44 && rgb[1] == 0x33 && rgb[2] == 0x22, "8888, 8in32");
-  TexelToRgb(bytes, kFormat8888, 1, rgb);
+  TexelToRgb(bytes, kFormat8888, 1, kSwizzleRgba, rgb);
   Check(rgb[0] == 0x22 && rgb[1] == 0x11 && rgb[2] == 0x44, "8888, 8in16");
-  TexelToRgb(bytes, kFormat8888, 3, rgb);
+  TexelToRgb(bytes, kFormat8888, 3, kSwizzleRgba, rgb);
   Check(rgb[0] == 0x33 && rgb[1] == 0x44 && rgb[2] == 0x11, "8888, 16in32");
+  // A BGRA frontbuffer (blue in the low byte) read through ZYXW: red and blue swap back.
+  const uint8_t bgra_red[4] = {0x00, 0x00, 0xFF, 0xFF};  // B G R A in memory
+  TexelToRgb(bgra_red, kFormat8888, 0, 2 | (1 << 3) | (0 << 6) | (3 << 9), rgb);
+  Check(rgb[0] == 0xFF && rgb[1] == 0 && rgb[2] == 0, "8888 ZYXW: red stays red");
+  TexelToRgb(bytes, kFormat8888, 0, 4 | (5 << 3) | (3 << 6), rgb);
+  Check(rgb[0] == 0 && rgb[1] == 255 && rgb[2] == 0x44, "swizzle constants 0 and 1, and W");
   // 2:10:10:10 white, big endian in memory (8in32).
   const uint32_t white = 0xFFFFFFFFu;
   uint8_t be[4] = {static_cast<uint8_t>(white >> 24), static_cast<uint8_t>(white >> 16),
                    static_cast<uint8_t>(white >> 8), static_cast<uint8_t>(white)};
-  TexelToRgb(be, kFormat2101010, 2, rgb);
+  TexelToRgb(be, kFormat2101010, 2, kSwizzleRgba, rgb);
   Check(rgb[0] == 255 && rgb[1] == 255 && rgb[2] == 255, "2101010 white");
   const uint32_t red = 0x3FF;  // R = all ones
   uint8_t be_red[4] = {0, 0, static_cast<uint8_t>(red >> 8), static_cast<uint8_t>(red)};
-  TexelToRgb(be_red, kFormat2101010, 2, rgb);
+  TexelToRgb(be_red, kFormat2101010, 2, kSwizzleRgba, rgb);
   Check(rgb[0] == 255 && rgb[1] == 0 && rgb[2] == 0, "2101010 red");
 }
 
