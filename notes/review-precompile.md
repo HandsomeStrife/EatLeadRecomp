@@ -445,3 +445,102 @@ changes.
 - Pad A now skips, without a pad read on the UI thread, and without the skipping A leaking into the title.
 - Shutdown during the screen is clean in 7 of 7 runs.
 - Merge it with PR #12 (the stamps agree field for field; see above).
+
+---
+
+# Integration review: integrate/sdk-pin-2 at 16bb9ff (2026-12-08)
+
+**Scope:**
+- the SDK pin to the fork's `eatlead/main` f0c1a4a
+- the merges of PR #12 (7062625) and PR #14 (f08c08a), with their resolutions
+- `ad291f3`: the SDK floor of 11, the FidelityFX notices, and one `prepared.toml` reader
+- `16bb9ff`: the pin
+
+**Method:**
+- **SDK:** redid the three merges myself in my scratch clone's SDK submodule and compared trees.
+- **Merges:** a combined diff of both merge commits, a line-level check of `notes/installer.md`, and every file the merges changed relative
+  to both parents.
+- **Version check:** configured against `sdk-shared` (0.13.1.1) and `sdk-shared-2` (0.13.1.11).
+- **Tests:** launcher tests on a scratch export, **130/130 pass**.
+- **Boots:** built 16bb9ff (-j4) against `sdk-shared-2`, read-only, and booted it on Vulkan (lavapipe, Xvfb), 16 times in all.
+- Everything scratch was deleted afterwards, except a crash log of mine with no game data. No worktree touched, Dan's PC not touched.
+
+## The SDK merge result vs the three reviewed heads: nothing extra
+- **History:** f0c1a4a = 65a50da + merge 202ead1 (precompile) + merge 01cc996 (input lock) + merge e8cc62c (FSR/CAS). `git describe`:
+  v0.13.1-11-gf0c1a4a.
+- **Tree:** my clean merges of those three heads, in that order, onto 65a50da give tree `eecbe1e…`, which is **identical to
+  f0c1a4a's.** So no resolution or extra change hides in the merge commits.
+- **Info:** the fork's `eatlead/main` has since moved to 306e250 ("document ReleaseUIBlock", a comment only). The pin at f0c1a4a is
+  fine. An SDK built from 306e250 reports 0.13.1.12, which still passes the floor.
+
+## The port merge resolutions: correct
+- **`port/launcher/CMakeLists.txt`:** both sides' sources (`shader_cache`, `shader_prep_job`, `shader_state`, `precompile_model`), both
+  test files, the toml++ include, and both UI files. Nothing dropped.
+- **`port/launcher/ui/launcher.cpp`:** both sides' includes and members. See "Startup order" below.
+- **`notes/installer.md`:** for both merges and both parents, **no line from either parent is missing** from the result.
+- **Other files the merges changed beyond both parents** are clean 3-way unions:
+  - `test_review.cpp`: #11's W2 checks plus #12's R1 tests
+  - `setup.iss`: #13's messages plus #12's `cache\` removal
+  - `port/src/main.cpp`: against main's side, exactly the one `precompile_hold_title=true` default
+- No conflict markers anywhere in `port`, `notes`, `release` or the README.
+
+## Startup order in Main
+1. Updates (a restart returns early).
+2. `ShaderCacheLock` (W5).
+3. The wizard (with its Preparing page) or `PrepareShadersAtStart`. Its dialog is removed when its scope ends, **before** `LaunchTitle`.
+4. `LaunchTitle`.
+5. `PrecompileRuntime` (the screen and the watcher).
+6. `app.Run()`.
+7. Then `RequestStop`, `Shutdown`, the join, and the lock released last.
+
+So the two screens never overlap, preparation finishes or stops before the SDK opens the storage, and the lock is held for the session.
+In dev mode there's no lock and no preparation, but the screen still runs, as intended.
+
+## The version check
+- `EATLEAD_SDK_MIN_PATCHES = 11`, with a comment listing what the 11 are.
+- `sdk-shared-2` (0.13.1.11, `REXGLUE_VERSION_STRING` 0.13.1.11-dev.gf0c1a4a) is accepted.
+- The old `sdk-shared` (0.13.1.1) is **refused** with the explanation.
+- `sdk_version_check_test.sh` passes against the new floor (11 and 12 refused for a copy needing 13, and so on).
+
+## The notices
+- `THIRD_PARTY_NOTICES.txt` now has FidelityFX CAS (© 2020 AMD) and FSR 1 (© 2021 AMD), each with the full MIT text (identical to the
+  SDK's `docs/licenses` copies). `THIRD_PARTY.md` lists them.
+- `release.ps1` ships `THIRD_PARTY_NOTICES.txt` as is.
+- **N1. Low:** the file is built by `release/make_notices.py`, whose `ENTRIES` has **no FidelityFX entries**. The two sections were added by
+  hand, so rerunning the script drops them silently.
+  - **Fix:** add the two entries (`sdk/docs/licenses/FidelityFX-CAS/LICENSE.txt` and `sdk/docs/licenses/FidelityFX-FSR/license.txt`) to
+    `ENTRIES`, and regenerate.
+  - The script also still labels the runtime "ReXGlue SDK v0.13.1".
+- Nothing else new needs a notice: stb_truetype comes through ImGui and stb, and xxHash and toml++ are listed.
+
+## New: a crash at exit on Vulkan when the hold creates stored pipelines (I1)
+Boots of this build on Vulkan (lavapipe), quitting by autoplay 5 s after the front end:
+
+| Launch | Runs | Result |
+|-|-|-|
+| cold (0 stored pipelines) | 1 | exit 0 |
+| **warm, hold on** (9-31 pipelines created while held) | **9** | **all exit 134:** `double free or corruption (!prev)`, SIGABRT on the main thread during teardown, in `librexgpu-xenos-vulkan` → lavapipe `free` |
+| warm, `precompile_hold_title=false` | 3 | exit 0 |
+| warm, debug Skip after 1 ms (hold released before creation) | 2 | exit 0 |
+| warm, `async_shader_compilation=false` | 2 | exit 134 |
+
+- **The same abort happens with the 202ead1-only libraries** (the precompile branch without FSR/CAS or the input fix), in 3 of 3 runs. So
+  it predates this integration: it comes from the pipeline-precompile branch's held creation on Vulkan.
+- The author's Windows D3D12 runs (3618 pipelines held, exit 0) suggest it's Vulkan-only.
+- **I missed it in the PR #14 review:** my shutdown runs all used a fresh cache, so nothing was ever created during the hold.
+- **Impact:** every warm start on Linux/Vulkan crashes when the game is closed, writing a crash report. Anything saved at exit after the
+  abort point is at risk. A Steam Deck (RADV) is the case that matters, and it's untested.
+- **Next:**
+  - Reproduce under ASan, or with `MALLOC_CHECK_=3`, on the SDK. The trigger is narrow: Vulkan, the title held, stored pipelines created
+    during the hold, then a normal exit.
+  - Until it's fixed, `precompile_hold_title` could default to on only for D3D12.
+  - My crash log is in the session scratchpad (`int2-evidence/warm-crash.txt`).
+
+## Verdict: integrate/sdk-pin-2 at 16bb9ff - **merge for Windows; not yet for a Linux/Vulkan build (I1)**
+- The SDK pin is exactly the three reviewed heads, nothing extra.
+- The merge resolutions are correct and complete, the startup order is right, and the version floor works both ways.
+- The notices are present (N1 is a small follow-up), and the launcher tests are 130/130.
+- **I1** is a reproducible abort at exit on Vulkan whenever the hold creates pipelines. It's older than this PR, but this PR is what pins
+  it and turns the hold on by default.
+  - Either fix it in the SDK before any Linux release, or make the hold default to on only for D3D12.
+  - Then check a warm start on a Steam Deck or another RADV machine.
