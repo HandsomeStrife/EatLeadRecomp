@@ -16,12 +16,15 @@
 #include "core/report.h"
 #include "core/uninstall.h"
 #include "core/paths.h"
+#include "core/shader_prep_job.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
+#include "shader_prep_dialog.h"
 #include "update_flow.h"
 #include "wizard_dialog.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <format>
 #include <future>
@@ -197,11 +200,76 @@ fs::path ShowPicker(rex::ui::IUISystem& ui, PickRequest request, const fs::path&
 }
 #endif
 
+/** What preparing the shader cache for this install reads and where it writes. */
+ShaderPrepPlan ShaderPlanFor(const ShaderCachePaths& paths, const InstallRecord& record) {
+  ShaderPrepPlan plan;
+  plan.paths = paths;
+  plan.kind = record.kind;
+  plan.game_path = record.game_path;
+  plan.game_manifest = record.manifest_id;
+#ifdef _WIN32
+  plan.backend = ShaderBackend::kD3D12;
+#else
+  plan.backend = ShaderBackend::kVulkan;
+#endif
+  return plan;
+}
+
+void LogShaderReport(const ShaderPrepReport& report) {
+  for (const std::string& line : report.log) REXLOG_INFO("launcher: {}", line);
+  if (report.state == PrepState::kFailed) REXLOG_WARN("launcher: shaders: preparing failed: {}", report.error);
+  REXLOG_INFO("launcher: shaders: {} ({} rebuilt, {} dropped, {} lists merged, {} refused, {} pipelines added)",
+              report.state == PrepState::kDone ? "prepared" : report.state == PrepState::kCancelled ? "skipped" : "not prepared",
+              report.shaders_rebuilt, report.shaders_dropped, report.lists_merged, report.lists_refused,
+              report.records_added);
+}
+
+/**
+ * Prepares the shader cache before the title when shaders.state says it was prepared from something
+ * else (an update, usually). Returns false when the player closed the window meanwhile.
+ */
+bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) {
+  if (!NeedsPreparation(plan)) return true;
+  REXLOG_INFO("launcher: shaders: the cache was prepared for another version; preparing it");
+  ShaderPrepJob job(plan);
+  job.Start();
+  ShaderPrepDialog dialog(job);
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::ScopeGuard listening = ui.AddEventListener(dialog);
+  std::optional<rex::ScopeGuard> shown;
+  const auto started = std::chrono::steady_clock::now();
+  bool closed = false;
+  while (!job.Finished()) {
+    if (!app.RunFrame()) {
+      closed = true;
+      break;
+    }
+    // Usually done before anyone would notice; the dialog shows only if it isn't.
+    if (!shown && std::chrono::steady_clock::now() - started >= std::chrono::seconds(1)) {
+      shown.emplace(ui.AddDialog(dialog));
+    }
+    if (dialog.TakeSkip()) break;
+  }
+  if (job.Finished()) {
+    LogShaderReport(job.Report());
+  } else {
+    job.Cancel();  // Skip or close: the job stops on its own and stamps nothing.
+    REXLOG_INFO("launcher: shaders: skipped; preparing again next start");
+  }
+  dialog.Close();
+  for (int frame = 0; shown && !closed && !dialog.Gone() && frame < 100 && app.RunFrame(); ++frame) {
+  }
+  shown.reset();
+  return !closed;
+}
+
 /** Runs the wizard until the player presses Play or closes it. Returns the record to launch. */
 std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPaths& paths,
                                        std::optional<InstallRecord> existing,
-                                       const HealthReport& health, bool verify) {
+                                       const HealthReport& health, bool verify,
+                                       WizardModel::ShaderPlanner shader_planner, bool* shaders_attempted) {
   WizardModel model(BuiltinManifest(), paths, existing, health);
+  model.SetShaderPlanner(std::move(shader_planner));
   if (verify && existing) {
     model.BeginVerify(*existing);
   } else {
@@ -292,6 +360,8 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
     }
   }
   auto lock = dialog.Lock();
+  *shaders_attempted = model.ShaderPrepAttempted();
+  if (model.ShaderPrepAttempted()) LogShaderReport(model.ShaderPrepResult());
   if (!model.Finished()) return std::nullopt;
   if (GetUpdaterSettings().check_on_startup.Get() != model.CheckForUpdates()) {
     (void)GetUpdaterSettings().check_on_startup.Set(rex::SettingLayer::kRuntime,
@@ -351,9 +421,22 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
   auto& game_root = app.GetTitleRuntime().GetTitlePaths().game_root;
   const bool dev_mode = game_root.GetLayer() > rex::SettingLayer::kTitle && !game_root.Get().empty();
   std::jthread health_timer;
+  // Held until the process ends: the SDK appends to the shader storage all through play, so another
+  // copy of the game mustn't prepare (rename over) those files meanwhile. The OS drops it on a crash.
+  ShaderCacheLock shader_lock;
   if (!dev_mode) {
     const LauncherPaths paths = CurrentPaths();
     if (RunStartupUpdates(app, paths, args)) return app.Shutdown();  // Restarted into another version.
+    // The SDK's own cache root: portable mode leaves it at the SDK default.
+    const ShaderCachePaths shader_paths = ShaderCachePathsFor(paths.exe_dir, REX_PATHS().cache_root.Get());
+    if (!shader_lock.TryLock(shader_paths.Lock())) {
+      REXLOG_WARN("launcher: shaders: another copy of the game is using the shader cache; not preparing it");
+    }
+    const auto shader_planner = [&](const InstallRecord& installed) -> std::optional<ShaderPrepPlan> {
+      if (!shader_lock.Held()) return std::nullopt;
+      return ShaderPlanFor(shader_paths, installed);
+    };
+    bool shaders_attempted = false;
     std::optional<InstallRecord> record;
     if (auto loaded = InstallRecord::Load(paths.InstallRecord())) {
       record = std::move(*loaded);
@@ -370,7 +453,7 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     if (wizard) {
       if (installer.run_wizard.Get()) ClearOneShot("installer.run_wizard");
       if (installer.verify_on_next_start.Get()) ClearOneShot("installer.verify_on_next_start");
-      record = RunWizard(app, paths, record, health, verify);
+      record = RunWizard(app, paths, record, health, verify, shader_planner, &shaders_attempted);
       SaveSettings();
       if (!record) return app.Shutdown();  // Closed without installing.
     }
@@ -378,6 +461,12 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
       REXLOG_ERROR("launcher: can't use {}: {}", PathToUtf8(record->game_path),
                    set.error().GetDescription());
       return app.Shutdown();
+    }
+    // After an update (or a skipped page last time). Not again straight after the wizard's page.
+    if (!shaders_attempted) {
+      if (const auto plan = shader_planner(*record); plan && !PrepareShadersAtStart(app, *plan)) {
+        return app.Shutdown();
+      }
     }
   }
   if (app.LaunchTitle()) {

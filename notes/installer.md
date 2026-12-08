@@ -1074,3 +1074,54 @@ corner of the game, or an unusual setting combination. Options:
     thread owns its shared state.
 - **Test:** a simulated picker that never creates a window. The player can quit, abandon and paste
   a path, and the late result is dropped. All 5 mutations of the rules were killed.
+
+### Preparing shaders: the wizard side (2026-12-08, branch feature/precompile-wizard)
+This builds the installer half of notes/precompile-interface.md (on `feature/precompile-interface`). Where this differs from that note, its
+"Open questions" W1-W11 say why. The SDK and the in-game "Optimising shaders" overlay belong to the shaders worker and aren't touched here.
+
+**What's in it:**
+- **`core/shader_state.*`**: `shaders.state` (TOML, atomic) with the `[prepared]` and `[warm]` stamps, plus the rules the overlay needs:
+  - `PreparedIsCurrent`
+  - `ColdReasonFor` / `ColdReasonText`, the §6 table, where the first rule to match wins
+  - `ShouldWriteWarm`, which writes only on `kDone`, and never when the SDK created nothing although the prepared cache had usable
+    pipelines for that path (W7)
+  - `SaveWarm`
+- **`core/shader_cache.*`**:
+  - the cache paths, from the SDK's own `cache_root`;
+  - the known pipeline storage formats: D3D12 `DXRT`/`DXRO` at 72-byte records, Vulkan at 68. The header version is big-endian;
+  - the `.xpso` merge: the union deduplicated, the player's records first. A player file in another format is set aside as `.old`, and a
+    shipped list in the wrong version or with unverifiable records is refused;
+  - the recipe reader (a proposed format, W1);
+  - the `.xsh` rebuild: hash-checked, keeping the player's shaders, and setting an old version aside;
+  - `ShippedListHash`;
+  - `ShaderCacheLock`, an OS lock that the game holds for its whole run.
+- **`core/shader_prep_job.*`**: `ShaderPrepJob`, shaped like `InstallJob`.
+  - Its thread is detached and its destructor only cancels, so nothing ever waits on it.
+  - Once cancelled it renames nothing more and writes no stamp.
+  - `NeedsPreparation` compares the stamp with the running exe, the shipped lists, the storage version and the disc.
+- **The `kPreparingShaders` page**, between Installing (or a verify, or "Install anyway") and Done.
+  - The launcher hands the model a planner, which returns no plan when another copy holds the lock, and then the page is skipped.
+  - The page shows a bar, Quit, and Skip after 10 s (`kShaderPrepSkipAfter`). Done shows its one-line summary.
+- **The start:** after an update (a stale `[prepared]`), `PrepareShadersAtStart` runs the same job before `LaunchTitle`. Its dialog appears
+  only after 1 s and offers Skip after 10 s. It doesn't run again right after the wizard's page, even if that page was skipped.
+- **Uninstall:** `setup.iss` now always deletes `%LOCALAPPDATA%\EatLeadRecomp\cache`.
+- **With no shipped lists** (every build so far), the page reads "Nothing to prepare." and moves on at once, and no `.xsh` is created.
+
+**Tests:** `tests/test_shaders.cpp` has 30 cases (109 launcher tests in all), among them:
+- each stamp input and each warm mismatch;
+- the warm rule;
+- the SDK header layout;
+- a bad record cut off;
+- union and dedupe;
+- an old-format file set aside as `.old`;
+- a wrong-version shipped list refused;
+- cancel commits nothing;
+- a `.tmp` left by a kill;
+- the recipe round trip;
+- hash-checked rebuilds (wrong offset, missing file, past the end, XEX, bad delta, unpatched VS);
+- the lock;
+- the job: stamps, nothing shipped, a damaged game, cancelled early and late, failure, and never waiting;
+- the page: after install, verify and Install anyway; skipped without a plan; Skip after a stall.
+
+**Mutation run:** 37 mutations of the guards (stamp inputs, cold reasons, the warm rule, merge refusals and set-aside, parse, rebuild
+hash and deltas, cancel before every commit, the lock, the job's failures and destructor, the page and Skip), and all 37 are caught.

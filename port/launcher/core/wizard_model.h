@@ -20,6 +20,7 @@
 #include "paths.h"
 #include "preflight.h"
 #include "probe.h"
+#include "shader_prep_job.h"
 
 namespace eatlead::launcher {
 
@@ -33,8 +34,12 @@ enum class WizardPage {
   kFailed,      ///< An error stopped the copy: Retry (resumes) or Back.
   kCancelled,   ///< Resume, Start over, or Back.
   kResume,      ///< At startup: an earlier copy didn't finish.
+  kPreparingShaders,  ///< After installing or verifying: rebuild the shader cache (a few seconds).
   kDone,        ///< Installed and verified: the update tick box and Play.
 };
+
+/** How long the shader page runs before it offers Skip, so a stalled read can't trap the player. */
+inline constexpr std::chrono::seconds kShaderPrepSkipAfter{10};
 
 /** Longest install folder accepted (see TargetProblem). */
 inline constexpr size_t kMaxTargetLength = 200;
@@ -167,6 +172,23 @@ class WizardModel {
   void Back();
   const InstallReport& Report() const { return report_; }
 
+  // Preparing shaders.
+  /**
+   * Gives the plan for preparing shaders for an install (or nothing, to go straight to Done: no
+   * shader cache lock, say). Without one the page is skipped.
+   */
+  using ShaderPlanner = std::function<std::optional<ShaderPrepPlan>(const InstallRecord&)>;
+  void SetShaderPlanner(ShaderPlanner planner) { shader_planner_ = std::move(planner); }
+  const ShaderPrepJob* ShaderPrep() const { return shader_prep_.get(); }
+  /** True once preparation ran (or was skipped) in this wizard: the start doesn't run it again. */
+  bool ShaderPrepAttempted() const { return shader_prep_attempted_; }
+  /** The page's one line about how it went, once it finished. */
+  const std::string& ShaderPrepSummary() const { return shader_summary_; }
+  const ShaderPrepReport& ShaderPrepResult() const { return shader_report_; }
+  bool CanSkipShaderPrep(std::chrono::steady_clock::time_point now) const;
+  /** Skip: leaves the job to stop on its own and goes to Done. Nothing is stamped. */
+  void SkipShaderPrep(std::chrono::steady_clock::time_point now);
+
   // Done.
   bool CheckForUpdates() const { return check_updates_; }
   void SetCheckForUpdates(bool on) { check_updates_ = on; }
@@ -179,6 +201,9 @@ class WizardModel {
   void SetPage(WizardPage page);
   void StartJob();
   void OnJobEnded();
+  /** The job finished well: prepare shaders, or go to Done. */
+  void JobSucceeded();
+  void EndShaderPrep(ShaderPrepReport report);
   std::string SourceStamp() const;
   void Reject(std::string headline, std::string detail);
   InstallRecord BuildRecord() const;
@@ -230,6 +255,13 @@ class WizardModel {
   mutable std::future<TargetStatus> status_job_;
   uint64_t generation_ = 0;
   bool repairing_ = false;
+
+  ShaderPlanner shader_planner_;
+  std::unique_ptr<ShaderPrepJob> shader_prep_;
+  std::chrono::steady_clock::time_point shader_prep_started_;
+  bool shader_prep_attempted_ = false;
+  std::string shader_summary_;
+  ShaderPrepReport shader_report_;
 
   bool check_updates_ = true;
   bool finished_ = false;
