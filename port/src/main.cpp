@@ -12,6 +12,7 @@
 #include <rex/setting.h>
 #include <rex/settings_registry.h>
 
+#include "eatlead_autoplay.h"
 #include "eatlead_cutscenes.h"
 #include "eatlead_focus.h"
 #include "eatlead_game_state.h"
@@ -109,17 +110,27 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::cutscenes::OnInit(GetUI());
     eatlead::load_waits::Install();
     eatlead::focus::Install(GetUI());
+    eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
     return {};
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     REX_TRY_VOID(TitleApp::OnTitleLaunch(title));
+    REX_TRY_VOID(eatlead::autoplay::OnTitleLaunch(title));
     return eatlead::quit::OnTitleLaunch(title);
+  }
+
+  // Closing the window, SIGINT and the script's own quit end the app without a title exit, so stop a
+  // waiting autoplay script here too, or its thread holds the shutdown open.
+  void OnShutdown() override {
+    eatlead::autoplay::Stop();
+    TitleApp::OnShutdown();
   }
 
   // Close straight away only when the player chose our quit item; anything else gets the stock
   // "Title exited" prompt.
   void OnTitleExit(rex::kernel::TitleExitReason reason) override {
+    eatlead::autoplay::Stop();
     if (eatlead::quit::ShouldCloseOnTitleExit(reason)) {
       rex::app::RequestShutdown(0);
       return;

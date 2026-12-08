@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <string>
+
 #include <rex/setting.h>
 
 namespace rex::gpu {
@@ -45,6 +47,10 @@ class EatleadSettings final : public rex::SettingOwner {
               "Pause when the window loses focus: opens the game's pause menu when you switch to "
               "another window during play (also when you click another monitor). Muting is the "
               "separate apu.mute_unfocused setting");
+  // Test harness, notes/autoplay.md. Off (and inert) when empty.
+  REX_SETTING(std::string, autoplay, "",
+              "Test harness: path of an autoplay script to run at launch (empty: off)",
+              rex::kLockedInGame);
 };
 
 EatleadSettings& Settings();
