@@ -126,3 +126,67 @@
   our memory untouched, on boot and through two level loads.
 - The art is original, and the suite passes 13/13.
 - P1 (put a level load in the suite) is the useful follow-up. P2-P4 are small.
+
+# Review: fix/prompts-switch at 8c2ed6f (2026-12-08)
+
+**Scope:**
+- `DeviceSwitch::Settle`: input now records a time and settles. `BuildFrame` and `PromptsWantKbm` call `Settle(NowMs())` under
+  `g_switch_mutex`.
+- three logic tests
+- a "key straight after a pad press" step in `prompts.txt`, with the suite's counts at 3 + 2
+
+**Method:**
+- Read the diff and every caller.
+- Ran 6 mutations of `kbm_logic_test` on a scratch export.
+- Built 8c2ed6f in my scratch clone (-j4) and ran `prompts_suite.sh` twice: **13/13 PASS both times.**
+- Everything scratch was deleted afterwards.
+
+## The checks
+**No oscillation.**
+- A switch goes only *toward the device used most recently* (`last_kbm > last_pad`, or the reverse, strictly), and only once the other
+  has been quiet for 250 ms. A tie keeps the current state.
+- With both devices in constant use, neither condition holds, so it stays put. To flip back, the other device has to become the most
+  recent and then stay quiet itself for 250 ms.
+
+**A held device keeps the prompts.**
+- **Keyboard:** held keys call `NoteKbmInput()` on every frame (`BuildFrame`).
+- **Pad:** a pad counts as in use on every poll while a button is down, a trigger is pulled or a stick is deflected past a quarter
+  (`IsPadActive`).
+- So the held device's timestamp keeps refreshing, and the other device can't win. The new `pad_held` test covers the pad side.
+- (Older behaviour, unchanged: a pad with stick drift past a quarter would keep the pad for good.)
+
+**No stuck state.**
+- `Settle` runs every input tick (`BuildFrame`, menus included) and every glyph tick (`PromptsWantKbm`). So a held-back switch
+  happens at most one frame after the 250 ms run out, even with no further input. That's the R flake the PR fixes.
+- The timestamps start at `INT64_MIN/2`, so a device never used can't look recent.
+
+**Thread safety.**
+- `OnKbmInput` (UI listener and `BuildFrame`), `OnPadInput` (the pad filter on the polling thread), `Settle` and `IsKbm` all run under
+  `g_switch_mutex`.
+- `NowMs` is `steady_clock`, the same clock on every thread.
+
+**The tests.**
+- The new tests catch the key-after-pad and pad-after-key cases, and the held pad.
+- **The suite** now checks 3 switches to ours and 2 back, including the step that failed before (R), and passes twice.
+
+## Mutation log (scratch export, `kbm_logic_test`, all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| S3 | `Settle` a no-op (the old behaviour) | KILLED |
+| S4 | no hysteresis | KILLED |
+| S5 | hysteresis 500 ms | KILLED |
+| S1 | no "keyboard is the most recent" check on the switch to the keyboard | **survived** |
+| S2 | no "pad is the most recent" check on the switch to the pad | **survived** |
+| S6 | a tie switches to the keyboard (`>=`) | survived (a same-millisecond edge, harmless) |
+
+**P6. Low/Medium (tests): the recency check isn't pinned.**
+- Without it (S1), a pad player who simply stops touching the pad for 250 ms flips to keyboard prompts without pressing a key. S2 is the
+  same the other way.
+- The code is right, but nothing would catch a regression.
+- **Fix:** a test where the pad is used, then nothing for 2 s, with `Settle` called every frame, and the prompts must stay on the pad. And
+  the mirror for the keyboard.
+
+### Verdict: fix/prompts-switch at 8c2ed6f - **merge**
+- No oscillation, a held device keeps the prompts, nothing can get stuck, it's thread-safe, and the suite passes 13/13 twice.
+- P6 is a small test addition and can follow.
