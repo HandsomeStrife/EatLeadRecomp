@@ -65,8 +65,8 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | 🤔 Being investigated |
-| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 🔨 In progress |
-| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | 🔨 Built and reviewed, being added |
+| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | ✅ Done |
+| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (its menu options arrive with PC Settings) |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |
 | **Ambient occlusion** | Subtle contact shadows in corners and under objects, which the original didn't have | 📋 Planned |
 | **Better bloom and lighting** | Modernised glow and colour handling | 📋 Planned |
