@@ -65,7 +65,7 @@ Xenia has had them since its 2022 presentation update; ReXGlue's presenter had o
   baseline too, at the moment `timeout` stops the game.
 - Not covered: the Khronos validation layer isn't installed here, and lavapipe is lenient.
 
-## Windows test (for the manager to schedule; nothing has been run on the PC)
+## Windows test (plan; results below)
 1. **Build.** Same procedure as depthbias.md, in its own folders, e.g. `D:\matt-hazard\wt-sdk-presenter`. Its version must come from git, as with the
    depth-bias copy, or build it from the stacked `eatlead/main` once merged. Install, remove its registry entry, then build the port against it
    with `-DCMAKE_PREFIX_PATH=<prefix> -DCMAKE_FIND_USE_PACKAGE_REGISTRY=OFF`.
@@ -85,3 +85,32 @@ Xenia has had them since its 2022 presentation update; ReXGlue's presenter had o
    Record fps against P1 (the effects cost under 0.2 ms at 1080p on a 4070S).
 3. **Pass:** P2-P5 look right with no D3D12 errors, and fps is unchanged within noise. Then stack the commit on `eatlead/main`, move the submodule pin,
    and add the four settings to the PC settings menu (plus `present_dither`).
+
+## Windows test: result (2026-12-08, Dan's PC): **pass**
+- **Build:** `D:\matt-hazard\wt-sdk-presenter` = fork `eatlead/main` (65a50da) + cherry-pick of `e8cc62c` (clean), describe `v0.13.1-2-ga3dd47c`,
+  registry entry removed. The commit changes no public headers, so `D:\matt-hazard\wt-fsr` is the autoplay test exe (`wt-d4`) with its 20 SDK
+  DLLs swapped; every log confirms `SDK build 0.13.1.2-dev.ga3dd47c`.
+- **Runs:** autoplay route (continue, level 1 alley, walk to the biohazard crates, 20 s fps window between markers, quit), fullscreen 1920x1080
+  (RTX 4070S, 60 Hz). Captures are `PrintWindow` after the presenter (the harness screenshot is pre-presenter), kept in the session scratchpad
+  (game content). One run per variant, each under the PC lock, all exited 0.
+
+| Run | Effect | Laplacian variance alley / crates | Look | fps window |
+|-|-|-|-|-|
+| P1 | 1x `bilinear` | 95 / 99 | soft 720p upscale | 59.8 |
+| P2 | 1x `fsr` | 230 / 376 | clearly sharper (mesh fence, shutter, crate edges), no halos, ringing, offset or corruption | 59.8 |
+| P3 | 1x `cas`, sharpness 0.5 | 88 / 145 | between P1 and P2 | 59.9 |
+| P4 | 2x `bilinear` | 296 / 257 | baseline for 2x | 59.9 |
+| P4 | 2x `fsr` (CAS downsample) | 289 / 361 | crates crisper, alley the same (frame content differs between runs) | 60.0 |
+| P6 | 1x `bilinear` + `gpu.d3d12.debug` | 56 / 83 | baseline under the debug layer | 57.1 |
+| P6 | 1x `fsr` + `gpu.d3d12.debug` | 258 / 375 | same as P2 | 60.0 |
+
+- **D3D12 debug layer (P6):** output captured with a DBWIN listener, filtered to the game's pid. FSR and bilinear give the identical 4 lines, all
+  `CREATERESOURCE_STATE_IGNORED` warnings for buffers at startup (SDK code, not the presenter). **No errors**, none from the intermediate textures,
+  barriers or RTV/SRV indices.
+- **Logs:** no presenter errors. The only `E` line, "indirect buffer failed to execute a packet", is at quit in every run, baseline included.
+- **fps:** vsync caps every variant at 60, so this shows no drops, not the effect's cost in ms.
+- The metric compares separate runs, so frame content differs slightly (the alley shot most); the crates crops line up and were compared by eye.
+- **Not covered:** P5 (two EASU passes at 4K needs a 4K screen or DSR, a system change not allowed on the PC; the Vulkan path was run at 4K on Linux),
+  and the live `present_effect` switch (needs the settings-menu entry; the per-paint rebuild was checked on Linux).
+- **Next (manager):** stack `e8cc62c` on `eatlead/main` (cherry-picks cleanly), move the submodule pin, add the settings to the PC settings menu,
+  and add FidelityFX CAS and FSR to the game's NOTICES.
