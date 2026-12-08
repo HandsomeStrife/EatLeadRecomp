@@ -46,6 +46,9 @@ constexpr std::pair<std::string_view, std::string_view> kTitleSettingDefaults[] 
     {"gpu.anisotropic_override", "5"},
     // Room for the resolution-scaled render-to-texture resolves.
     {"gpu.xenos.texture_cache_memory_limit_render_to_texture", "128"},
+    // Hold the title while its stored pipelines are created, behind the "Optimising shaders"
+    // screen (notes/precompile-interface.md).
+    {"gpu.xenos.precompile_hold_title", "true"},
 };
 
 /**
