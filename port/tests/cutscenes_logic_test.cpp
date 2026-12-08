@@ -42,15 +42,18 @@ struct Game {
   PollResult last;
 
   int64_t step = 16;     // ms a frame takes; a loaded machine makes it long and uneven
+  int polls_per_frame = 1;  // pad polls a frame: 0 is a stalled pad, more is a fast poller
 
   void Frame(uint16_t buttons = 0) {
     now += step;
     if (ticking) {
       m.OnWorldTick(now, enabled, paused, in_cutscene);
     }
-    last = m.OnPadPoll(now, enabled, in_cutscene, retail_skippable, movie, buttons);
-    if (last.inject & kB) {
-      ++b_polls;
+    for (int i = 0; i < polls_per_frame; ++i) {
+      last = m.OnPadPoll(now, enabled, in_cutscene, retail_skippable, movie, buttons);
+      if (last.inject & kB) {
+        ++b_polls;
+      }
     }
     forced = forced || m.ForceSkip(enabled);
   }
@@ -281,6 +284,83 @@ void TestSlowGameKeepsYSkip() {
   }
 }
 
+// Y in the pause menu, the menu closed: a skip is pending in the current cutscene.
+void YToPending(Game& g) {
+  g.Press(kStart);
+  g.paused = true;
+  g.Run(300);
+  g.Press(kY);
+  g.Run(64);
+  g.paused = false;
+  g.Frame();
+}
+
+// review-flow.md F1 (mutation G7): with the pad not read, the timeouts cannot run (they need pad
+// polls), so only the world tick's "cutscene ended" check stops a pending skip from carrying into
+// the next cutscene and skipping it without Y.
+void TestPendingDroppedAtCutsceneEndWithoutPolls() {
+  Game g;
+  g.Run(500);
+  YToPending(g);
+  Check(g.m.state() == SkipState::kSkipPending, "stalled pad: pending");
+  g.polls_per_frame = 0;  // the pad is not read: world ticks only
+  g.Run(2000);
+  g.in_cutscene = false;  // the cutscene ends before CinematicSkip ran
+  g.Run(1000);
+  g.in_cutscene = true;  // the next cutscene
+  g.Run(1000);
+  Check(!g.m.ForceSkip(true), "stalled pad: a pending skip does not carry into the next cutscene");
+  g.polls_per_frame = 1;  // pad reads resume
+  g.forced = false;
+  g.Run(4000);
+  Check(!g.forced && g.m.state() == SkipState::kIdle,
+        "stalled pad: the next cutscene is never forced once the pad is read again");
+}
+
+// review-flow.md F2 (mutations G2, G4): the timeouts need their time *and* their polls. A game
+// that polls the pad 4 times a frame reaches the poll counts in a quarter of the time; the menu and
+// the pending skip must still get their full 2 s and 3 s.
+void TestFastPollerKeepsFullTimeouts() {
+  Game g;
+  g.polls_per_frame = 4;
+  g.Run(500);
+  g.Press(kStart);
+  g.paused = true;
+  g.Run(300);
+  g.Press(kY);
+  g.Run(1500);  // 375 polls: past 120, but only 1.5 s
+  Check(g.m.state() == SkipState::kClosingMenu, "fast poller: the menu still has its 2 s");
+  g.paused = false;
+  g.Frame();
+  Check(g.m.state() == SkipState::kSkipPending, "fast poller: pending");
+  g.Run(2500);  // 625 polls: past 180, but only 2.5 s
+  Check(g.m.ForceSkip(true), "fast poller: the pending skip still has its 3 s");
+  g.Run(1000);
+  Check(g.m.state() == SkipState::kIdle, "fast poller: and gives up after them");
+}
+
+// review-flow.md F2 (mutation G5): the poll count starts at the state change. Polls from before Y
+// (a long cutscene at full speed) must not count, or a slow machine is back to wall-clock
+// timeouts and loses the Y skip.
+void TestPollsBeforeYDoNotCount() {
+  for (bool modal : {false, true}) {
+    Game g;
+    g.Run(10000);  // 625 polls at full speed, all before Y
+    g.step = 250;
+    g.Press(kStart);
+    if (modal) g.ticking = false; else g.paused = true;
+    g.Run(1000);
+    g.Press(kY);
+    g.Run(3000);  // slow: 12 polls in 3 s
+    Check(g.m.state() == SkipState::kClosingMenu,
+          modal ? "polls before Y: the modal menu is still closing" : "polls before Y: the menu is still closing");
+    if (modal) g.ticking = true; else g.paused = false;
+    g.Frame();
+    g.Run(4000);
+    Check(g.m.ForceSkip(true), "polls before Y: the skip is still pending on the slow machine");
+  }
+}
+
 // S3: the setting turned off mid-request must not leave anything armed.
 void TestSettingOffResets() {
   for (bool pending : {false, true}) {
@@ -407,6 +487,9 @@ int main() {
   TestYDuringHitchDoesNothing();
   TestStaleCloseTimesOut();
   TestSlowGameKeepsYSkip();
+  TestPendingDroppedAtCutsceneEndWithoutPolls();
+  TestFastPollerKeepsFullTimeouts();
+  TestPollsBeforeYDoNotCount();
   TestPendingTimesOut();
   TestSettingOffResets();
   TestSettingOffInModalMenu();
