@@ -100,6 +100,10 @@ set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_
 add_library(eatlead_common OBJECT ${EATLEAD_HOST_SOURCES})
 # toml++ (header only) for the PC Settings menu's config writes.
 target_include_directories(eatlead_common SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/tomlplusplus)
+# toml++ is header only: every file that includes it must see the same configuration, or the linker
+# mixes inline code built for different layouts (an exception-enabled settings menu next to the
+# launcher's TOML_EXCEPTIONS 0 corrupted warm.toml writes and aborted the game, notes/bugs.md I1).
+target_compile_definitions(eatlead_common PRIVATE TOML_EXCEPTIONS=0)
 rexglue_setup_host_library(eatlead_common)
 
 if (WIN32)

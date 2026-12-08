@@ -93,6 +93,8 @@ target_include_directories(eatlead_launcher_core
 target_include_directories(eatlead_launcher_core SYSTEM PRIVATE ${EATLEAD_THIRDPARTY}/xxhash
                            ${EATLEAD_THIRDPARTY}/tomlplusplus)
 target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher eatlead_miniz)
+# The same toml++ configuration in every file that includes it, here and in the port (port/CMakeLists.txt).
+target_compile_definitions(eatlead_launcher_core PRIVATE TOML_EXCEPTIONS=0)
 set_target_properties(eatlead_launcher_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (WIN32)
   target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32)
@@ -133,6 +135,7 @@ if (EATLEAD_LAUNCHER_STANDALONE)
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
   target_include_directories(eatlead-launcher-tests SYSTEM PRIVATE ${EATLEAD_THIRDPARTY}/tomlplusplus)
+  target_compile_definitions(eatlead-launcher-tests PRIVATE TOML_EXCEPTIONS=0)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)
   target_compile_definitions(eatlead-launcher-tests PRIVATE
                              EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")

@@ -22,7 +22,9 @@ lines, screenshots and quit (notes/autoplay.md). `port/tests/autoplay/example.tx
 It then runs the `*_test.sh` scripts. `sdk_version_check_test.sh` configures `port/CMakeLists.txt` against fake SDK
 prefixes and checks which SDK versions the build accepts (`port/cmake/EatleadSdkVersion.cmake`): the pinned base plus at
 least our patch count, nothing else unless `EATLEAD_ALLOW_UNPATCHED_SDK=ON`. It needs CMake 3.25+ (`CMAKE=<path>` if the
-one on `PATH` is older) and a C++ compiler.
+one on `PATH` is older) and a C++ compiler. `toml_config_test.sh` checks that every CMake target given the toml++ headers
+defines `TOML_EXCEPTIONS=0` and that no source file sets another mode: toml++ is header only, and two modes in one program
+corrupted its output and aborted the game (notes/bugs.md, I1).
 
 ## Headless game tests (Linux, about 5 minutes)
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
@@ -87,6 +89,13 @@ Drives `port/tests/autoplay/prompts.txt` (main menu: a key, a pad press, a key).
 ```
 port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
 ```
+
+```
+port/tests/headless/vulkan_exit_suite.sh    # R then W; needs a Vulkan device (a GPU, or Mesa's lavapipe)
+```
+Unlike the others this runs the real Vulkan driver, since the stored pipeline list only exists there. R boots on a fresh
+cache, which writes the list, and quits 5 s after the front end; W boots on the same cache, so the list is created at
+startup, and quits the same way. Both must exit 0; W must create the list, write `warm.toml` and log no abort (I1).
 
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
 running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a,70:lt/240"` presses pad
