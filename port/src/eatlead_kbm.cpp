@@ -772,6 +772,15 @@ void BuildFrame(u8* base, u32 ticks) {
   if (gameplay) {
     g_last_gameplay_ms = NowMs();
   }
+  // Debug: when the gate opens and shuts (a shut gate holding for half a second, so single quiet
+  // frames do not spam the log).
+  static bool s_logged_gameplay = false;
+  const bool gameplay_now = NowMs() - g_last_gameplay_ms < 500;
+  if (gameplay_now != s_logged_gameplay && g_settings.debug_log.Get()) {
+    s_logged_gameplay = gameplay_now;
+    REXLOG_INFO("eatlead_kbm: gameplay camera {}", gameplay_now ? "running: raw aim on"
+                                                                : "stopped: raw aim off");
+  }
   if (ShouldWriteCamera(frame.kbm_active, RawAim(), gameplay)) {
     ApplyRawAim(base, frame);
   } else if (frame.kbm_active && RawAim() && (frame.dx != 0.0f || frame.dy != 0.0f) &&
