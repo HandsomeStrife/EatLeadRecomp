@@ -144,7 +144,8 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
   rex::gpu::IGraphicsSystem& gpu = app.GetGraphics();
   const rex::gpu::ShaderStorageInfo storage = gpu.GetShaderStorageInfo();
   const fs::path cache_root = REX_PATHS().cache_root.Get();
-  if (storage.pipeline_storage_kind.empty() || cache_root.empty()) {
+  if (storage.pipeline_storage_kind.empty() || cache_root.empty() ||
+      SettingText("gpu.xenos.store_shaders") == "false") {
     REXLOG_INFO("precompile: no pipeline storage for this launch, nothing to show");
     return;
   }
