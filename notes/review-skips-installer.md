@@ -1197,3 +1197,124 @@ closing the window.**
 - **Still on the PC list, not merge blockers:**
   - the full GUI uninstall after a reboot, with its prompts;
   - making a refused `--delete-game-files` visible (Q9).
+
+# Review: PR #11, fix/updater-windows-tests at eef16f4 (2026-12-08)
+
+**Scope:**
+- `test::PinnedFile`
+- per-test exception isolation in `test_main.cpp`
+- the q1 and mid-swap tests moved onto the pin
+- the `nul` test listing the folder instead
+- notes
+
+**Method:**
+- `git diff` main...eef16f4 changes only `port/launcher/tests/*` and `notes/installer.md`, so **no updater code changed.**
+- Built the launcher tests from a scratch export (clang-20, Debug): 79/79 pass.
+- Ran 5 mutations plus two follow-ups. All restored, export deleted.
+- Dan's PC not touched.
+
+## The pin can't pass vacuously
+- **Linux:** the pin makes the folder read-only, then *proves* it held: creating a probe file in the folder must fail, and the file must
+  still exist.
+  - So root, or a filesystem that ignores permissions, gives `Pinned() == false`, and both tests `CHECK(pin.Pinned())`. That fails loudly,
+    never passes silently.
+  - M3 (the pin does nothing) and M4 (no permission change and no probe, reported as pinned) turn the mid-swap test red.
+- **Windows:** a handle opened with `FILE_SHARE_READ` only, so without `FILE_SHARE_DELETE`.
+  - Delete and rename both need DELETE access, which that share mode refuses. That includes the MSVC STL's POSIX-semantics `remove`, which
+    still opens the file with DELETE first.
+  - So a successful open is a real pin. I couldn't run this here. The author reports 79/79 on Dan's PC.
+- **The mid-swap test** now also checks that the pinned `new/helper.dll` comes back byte-identical, which proves the undo really ran.
+
+## Mutation log
+
+| # | Mutation | Result |
+|-|-|-|
+| M1 | "backup still there" refusal removed | KILLED, but the run segfaults (see W1) |
+| M2 | mid-swap abort skips the undo | KILLED (mid-swap test, clean summary) |
+| M3 | Linux pin does nothing | KILLED (mid-swap, 5 failures when run alone) |
+| M4 | pin claims success without pinning | KILLED |
+| M5 | a test throws | KILLED: reported as that test's failure, and the run continues to its summary |
+| W1a | q1's refusal message changed from "backup" to "xyzzy" | **survived**: the message check never runs |
+
+## Findings
+
+**W1. Medium (test quality): five checks of error messages are inverted.**
+- The pattern `CHECK(!x || x.error().find(...))` appears at `test_updater.cpp` lines 277, 400, 416, 512 and 592. It's older than this PR.
+- **When the test passes**, `!x` is true, so the message is never checked. W1a proves it: q1 still passes with "backup" removed from the
+  message.
+- **When the guard regresses**, `x` holds a value and `.error()` is undefined behaviour. In M1 it **segfaulted**, so the run ended with no
+  summary, which is exactly what this PR's exception isolation was meant to prevent. A crash isn't an exception.
+- **Fix:** `CHECK(!x.has_value() && x.error().find(...) != npos)`, or `if (!x) CHECK(...)` after the existing `CHECK(!x.has_value())`.
+  Then rerun W1a.
+
+**W2. Low: the "C:version.dll" listing check is empty on Windows.**
+- On Windows, `target / "C:version.dll"` is a drive-relative path. A stray write would land in drive C's current folder, not in `target`,
+  and could create a stream on a file named `C`.
+- So `!names(target).contains("C:version.dll")` can't see the bad case there. It's still meaningful on Linux.
+- **Fix:** also check `!names(target).contains("C")`, and that nothing new appeared in the test's working directory.
+
+## Verdict: PR #11 - **merge after W1**
+- No updater code changed. The pin is proven on Linux, so it can't pass vacuously, and it's sound on Windows.
+- The exception isolation works.
+- W1 is a small edit, but without it the updater's error-message checks prove nothing and a regression can crash the run. W2 can follow.
+
+# Review: PR #13, fix/uninstall-refused-visible at b50541a (2026-12-08)
+
+**Scope:** `b50541a`:
+- `DeleteOutcome` exit codes 0/10/11/12/13
+- `DeletePartialInstall` counts what's left
+- `install.toml` kept on a partial delete
+- the `setup.iss` message
+- 2 new tests
+
+**Method:**
+- Read every changed line.
+- Built the launcher tests from a scratch export (clang-20): 81/81 pass.
+- Added two throwaway probe tests (below) in the export only. The export was deleted afterwards.
+- Dan's PC not touched.
+
+## No path deletes more than before
+- `DeletePartialInstall` removes exactly the same paths as before: the manifest files and their `.partial`s (only inside the target), the
+  journal, the marker, then empty folders.
+- The new lambda only *counts* what is still there afterwards.
+- The one behaviour change deletes **less**: `install.toml` is kept when files are left.
+- The refusals (no record, not a copy, not our install) return before any delete, as before.
+
+## Every Inno Setup path after YES shows a message
+- After the YES, `Exec` either:
+  - fails to start: message with `SysErrorMessage`
+  - returns 10, 11, 12 or 13: a message for each
+  - returns anything else non-zero, a crash code included: "error N"
+  - returns 0: no message, correctly
+- `--delete-game-files` is handled before `app.Init` and before the update check, so no other start-up code can produce an exit code.
+- Paths where the player was **never asked** (silent uninstall, `kind` isn't copy, no `game_path`, no exe) show nothing, which is right:
+  nothing was promised.
+
+## Findings
+
+**U1. Medium: a file the program can't inspect counts as deleted, so the result is silent again.**
+- `fs::exists(fs::symlink_status(path, ec))` is false when `symlink_status` itself fails. So "can't tell" counts as "gone".
+- **Probe:** an install whose `Maps` folder has no permissions. The result was **exit 0, left 0, `install.toml` deleted**, while
+  `Maps/A.map` was still there.
+- The player said yes to deleting the files, sees no message, and the files stay. That's exactly what this PR is meant to stop.
+- On Windows, the same happens with a folder whose ACL refuses access.
+- **Fix:** count it as left unless the error says the file doesn't exist:
+  `const auto st = fs::symlink_status(path, ec); if (ec ? ec != std::errc::no_such_file_or_directory : fs::exists(st)) ++left;`
+- Add the probe as a test. It needs a non-root run, with a probe like `PinnedFile`'s.
+
+**U2. Low/Medium: after a partial delete, a retry is refused.**
+- The marker and journal are removed even when game files remain. A second `--delete-game-files` then finds a record but no marker, and
+  returns 12 ("doesn't look like one the game installed").
+- **Probe:** a partial delete, then the blocking program lets go, then a retry. The retry returned 12, not 0.
+- Keeping `install.toml` was meant to let the game find its leftovers, but nothing can delete them through the game any more.
+- **Fix:** remove the marker and journal last, and only when `left == 0`. Otherwise keep the marker. Add a test for the retry.
+
+**U3. Info:**
+- The "they are still in" text is right for codes 12 and 13.
+- For 11 (the player's own folder or image), the closing advice "You can delete them yourself" may push a player to delete their own
+  extracted copy. That code can't be reached from `setup.iss`, which asks only when `kind` is copy. A softer line would still be better.
+
+## Verdict: PR #13 - **merge after U1**
+- Nothing deletes more than before, and every Inno path after YES shows a message.
+- U1 is the one case where unknown still turns into a silent success, and it's a one-line fix.
+- U2 should go in with it.
