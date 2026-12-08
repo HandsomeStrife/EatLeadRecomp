@@ -364,12 +364,16 @@ Static RE replaced the per-tag plan above with something simpler that covers eve
   (the rect table is in `eatlead_glyph_sheet.h`). No map has another button sheet; `UI_ButtonBorder_*` is menu frame art.
 - **Texture format:** 32-bit, Xenos 2D tiled, texel bytes **B, A, R, G**; mips 256 / 128 / 64 / 32 at +0 / +0x40000 /
   +0x50000 / +0x54000, packed tail at +0x55000, block 0x56000 bytes, starting 0x60 after the record name.
-- **Runtime (`eatlead_glyphs.cpp`):** the original block is read from the disc at title launch (nothing from the game is
-  stored in the repo). Each frame (InputTick) an incremental scan of the physical views (0xA0000000, 0xE0000000, 4 KB steps,
-  16 MB a frame) looks for copies holding the original or our sheet; a fresh pass runs every ~10 s, and a copy that stops
-  matching is dropped and the scan restarts, so a level load that re-uploads or moves the texture is picked up. A copy is
-  written only when it holds exactly the game's sheet or exactly what we last wrote (`Classify`/`ShouldWrite`, tested).
-  Writes go through `GuestMemory::CopyTo`, so the GPU write watch on those pages invalidates the texture.
+- **Runtime (`eatlead_glyphs.cpp`):** the texture is found through the game's own asset table (`0x82420300`,
+  `u32[0x10000]` indexed by id & 0xFFFF, the object's name inline at +8): the object `ui_x360buttons` holds the texture
+  fetch constant (at +0x94 on the PC: `82000002 F7BBB086 001FE0FF ...`, i.e. tiled, 8:8:8:8 with an 8in32 swap, base
+  `0xF7BBB000` in the 0xE0000000 view, 256x256, mips at base + 0x40000). The fetch constant is read again once a second,
+  so a level load that moves the texture is followed. The original is taken from memory the first time it is seen
+  (nothing is read from the disc: the disc copy is stored in a different byte layout from the one in memory, which is
+  why a first version that searched memory for the disc bytes never matched). Texels in memory are A, B, G, R bytes.
+  A copy is written only when it holds exactly the game's sheet or exactly what we last wrote (`Classify`/`ShouldWrite`,
+  tested), re-checked (first and last 4 KB) right before the write. Writes go through `GuestMemory::CopyTo`, so the
+  GPU's write watch re-uploads the texture (seen working on the PC).
 - **The keyboard and mouse sheet (`eatlead_glyph_sheet.cpp`)** is drawn at runtime on a worker thread from the live
   bindings (`kbm::CurrentGlyphSet`, rebuilt when they change): keycaps (light face, dark outline, depth skirt, gloss), a
   mouse with the bound button lit for LMB/RMB/MMB, a wheel arrow for wheel bindings, one "WASD" cap for the left stick, a
@@ -379,8 +383,15 @@ Static RE replaced the per-tag plan above with something simpler that covers eve
 - **Switching:** follows the KBM device switch (`PromptsWantKbm`); `eatlead_kbm.prompt_icons=false` keeps pad prompts.
 - **Controller Layout screen:** a single pad picture, so it gets a keyboard and mouse controls panel (ImGui, no inputs,
   a system font) over the picture while it is shown in KBM mode. The screen is recognised by hooking
-  `gcDoUIShowDialog::Execute` 0x82259630 / `gcDoUIHideDialog::Execute` 0x82259258 (vtables 0x820137A0 / 0x820135C0) and
-  reading each op's own debug text (vtable slot 0x60) for "ControllerLayout". The panel dialog exists only while shown.
+  `gcDoUIShowDialog::Execute` 0x82259630 (vtable 0x820137A0) and reading each op's own debug text (vtable slot 0x60):
+  `<Initiator>.Show( DG_ControllerLayout`. Hide ops print no dialog name (`<Initiator>.Hide(`), so the panel closes on
+  B / BACK / START as the game sees them (keys merged) or on the next Show of another dialog. The panel dialog exists
+  only while shown. Reached in game through Pause > Options > Controller Layout (9th item).
+- **PC test (2026-12-08, autoplay):** tutorial cards and HUD hints show WASD, the mouse, SPACE and R in KBM mode and the
+  pad's glyphs after a pad press, and keys again after a checkpoint restart; menu prompts show [SPACE] Select and
+  [WASD] Adjust; the Controller Layout's own "Cover Actions" list shows E / SPACE / Q; the panel is drawn when the screen
+  opens and closes on BACK. The panel itself is an overlay, so the harness's screenshots (the game's frontbuffer) do not
+  show it; its drawing is confirmed by its log line.
 - Tests: `port/tests/glyph_sheet_test.cpp` (tiling, byte order, mips, tail kept, labels, sheet drawing, write guard),
   run by `port/tests/run_tests.sh`, which can also write a preview of the sheet.
 

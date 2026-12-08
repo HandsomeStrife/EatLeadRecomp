@@ -334,6 +334,10 @@ class LayoutPanel final : public rex::ui::DialogBase {
     if (!g_panel_wanted.load()) {
       return false;
     }
+    if (!logged_) {
+      logged_ = true;
+      REXLOG_INFO("eatlead_glyphs: keyboard and mouse controls panel shown");
+    }
     const float w = io.DisplaySize.x;
     const float h = io.DisplaySize.y;
     // Over the controller picture on the right of the Controller Layout screen.
@@ -375,6 +379,9 @@ class LayoutPanel final : public rex::ui::DialogBase {
     return true;
   }
   void OnClose() override { g_panel_added.store(false); }
+
+ private:
+  bool logged_ = false;
 };
 
 void UpdatePanel(bool want_kbm) {
