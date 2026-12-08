@@ -112,7 +112,8 @@ starts loading within the release gap of that press, which is why `wait_for` loo
 
 - **Dan's PC (Windows, D3D12, depth-bias SDK):** the example above, 0 failures; screenshots of the logos, title, main
   menu and level are correct (8:8:8:8, no endian swap, 1280x720 tiled; the frontbuffer address is in the 0xE0000000
-  view).
+  view). Correction (2026-12-08): red and blue were swapped. The frontbuffer is BGRA and its fetch constant reads it
+  through swizzle ZYX1 (dword 3 bits 1-12, logged with each screenshot); the decoder now applies the swizzle.
 - **Linux headless** (`xvfb-run`, `--gpu.driver=null --kernel.headless=true`, as in `notes/codegen.md`): waits, pad
   presses, both `wait_for`s (boot and the front end map), key, mouse move, click, screenshot and quit; exit 0,
   0 failures. With the null GPU the screenshot is written but holds no picture.
