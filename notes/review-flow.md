@@ -379,3 +379,123 @@ added.**
 | G7 | the world tick no longer drops a pending skip at the cutscene's end | survived | **KILLED** |
 
 ### Verdict: test/skip-gate-f1-f2 at a5b4949 - **merge**
+
+# Review: feature/resume-on-launch at dac828f (2026-12-08)
+
+**Scope:** `eatlead_resume_logic.h` (the walk), `eatlead_resume.cpp` (feeds, the save-op and load-map hooks, the pad filter, the
+save check), the setting, `main.cpp` wiring, `resume_logic_test.cpp`, `resume_suite.sh` and its four scripts, notes/savestate.md 3.1-3.2.
+
+**Method:**
+- Read every changed line, and the code it leans on: the pad filter chain order, `pad_inject`, `game_state` (pause, map opens),
+  `dialog_ops` (dedup, order), and the SDK's launch phase (where `OnTitleLaunch` runs relative to the shader hold).
+- 20 mutations of the walk on a scratch export of `resume_logic_test`.
+- Built dac828f in my scratch clone (-j4, the shared SDK install 306e250, a comment-only step past the f0c1a4a pin).
+- Unit tests: all pass. `resume_suite.sh` V O N C T B S with a seed copied from a flow G run: **24/24 PASS**, every run exit 0.
+- 9 extra headless runs (null GPU) on the same build: a key, a pad press and a stick push during the walk, a stick push on the load
+  prompt (both directions), a save with its profile file missing, and a damaged profile file.
+- Everything scratch (build, seed copies, logs) is deleted afterwards. No worktree touched, Dan's PC not touched.
+
+## The checks
+
+**Never stuck, and never into a new game: holds.**
+- Every press after the first waits for proof of the screen it lands on: `DG_MainMenu` before the first A, op 13 then op 3 before the
+  second, `DG_YesNo` before YES. Anything else ends the walk with nothing more pressed, and `End` clears a pending press.
+- **The op 14 stop, on the real game:** a seed with `Save1.sav` but its `Profile1` file removed passes the save check, reaches op 13,
+  then op 14, and the walk gives up there. No second A, no `DG_Difficulty`, no map load (run XNP).
+- **Wrong row:** a key Up on the main menu (the row above New wraps to Quit Game) and a key Down both cancel the walk before its A
+  (XQ, XK). With the cancel removed, the dialog checks still stop it: the quit `DG_YesNo` after the first A is "unexpected" (unit
+  test `after_first`, and the logic).
+- **NO instead of YES** (RL1 below) leaves the player on the main menu, not in New Game: the game just closes the prompt.
+- Every step has a timeout (60 s to the title, 8 s per step, 15 s after YES), and START is retried at most 3 times, only while the
+  title still holds the game. Measured boot to title headless: about 9 s.
+- After the walk ends, nothing in it presses again: `Tick` returns 0 in `kOff`, and a later map open doesn't restart it.
+
+**Damaged or missing saves.**
+- **No save:** "no save file", nothing registered beyond the log (N).
+- **A damaged save** (random bytes, or cut to 100 bytes): YES is taken, ops 6 and 1 run, nothing loads, the walk gives up after 15 s,
+  and A on the menu asks again (C, T). **The damaged save file is byte-identical afterwards** in both runs: the walk's path never
+  writes it.
+- **A damaged profile** (XCP): after the first A the game shows its own `DG_SystemUIHandler` message. The walk gives up ("not the load
+  prompt") and presses nothing. See RL4 for what the game did next.
+
+**Both bypasses: safe.**
+- Shift and BACK end the walk only before START, which is when they're documented to work (B, S). Any other pad button or key before
+  the title cancels it too.
+- **Keyboard input does cancel the walk.** kbm adds its pad filter in `kbm::Init`, before resume's in `OnTitleLaunch`, so keys merged
+  into user 0 are seen as the player's presses (XK, XQ: "cancelled" 18 ms and 8 ms after the key). A pad press cancels the same way (XP).
+
+**Timing.**
+- 1.5 s settle on each screen, and a step timeout counted from our own press. A lost press ends in a timeout, never a double press.
+  The only repeated press is START on the title, and a repeat that lands on the main menu is caught by the dialog checks.
+- The 60 s title timeout counts from `OnTitleLaunch`, which the SDK runs before the shader hold. Windows holds measured 1-3 s
+  (notes/shaders.md), so it has a wide margin. Starting the clock at the first world tick would remove the question entirely (Info).
+
+**No save or game-derived data committed.**
+- The diff is 14 text files. The suite takes its seed only from `EATLEAD_RESUME_SEED`, and builds the damaged copies under the test
+  output folder. `port/data/disc_445007EB.txt` (names and hashes only) is older and unchanged.
+- The notes name map files by their hash, which other notes already do. `Words()` dumps guest fields only into the debug log.
+
+**Thread safety.**
+- `g_flow` is under `g_mutex` from all four feeders: the world tick, dialog ops, the save-op hook (on whatever thread runs it), and
+  map opens on the file thread. Presses go out after the lock is released.
+- The pad filter keeps its state per pad, on the polling thread only, and hands over through atomics.
+- `dialog_ops::AddListener` dedups, so `OnDialogOp` added twice (debug log on, plus the setting on) runs once per op.
+
+## Mutation log (scratch export, `resume_logic_test`, all restored)
+
+16 of 20 killed: op 14 taken as op 3, any dialog as the load prompt, player input or the bypass ignored, unlimited START, the profile
+step ignoring dialogs, a front-end map or a map before YES counting, the save check ignored, no timeouts, START retried off the title,
+no title settle, no YES settle, no title timeout, op 13 not required.
+
+| # | Mutation | Result |
+|-|-|-|
+| M9 | save ops before our first A count | **survived** (RL2) |
+| M15 | no settle before the first A on the main menu | **survived** (RL2) |
+| M20 | a press before the title doesn't cancel | **survived** (RL2) |
+| M7 | the load step ignores other dialogs after YES | survived (harmless: nothing is pressed after YES anyway) |
+| M19 | the storage card on the load-prompt step gives up | survived (it only gives up sooner) |
+
+## Findings
+
+**RL1. Low/Medium: a stick push isn't seen as the player's input, so the walk can take NO on the load prompt.**
+- `PadFilter` counts new button edges only. A stick push left or right 0.8 s into the YES/NO prompt's 1.5 s settle moves the cursor
+  to NO, and the walk's A then answers NO (XYR, XYL, both directions):
+  - the game closes the prompt
+  - no ops 6 and 1, no map
+  - the player is on the main menu
+- After 15 s the log says "gave up: no map loaded after YES (a damaged save?)", which is wrong.
+- Outcome is safe (main menu, not New Game; the stick does not move the main menu's cursor in my runs). But "the player's own presses
+  cancel it" isn't true for the stick or triggers, and the walk then answers a prompt the player was changing.
+- **Fix:**
+  - Count a stick past a threshold (and the triggers) as player input, as kbm's `IsPadInUse` does.
+  - Add a suite run with a stick push on the prompt that must log "cancelled".
+  - Optionally, after YES: a prompt hide with no op 6 means "the prompt closed without loading", not a damaged save.
+
+**RL2. Low (tests and two small gaps): the op 14 stop isn't in the suite, and three guards survive mutation.**
+- **The op 14 stop isn't in the suite.** The central rule (never past op 14) is unit-tested, but on the real game it was only shown
+  by the author's one-off mutation. Run N never starts the walk.
+- **Fix, cheap:** a run with the seed's `Profile1` file deleted (my XNP). It must log "a new profile (save op 14)", with no
+  `DG_Difficulty` and no map load.
+- **M9:** save ops arriving on the profile step *before* our A are ignored, so they count as if they weren't there. Giving up is the
+  safer reading: they mean the game acted on the menu without us.
+- **The load step's settle:** a dialog other than `DG_YesNo` that appears in the 1.5 s before YES is ignored, and YES is then
+  pressed onto it. `OnDialog` in `kWaitLoad` should give up on it whether or not `pressed_` is set.
+- **Untested guards:** add a unit case each for M9, the menu settle (M15) and a press before the title (M20).
+
+**RL3. Info: the commit message says 25 checks; the suite has 24 (V4 O3 N3 C4 T4 B3 S3).**
+
+**RL4. Info: a damaged profile reaches the game's own corrupt-data message, and headless auto-answers it.**
+- In XCP, after the walk gave up, two `DG_SystemUIHandler` shows were answered by the headless kernel within 0.5 s. The game then ran
+  ops 11 and 14, rewrote `Profile1` and rewrote `Save1.sav` (146 bytes differ).
+- The walk pressed nothing there, and a manual Continue reaches the same message. On a desktop the player answers it.
+- Worth one look on Windows at what that message says and what its default is, before the setting is ever turned on by default.
+
+### Verdict: feature/resume-on-launch at dac828f - **merge**
+- The player can't be left in New Game or stuck by the walk:
+  - every press after the first is gated on the screen it lands on
+  - op 14 stops it on the real game
+  - every step times out
+  - a wrong row or NO leaves the main menu
+- Damaged saves stay byte-identical and land on a working menu. Both bypasses work, and keys and pad buttons cancel.
+- No save or game data is committed. The suite passes 24/24 and the unit tests pass.
+- RL1 (the stick doesn't cancel) and RL2 (put the op 14 run in the suite, close two small pre-press gaps) are the useful follow-ups.
