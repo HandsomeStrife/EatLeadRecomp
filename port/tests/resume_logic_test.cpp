@@ -244,6 +244,92 @@ void TestUnexpectedScreens() {
   Check(early_map.f.Running(), "a map before YES is pressed does not count");
 }
 
+// notes/review-flow.md RL1: sticks and triggers are the player's input too.
+void TestPlayerInput() {
+  PadSample rest, a, back, stick_small, stick_push, lt_light, lt_pull;
+  a.buttons = 0x1000;
+  back.buttons = 0x0020;
+  stick_small.lx = 6000;  // noise, a light touch
+  stick_push.lx = 26000;  // pushed: the prompt's cursor moves
+  lt_light.left_trigger = 20;
+  lt_pull.left_trigger = 200;
+  Check(IsPlayerInput(rest, a), "a button press is the player's");
+  Check(!IsPlayerInput(a, a), "a held button does not repeat");
+  Check(!IsPlayerInput(rest, back), "BACK is the bypass, not a cancel");
+  Check(IsPlayerInput(rest, stick_push), "a stick pushed past a quarter is the player's");
+  Check(!IsPlayerInput(rest, stick_small), "a resting stick's noise is not");
+  Check(!IsPlayerInput(stick_push, stick_push), "a stick held from before does not repeat");
+  Check(!IsPlayerInput(stick_push, rest), "letting the stick go is not");
+  PadSample right_stick;
+  right_stick.ry = -26000;
+  Check(IsPlayerInput(rest, right_stick), "the right stick too");
+  Check(IsPlayerInput(rest, lt_pull), "a trigger pulled past the threshold is the player's");
+  Check(!IsPlayerInput(rest, lt_light), "a trigger resting below it is not");
+}
+
+// Boot to the main menu showing, START pressed, the first A not pressed yet.
+void ToMenuShown(Boot& b) {
+  b.Run(2000);
+  b.title_up = true;
+  b.Run(1600);
+  b.title_up = false;
+  b.Run(500);
+  b.Dialog("CurrentUI.Show( DG_MainMenu ");
+}
+
+// notes/review-flow.md RL2: the guards that survived mutation (M9, M15, M20) and the load
+// prompt's settle.
+void TestBeforePresses() {
+  Boot early_ops;  // M9: save ops on the main menu before the walk's A
+  ToMenuShown(early_ops);
+  early_ops.Run(500);  // settling, A not pressed yet
+  early_ops.Op(13);
+  early_ops.Op(3);
+  early_ops.Run(20000);
+  Check(early_ops.presses.size() == 1 && !early_ops.f.Running() &&
+            early_ops.Logged("before the walk pressed"),
+        "save ops before the walk's A: it gives up and presses nothing on the menu");
+
+  Boot settle;  // M15: the first A waits for the main menu to settle
+  ToMenuShown(settle);
+  settle.Run(ResumeFlow::kSettleMs - 200);
+  Check(settle.presses.size() == 1, "no A while the main menu settles");
+  settle.Run(400);
+  Check(settle.presses.size() == 2 && settle.Last() == kA, "A once it has settled");
+
+  Boot before_title;  // M20: a press before the title cancels
+  before_title.Run(3000);
+  before_title.f.OnPlayerInput();
+  before_title.Take();
+  before_title.title_up = true;
+  before_title.Run(20000);
+  Check(before_title.presses.empty() && before_title.Logged("before the title"),
+        "a press before the title: nothing is pressed");
+
+  Boot over_prompt;  // a dialog over the load prompt before YES: YES would land on it
+  over_prompt.ToMenu();
+  over_prompt.Op(13);
+  over_prompt.Op(3);
+  over_prompt.Run(1600);
+  over_prompt.Dialog("FullscreenUI.Show( DG_YesNo, 2 handlers ");
+  over_prompt.Run(500);
+  over_prompt.Dialog("FullscreenUI.Show( DG_SystemUIHandler ");
+  over_prompt.Run(20000);
+  Check(over_prompt.presses.size() == 3 && !over_prompt.f.Running(),
+        "another dialog while the prompt settles: no YES");
+
+  Boot no_load;  // RL1's case: the prompt closed without loading (NO), not a damaged save
+  no_load.ToMenu();
+  no_load.Op(13);
+  no_load.Op(3);
+  no_load.Run(1600);
+  no_load.Dialog("FullscreenUI.Show( DG_YesNo, 2 handlers ");
+  no_load.Run(1600);
+  no_load.Run(ResumeFlow::kLoadTimeoutMs + 1000);
+  Check(no_load.Logged("closed without loading") && !no_load.Logged("damaged"),
+        "no op 6 after YES: logged as the prompt closing, not as a damaged save");
+}
+
 void TestTimeouts() {
   Boot no_title;
   no_title.Run(ResumeFlow::kTitleTimeoutMs + 1000);
@@ -278,6 +364,8 @@ int main() {
   TestDamagedSaveStaysOnMenu();
   TestUnexpectedScreens();
   TestTimeouts();
+  TestPlayerInput();
+  TestBeforePresses();
   if (g_failures == 0) {
     std::printf("resume_logic_test: all passed\n");
   }

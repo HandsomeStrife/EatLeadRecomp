@@ -2,7 +2,7 @@
 # Headless checks for "resume where you left off" (eatlead.resume_on_launch, notes/savestate.md
 # section 3). Needs the Linux Release build and the disc (see port/tests/README.md), and a seeded
 # user folder with a save in level 1: EATLEAD_RESUME_SEED (for example the user folder of a
-# flow_suite.sh G run, which saves in level 1). Usage: resume_suite.sh [V O N C T B S].
+# flow_suite.sh G run, which saves in level 1). Usage: resume_suite.sh [V O N C T P B S Y].
 # Exit code = failures.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
@@ -35,7 +35,7 @@ WALKED="eatlead_resume: (title up, pressing START|main menu up)"
 if [ -z "$seed" ] || ! find "$seed" -name 'Save*.sav' | grep -q .; then
   echo "EATLEAD_RESUME_SEED must name a user folder with a Save*.sav"; exit 1
 fi
-for run in ${*:-V O N C T B S}; do case $run in
+for run in ${*:-V O N C T P B S Y}; do case $run in
   # A save in level 1: the walk goes title, START, main menu, A, ops 13 and 3, A, YES, and the
   # saved level loads.
   V) EATLEAD_SEED_USER=$seed "$here/run_game.sh" V 200 $ON $LOG "--eatlead.autoplay=$scripts/resume_wait.txt"
@@ -62,6 +62,22 @@ for run in ${*:-V O N C T B S}; do case $run in
      check "and gives up when nothing loads" $run has "eatlead_resume: gave up: no map loaded after YES"
      no_level $run
      check "the main menu still answers (A asks again to load the save)" $run has "autoplay: finished, 0 failure\(s\)" ;;
+  # The save is there but the profile file is not (notes/review-flow.md RL2): the game treats it as a
+  # new profile (save op 14), whose next A would open New Game. The walk must stop there.
+  P) rm -rf "$out/P-seed"; cp -a "$seed" "$out/P-seed"
+     find "$out/P-seed" -name 'Profile1' -type f -delete
+     EATLEAD_SEED_USER=$out/P-seed "$here/run_game.sh" P 200 $ON $LOG "--eatlead.autoplay=$scripts/resume_wait.txt"
+     check "the walk reaches the first item" P has "eatlead_resume: main menu up"
+     check "and stops at op 14 (a new profile)" P has "eatlead_resume: gave up: a new profile \(save op 14\)"
+     check "New Game's difficulty screen never opens" P lacks "DG_Difficulty"
+     no_level P ;;
+  # A stick push on the load prompt (notes/review-flow.md RL1): the player's input, so the walk
+  # stops and never answers the prompt itself.
+  Y) EATLEAD_SEED_USER=$seed "$here/run_game.sh" Y 200 $ON $LOG "--eatlead.autoplay=$scripts/resume_stick.txt"
+     check "the walk reaches the load prompt" Y has "eatlead_resume: the load prompt is up"
+     check "a stick push cancels it" Y has "eatlead_resume: cancelled: the player pressed"
+     check "the walk never answers the prompt (no op 6)" Y lacks "save op [0-9A-F]+ op 6 "
+     no_level Y ;;
   # BACK or Shift held while the game starts: bypassed, nothing pressed.
   B) EATLEAD_SEED_USER=$seed "$here/run_game.sh" B 200 $ON $LOG "--eatlead.autoplay=$scripts/resume_back.txt"
      check "BACK at start-up bypasses" B has "eatlead_resume: bypassed"

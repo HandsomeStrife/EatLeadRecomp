@@ -64,7 +64,7 @@ port/tests/headless/autoplay_suite.sh       # all runs, or pass some of: S Q
 | Q | `wait 3`, `quit` | exit code 0 |
 
 ```
-port/tests/headless/resume_suite.sh         # all runs, or pass some of: V O N C T B S
+port/tests/headless/resume_suite.sh         # all runs, or pass some of: V O N C T P B S Y
 ```
 "Resume where you left off" (`eatlead.resume_on_launch`, notes/savestate.md 3). Needs `EATLEAD_RESUME_SEED`, a user folder
 with a level 1 save (the `user` folder of a `flow_suite.sh G` run has one). The scripts press nothing while the walk runs.
@@ -74,7 +74,9 @@ with a level 1 save (the `user` folder of a `flow_suite.sh G` run has one). The 
 | O | the seeded save, setting off | nothing pressed, no level loads |
 | N | no save, setting on | "no save file", nothing pressed, no new game |
 | C / T | the save damaged (random bytes / cut to 100 bytes) | YES is taken, nothing loads, the walk gives up, and the main menu still answers (A asks again to load the save) |
+| P | the seed without its profile file (a new profile, save op 14) | the walk stops at op 14: no New Game difficulty screen, no level loads |
 | B / S | BACK / Shift held from the start | bypassed, nothing pressed, no level loads |
+| Y | a stick push on the load prompt | the walk is cancelled and never answers the prompt (no op 6), no level loads |
 
 ```
 port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O

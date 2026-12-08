@@ -49,7 +49,7 @@ std::atomic<bool> g_running{false};  // a cheap check before taking the mutex
 // Pad filter (polling thread) -> game thread.
 std::atomic<uint32_t> g_back_held{0};  // a bit per pad
 std::atomic<bool> g_player_pressed{false};
-uint16_t g_previous_buttons[4] = {};
+PadSample g_previous[4] = {};
 
 int64_t NowMs() {
   using namespace std::chrono;
@@ -172,22 +172,25 @@ void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
   LogChange();
 }
 
-// BACK held on any pad, and presses that are not ours (ours go in after the filters).
+// BACK held on any pad, and the player's own input: buttons, sticks, triggers (IsPlayerInput).
+// The walk's own presses go in after the filters, so they never show here.
 void PadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   if (user >= 4 || !g_running.load(std::memory_order_relaxed)) {
     return;
   }
-  const uint16_t buttons = connected ? pad.buttons : 0;
-  const uint16_t pressed = static_cast<uint16_t>(buttons & ~g_previous_buttons[user]);
-  g_previous_buttons[user] = buttons;
-  if (buttons & ResumeFlow::kButtonBack) {
+  PadSample now;
+  if (connected) {
+    now = {pad.buttons, pad.left_trigger, pad.right_trigger, pad.lx, pad.ly, pad.rx, pad.ry};
+  }
+  if (now.buttons & ResumeFlow::kButtonBack) {
     g_back_held.fetch_or(1u << user);
   } else {
     g_back_held.fetch_and(~(1u << user));
   }
-  if (pressed & ~ResumeFlow::kButtonBack) {
+  if (IsPlayerInput(g_previous[user], now)) {
     g_player_pressed.store(true);
   }
+  g_previous[user] = now;
 }
 
 }  // namespace
