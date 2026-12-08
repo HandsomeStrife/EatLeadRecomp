@@ -31,15 +31,36 @@ rejects at merge. So this PR stacks on #6.
   and the gameplay 60 after a skip is set while it's still active.
 
 ### What the port does
-- **Mid hook at 0x82172A48** (the projection call, f1 = FOV) rescales that argument only. +0xDBC, the blends and every other reader keep
-  the game's value.
+- **Mid hook at the projection builder's entry, 0x8210E450** (r3 = the camera's projection, f1 = the FOV, lr = the caller) rescales the
+  FOV argument only. +0xDBC, the blends and every other reader keep the game's value. (Before the PR #7 review, V1, the hook sat on
+  one call site, 0x82172A48, so the builder's other callers bypassed it.)
+  - **Callers seen headless** (run V, `fov=90`, every build logged): the per-frame update (from 0x82172A4C) every frame;
+    **0x82135F38** (from 0x82136078), which rebuilds the main camera's projection at map changes (with 75) and builds dozens of
+    other projections (lights, shadows, other objects, from two threads); **0x821726D0**, op 1's own rebuild, never built the
+    main camera's projection in that run, zoom in and out included. The review's one-frame-60 scenario didn't occur headless, and
+    the hook now covers every path anyway.
+- **Only the main camera** (V2): scaling needs r3 == 0x825CF3B0 + 0x11C0 (0x825D0570), the camera op 1 sets. Every other
+  projection the builder makes is left alone, whatever the frame is doing.
 - **Mapping** (`eatlead_fov_logic.h`): `fov' = 2·atan(tan(fov/2)·tan(S/2)/tan(30°))`.
   - The gameplay 60 becomes the setting S exactly.
   - Zoom keeps the game's magnification relative to the base: 48 → 75.3 at S=90.
-- **Gate:** scale when in a level, **and** the game FOV is at most 60, **and** (the player camera ran this frame, **or** paused with no cutscene).
-  - The player camera is never wider than 60, so the cutscene's 70 on its first frame and the front end's 75 are never scaled.
+  - **From 60 to 70 the result fades from the mapping to the game's own value** (V3): the cutscene's 70 is never scaled, and a
+    blend between 70 and 60 (a cutscene handing back with a blend) moves smoothly instead of jumping at 60. Above 70 the game's
+    value is kept. Before, anything over 60.01 was left alone, so such a blend snapped to S on reaching 60.
+- **Gate:** scale when it's the main camera, **and** in a level, **and** (the player camera ran in the last 150 ms, **or** paused
+  with no cutscene).
+  - The player camera signal lags a cutscene's start by a few frames, and the cutscene sets its 70 first; the 60-70 band keeps
+    that frame unscaled.
   - The pause menu and tutorial popups keep the scaled view, so the background doesn't jump.
   - A cutscene (no player camera) keeps its own FOV, including when paused.
+  - Left as is: a cutscene shot with a lens under 60, in its first 150 ms before the player-camera signal lapses, is scaled. None
+    seen in level 1.
+- **Cost:** the builder runs dozens of times a frame. A first version read the full game state (map name under a mutex, the
+  checked cutscene read) on every call. Under a loaded host (load average about 50) that slowed the headless game enough that
+  the scripted press timings drifted: fov V's zoom and flow G's focus check failed, while the flow branch's build passed the same
+  check at the same load. Any projection that isn't the main camera's now returns at once; all suites pass again under that load.
+- **Threads** (V4): the builder runs on more than one guest thread, so `game_state`'s pause flag and player-camera time are
+  atomics now; the debug logging takes a lock.
 - **Setting:** `eatlead.fov` is i32, 50-110, default 60, applied live. Its description: "Field of view: the gameplay camera's horizontal FOV in
   degrees (60 is the original). Zoom keeps its magnification; cutscenes and menus keep theirs".
 - **HUD and crosshair:** the reticle is drawn at screen centre and the camera aims through the centre, so a wider FOV keeps it aligned.
@@ -49,25 +70,43 @@ rejects at merge. So this PR stacks on #6.
     so they should follow it.
 
 ### Tests
-- **Unit tests,** `port/tests/fov_logic_test.cpp`: the mapping (exact at 60/50/110, zoom magnification kept, order kept) and the gate.
-- **Headless,** `port/tests/headless/fov_suite.sh`, 9 checks, all PASS:
-  - run V (`fov=90`): front end 75 and cutscene 70 never scaled, gameplay 60 → 90, zoom 48 → 75.3, the pause menu keeps 90;
+- **Unit tests,** `port/tests/fov_logic_test.cpp`: the mapping (exact at 60/50/110, zoom magnification kept, order kept), the gate
+  (main camera only, level, player camera, pause, cutscene), and the 60-70 band (70 and 75 kept, the mapping continuous from 40 to
+  70 at S = 50, 90 and 110).
+- **Headless,** `port/tests/headless/fov_suite.sh`, 13 checks, all PASS:
+  - run V (`fov=90`, every main-camera build logged with `eatlead_debug.log_fov_every_call`): front end 75 and cutscene 70 never
+    scaled, gameplay 60 → 90, zoom 48 → 75.3, the per-frame update and 0x82135F38 both go through the hook, other projections left
+    alone, no gameplay build keeps 60 or 48 (zoom in and out included), the pause menu keeps 90;
   - run D (default): nothing scaled.
 - **Mutations, all KILLED:**
   - Unit tests:
-    - the value rule
+    - the value rule (before the band)
     - the level rule
     - the pause rule
     - pause during a cutscene
     - linear instead of tangent scaling
+    - no main-camera check (V2)
+    - the old hard threshold at 60, the band scaled throughout, the band left as the game's (V3)
   - Headless:
     - the value rule (the cutscene's first-frame 70 got scaled)
     - the pause rule
+    - every projection treated as the main camera's (V2): "other cameras are left alone" fails
+    - the hook back on the 0x82172A48 call site (V1): the coverage checks fail
+- **Not tested:** the atomics (V4). They change no behaviour.
 - **Windows (Dan's PC, 23:49-23:52, f735790, depth-bias SDK, shipping defaults, under `pc.lock`, game closed after each run):**
   - Runs `fov60` and `fov90`.
   - Logs as on Linux.
   - Screenshots (`hw/fov{60,90}-{1-gameplay,2-zoomed}.png` in the matt-hazard-fps scratchpad, not committed): clearly wider at 90,
     with the reticle centred.
+
+- **Windows zoom check for the PR #7 review (Dan's PC, 03:27-03:28 on 2026-12-08, run `fovzoom`, under `pc.lock`, game closed after):**
+  - `fov=90`, every main-camera build logged, LT pressed 9 times (holds from 0.2 s to 4 s, three quick taps).
+  - About 4,900 main-camera builds logged. Every gameplay one is scaled: 60 → 90 (1,746), 48 → 75.3 (582), and each blend step in
+    between (57.5 → 87.1 and so on). **Not one build in gameplay kept 60 or 48.** Cutscene 70 and front-end 75 kept.
+  - Builders seen: the per-frame update and 0x82135F38 (map changes, 75), as on Linux. 0x821726D0 never built the main camera's
+    projection.
+  - The PC's screen was locked, so the window never had focus and the screenshots show the desktop; the logs are unaffected (the
+    focus pause opened the pause menu once, which the script closed). The earlier fov60/fov90 screenshots stand.
 
 ### pad_inject
 - `eatlead_debug.pad_script` now takes `lt`/`rt` and holds, as `secs:button/polls`, so the tests can zoom.
