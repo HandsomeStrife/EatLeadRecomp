@@ -395,6 +395,42 @@ Static RE replaced the per-tag plan above with something simpler that covers eve
 - Tests: `port/tests/glyph_sheet_test.cpp` (tiling, byte order, mips, tail kept, labels, sheet drawing, write guard),
   run by `port/tests/run_unit_tests.sh` (`glyph_sheet_test --preview` writes a preview of the sheet).
 
+### 7.2c 2x sheet (feature/kbm-prompts, 2026-12-08)
+
+The 7.2b sheet was drawn at 256x256 into the game's own texture, so at 2x render scale our glyphs were scaled up as
+softly as the pad's. Now:
+
+- **A sheet of our own at 512x512** (`kHiResSize`), drawn at that size (strokes and gaps scaled with it, labels
+  rasterised at the full size), in guest **physical** memory the port allocates once (`GuestMemory::Allocate`,
+  `GuestHeap::kPhysical`, 0x155000 bytes) and never frees, since the fetch constant may point at it. Layout: tiled base
+  level (0x100000), then from the mip address the 256 / 128 / 64 / 32 levels at +0 / +0x40000 / +0x50000 / +0x54000;
+  no packed tail (the fetch constant stops at level 4). Texel bytes as the game's (A, B, G, R), so its format,
+  8in32 endian and ZYXW swizzle still apply. Sprites left as the pad's are the game's art scaled up (bilinear).
+- **The switch is the fetch constant, not the texels:** in keyboard and mouse mode the six dwords in the asset object
+  (`ui_x360buttons` + 0x94) are rewritten to `HiResFetch(game, our base)`: base, pitch 512, size 511x511, mip address
+  base + 0x100000, mip_max_level 4, packed_mips off; format, endian, swizzle, filters and the rest kept. For the pad the
+  game's six dwords go back. The game's texture is never written. The guard (`ClassifyHeader`): the dwords are only
+  rewritten when they hold exactly the game's (a valid 256x256 sheet fetch) or exactly ours; anything else drops the
+  location until the next lookup (once a second). Sprite UVs are normalised, so the game's sprite rects land on the 2x
+  sheet unchanged (seen on the PC).
+- **Bindings:** the sheet is rebuilt off-thread whenever `kbm::CurrentGlyphSet()` changes (checked every tick) and
+  written into our texture; the GPU's write watch re-uploads it.
+- **Debug:** `eatlead_kbm.debug_dump_prompts=<folder>` writes each built sheet, decoded back from the texture bytes, as
+  a PNG; with `debug_log` the drawn glyph set and each fetch constant switch are logged.
+- A second `ui_x360buttons` object (asset 00A2) exists briefly during boot; the lookup moves to asset 0111 within a
+  second (both on Linux and the PC).
+- **Tests:** `glyph_sheet_test` (512 tiling and mips, texel order, `HiResFetch` fields, `IsGameSheetFetch`, the header
+  guard, a 2x sprite has under 70% of the soft edge texels of a 1x one scaled up, labels at 2x; mutation-checked: 1x
+  scaled up, a guard that accepts anything, a wrong mip address, a sheet check without width / height / format all go
+  red). `port/tests/headless/prompts_suite.sh` (K R O, 13 checks, Linux headless with the autoplay harness: key ->
+  ours, pad -> the game's, key -> ours; rebound A=G and forward=I drawn; `prompt_icons=false` touches nothing;
+  removing the switch back to the pad's sheet goes red).
+- **PC (2026-12-08):** the pause menu and the restart prompt show [E] Resume / [SPACE] Select from the 512 sheet with
+  the right sprites (`eatlead_kbm.mode=kbm`). The desktop was at the Windows lock screen, so the game window could not
+  take focus (keys ignored, as designed) and a desktop capture would show the lock screen. The harness's screenshot is
+  the guest frontbuffer at 1280x720, so the 2x sharpness itself still wants a look at the presented frame on an
+  unlocked desktop.
+
 ### 7.3 Menus
 
 - **Keyboard:** works through the pad layer with no extra code. Arrows/WASD go to the d-pad (menu elements 36-39, with the

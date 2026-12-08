@@ -10,8 +10,8 @@ Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers t
 setting changes, hitches and hint rules from the feature/skips review. `autoplay_script_test.cpp` covers the autoplay
 script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
 (notes/autoplay.md). `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
-gameplay-camera gate, the zoom carry) and `glyph_sheet_test.cpp` the button-prompt sheet (tiling, texel order, mips,
-drawing, the write guard); it needs `imstb_truetype.h` from the SDK's ImGui (`EATLEAD_IMGUI_DIR`, default the
+gameplay-camera gate, the zoom carry) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
+texel order, the fetch constant and its guard, drawing at 2x and not scaled up, labels); it needs `imstb_truetype.h` from the SDK's ImGui (`EATLEAD_IMGUI_DIR`, default the
 submodule's `thirdparty/imgui`, or `<SDK prefix>/include`). A test that needs a port `.cpp` lists it on a
 `// test-sources:` line.
 
@@ -50,6 +50,16 @@ port/tests/headless/autoplay_suite.sh       # all runs, or pass some of: S Q
 |-|-|-|
 | S | a script waiting on `wait_for` for 10 minutes, SIGINT at 25 s | the game closes without being killed, the script is logged as stopped (review A1) |
 | Q | `wait 3`, `quit` | exit code 0 |
+
+```
+port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O
+```
+Drives `port/tests/autoplay/prompts.txt` (main menu: a key, a pad press, a key).
+| Run | What it boots | Checks |
+|-|-|-|
+| K | default bindings | the game's sheet is found, the port's 512x512 sheet is drawn from the bindings and allocated once, the sheet's fetch constant switches to it on a key, back to the game's on the pad, and to it again; the sheet as the GPU gets it is dumped (`eatlead_kbm.debug_dump_prompts`) at 512x512 |
+| R | A on G, forward on I | the sheet is drawn with the rebound keys and differs from K's |
+| O | `eatlead_kbm.prompt_icons=false` | the fetch constant is never changed, nothing is allocated |
 
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
 running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a"` presses pad

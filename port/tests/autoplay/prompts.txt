@@ -1,0 +1,24 @@
+# Keyboard and mouse button prompts (notes/kbm.md 7): on the main menu, a key switches the prompt
+# sheet's fetch constant to the port's 512x512 sheet, a pad press puts the game's back, a key
+# switches again. Needs --eatlead_kbm.debug_log=true for the fetch constant lines.
+# The sheet is found before the front end map loads.
+wait_for eatlead_glyphs: button sheet at 180
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 60
+wait 8
+press START
+wait 4
+marker main menu, keyboard
+key Down
+wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 20
+screenshot prompts_kbm
+marker pad
+press DOWN
+wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the game's sheet 10
+screenshot prompts_pad
+marker keyboard again
+key Up
+wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 10
+screenshot prompts_kbm2
+marker end
+wait 1
+quit
