@@ -21,6 +21,99 @@ ROV fixes the flicker, but it costs GPU time and its pipelines take ~1.9 s each 
   - An old exe reading a cache written by the new one creates a few unused pipelines, but nothing breaks.
 - **Cost:** only matching decal draws lose early-Z. Everything else compiles to byte-identical DXBC (checked below).
 
+## Windows A/B results (2026-12-07, Dan's PC, RTX 4070 SUPER)
+Built and run by the procedure below:
+- SDK `v0.13.1-1-g3b14071` in `D:\matt-hazard\wt-sdk-depthbias`, with its own prefix. Its registry entry was removed, and the registry lists only the main SDK.
+- Game: kbm port `05906d4` in `D:\matt-hazard\wt-db-port`.
+- Launched with `tmp\launch-db.ps1` through the `matt-hazard-db` task. All runs: 16x aniso, 60 fps, frame stats, Dan's saves.
+- Each run had a fresh cache root, seeded with the shared pipeline list for its path (`.aside-*` copies of earlier ones kept).
+
+| Run | Path | Scale | Fix | TOFU labels | Pipelines at start | Created in | Lazy creations later | fps median (min) |
+|-|-|-|-|-|-|-|-|-|
+| `rtvfix-1x` | RTV | 1x | on | **solid** (Dan) | 3573 | **331 ms** | 47 | 60 (29) |
+| `rtvfix-2x` | RTV | 2x | on | **solid** (Dan) | 3573 | **996 ms** | 41 | 60 (1) |
+| `rov-2x` | ROV | 2x | n/a | solid (as before) | 844 | 3910 ms | 0 | 60 (1) |
+| `rov-1x` | ROV | 1x | n/a | solid (as before) | 844 | 4149 ms | 0 | 59 (1) |
+| Earlier `scale2-rov` (fully cold driver cache) | ROV | 2x | n/a | solid | 836 | **56 000 ms** | – | 60 |
+
+- **The fix works.** The labels are solid on every facet at 1x and at 2x on the fast RTV path, matching ROV. The negative controls (`rtvoff-1x/2x`) were not run;
+  they weren't needed, because the RTV flicker without the fix was already established (graphics.md, Run A0).
+- **Black screen at start:** much shorter. RTV creates 4.2x as many pipelines (its blend state lives in the pipeline), but in under a second.
+- **Caveat on the compile times:** these are cold for the game's pipeline cache, not for the NVIDIA driver cache.
+  - The patched translator emits byte-identical DXBC for every non-decal pipeline, so most driver entries were warm. That's why ROV 2x took 3.9 s here against 56 s fully cold earlier.
+  - RTV 2x had probably never been compiled before, so its 996 ms is close to a true cold figure.
+  - Per pipeline that's 0.28 ms of wall-clock time (about 8 ms of thread time across the ~28 creation threads), against 67 ms wall-clock
+    (about 1.9 s of thread time) for the fully cold ROV 2x run.
+  - A fully cold A/B needs the driver cache disabled or cleared, which needs Dan's OK; it's not needed for the decision.
+- **The `fps 1` minimum** is the first stats sample, 2 s after launch, during startup pipeline creation (`frame_ms 0.00`). Every log, old and new, has it.
+  It is not a gameplay stall. The 32-36 fps stretch after it is the intro FMVs (30 fps video).
+- **Gameplay:** 60 fps median in every run, including RTV 2x.
+- **No new decal regressions reported** by Dan. The MSAA edge-speckle check (below) wasn't done as a deliberate close-up, so keep an eye on decal edges.
+
+### Shadow finding (not caused by this change)
+- Dan reported in `rtvfix-2x` that "some of the shadows on the items are very stark lines": a hard diagonal light/dark split across the red tub lids
+  (`notes/screens/rtvfix-2x-shadows.png`, local only).
+- **The same line is present in `rov-2x` and `rov-1x`** (Dan confirmed). So it's neither the depth-bias fix (ROV ignores it) nor the 2x scale.
+  It's either the original game's look or an inaccuracy shared by both Xenia render paths.
+- The fix can, in principle, apply to the VSM shadow-map draws. But it changes only the depth-test value, not the moments the shader writes, so it couldn't cause this. The A/B agrees.
+- Follow-up is in the visuals backlog (shaders.md, T2.4).
+
+### Recommended shipping defaults
+```toml
+# eatlead.toml (and the installer / settings-menu defaults)
+[gpu.d3d12]
+render_target_path = "rtv"
+[gpu.xenos]
+depth_bias_shader_offset = true   # the SDK branch default, set explicitly so it doesn't depend on the SDK build
+texture_cache_memory_limit_render_to_texture = 128
+[gpu]
+resolution_scale_x = 2
+resolution_scale_y = 2
+anisotropic_override = 5          # 16x
+[eatlead]
+fps = 60
+```
+- **Why RTV:**
+  - The same label fix as ROV.
+  - Pipelines create in about 1 s instead of up to ~56 s cold.
+  - Fixed-function blending instead of interlocked pixel shaders, which gives more GPU headroom for 2x/3x.
+- **2x:** supersampled 1080p, and it holds 60 fps on the 4070S. 3x is still unmeasured on RTV, so offer it as an option, not the default.
+- **Prerequisites:**
+  - Dan decides how the port consumes a patched SDK (fork or submodule) and merges `eatlead/depth-bias-shader-offset` into it.
+  - The installer ships the `rtv` pipeline list (installer.md §10), now built with this SDK.
+- **Keep ROV selectable** as a fallback setting, in case a decal the fix doesn't cover shows up later.
+
+### MSAA edge check (review D4: before shipping, not before merging)
+**Why it's owed:**
+- In the polygon-offset modes the shader writes one depth per pixel (pixel-rate `SV_Depth`). On an MSAA host render target that depth goes to every
+  covered sample, while the fixed-function bias it replaces was per sample.
+- On a sloped decal that relies mostly on the constant offset, a sample half a pixel from the centre can lose its depth test at triangle edges.
+  That would show as speckle or jaggies along the decal's edges, including the inner edges between a label's triangles.
+- Upstream ships the same mode off by default; we ship it on. The A/B only noted "no new decal regressions reported", not a deliberate close look.
+
+**Test step (Dan's PC, under the PC lock, one run at a time):**
+1. **Lock:** take `D:\matt-hazard\tmp\pc.lock` exclusively, as the overnight rules require. `launch-pre.ps1` shows how: `CreateNew`, write the worker
+   name and time, release it in `finally`.
+   - `launch-db.ps1` predates the rule and doesn't take the lock yet. Add the same block before using it, or run the variants through a
+     lock-taking launcher.
+2. **Builds:** the depth-bias build (`wt-db-port`), or the merged submodule build once PR #5 lands, whose built-in defaults are the same.
+3. **Runs, each from the same save at the level 1 TOFU shelf:**
+   - **E1:** `rtvfix-1x`, then **E2:** `rtvfix-2x`, both from the existing `launch-db.ps1` variants.
+   - **E0 (reference):** `rov-2x` (per-sample depth).
+4. **Shots:**
+   - The camera within about 1 m of the tub labels, at a grazing angle (around 60-75° to the facet normal), so the depth slope across a pixel is large.
+   - A still screenshot of each facet seam.
+   - A second set with the camera slowly orbiting, recorded with Win+Alt+R.
+   - Plus one sloped decal elsewhere, such as a floor sign or a bullet hole on a slanted surface.
+   - **Who drives:** Dan, or the matt-hazard-kbm autoplay harness once it lands. A script can walk to the shelf, set the camera, wait and screenshot
+     from the game's own frame.
+5. **Compare** E1/E2 against E0 at 200-400% zoom, on the label outlines and the facet seams:
+   - **Pass:** no speckle or broken edge pixels that E0 doesn't have.
+   - **Fail:** in the polygon-offset modes, force sample-rate shading on MSAA render targets. That means declaring
+     `SV_SampleIndex`, or the sample-rate input the translator already uses for float24, for those three modes when `msaa_samples != 1`.
+     Do not skip MSAA draws: that could disable the fix on the very labels it exists for.
+6. **Release** the lock and close the game. Record the result here and in review-sdk.md D4.
+
 ## Verified on Linux (headless)
 The D3D12 backend can't run or even build on Linux: the Linux game uses Vulkan, and the DXBC translator is compiled only into the D3D12 module.
 **So "pipelines are built" and "the modification is applied to the biased draws" can only be shown on Windows.** Here is everything short of that.
@@ -158,5 +251,12 @@ Dan's earlier 1x and 2x runs warmed both paths. The patched translator emits byt
 - **V1 fixes the labels but other decals regress:** keep the setting, but scope it narrower, or keep ROV for now.
 
 ## Cleanup after the test
-- Delete `D:\matt-hazard\tools\rexglue-sdk-depthbias`, `D:\matt-hazard\port-depthbias`, `run\cache-db-*` and `run\logs-depthbias` when done.
-- Confirm the registry key lists only the original SDK.
+The actual run used different paths from the plan above:
+- `D:\matt-hazard\wt-sdk-depthbias`: the SDK copy with git metadata (a shared clone of `tools\rexglue-sdk` plus a bundle of `3b14071`)
+- `D:\matt-hazard\wt-db-port`: the kbm port build
+- `D:\matt-hazard\tmp\depthbias*`: staging and logs, plus `tmp\launch-db.ps1`, `tmp\db-results.ps1`, `tmp\db-next.txt`
+- the scheduled task `matt-hazard-db`
+- `run\cache-db-*` (including `.aside-*`) and `run\logs\db-*`
+
+Keep them until the SDK branch is merged and the shipping build replaces them. Then delete them, and confirm the registry key lists only the original SDK
+(it did after the build: `041d7200…` → `tools\rexglue-sdk`).

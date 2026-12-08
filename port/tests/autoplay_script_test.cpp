@@ -1,5 +1,6 @@
 // Tests for port/src/eatlead_autoplay_script.{h,cpp}: parsing and the runner, with a fake backend
-// and a fake clock. Run with port/tests/run_tests.sh.
+// and a fake clock. Run with port/tests/run_unit_tests.sh.
+// test-sources: eatlead_autoplay_script.cpp
 
 #include "eatlead_autoplay_script.h"
 

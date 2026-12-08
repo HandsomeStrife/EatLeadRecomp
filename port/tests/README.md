@@ -1,0 +1,44 @@
+# Tests
+
+## Unit tests (no SDK, no game data, seconds)
+```
+port/tests/run_unit_tests.sh
+```
+Builds every `port/tests/*_test.cpp` against the header-only logic in `port/src` with `c++ -std=c++20` and runs it.
+Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers the cutscene skip state machine
+(`eatlead_cutscenes_logic.h`): START alone never forces the skip, Y in the pause menu does, and the timeouts,
+setting changes, hitches and hint rules from the feature/skips review. `autoplay_script_test.cpp` covers the autoplay
+script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
+(notes/autoplay.md). A test that needs a port `.cpp` lists it on a `// test-sources:` line.
+
+## Autoplay scripts (any build, Linux or Windows)
+`--eatlead.autoplay=<script>` drives the game from a text script with timed pad, key and mouse input, waits on log
+lines, screenshots and quit (notes/autoplay.md). `port/tests/autoplay/example.txt` boots into a level and walks.
+
+## Headless game tests (Linux, about 5 minutes)
+Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
+disc at `<repo>/game/disc` (or `EATLEAD_GAME_ROOT`). Logs go to `${EATLEAD_TEST_OUT:-/tmp/eatlead-tests}/<run>/all.log`.
+```
+port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E
+```
+| Run | What it boots | Checks |
+|-|-|-|
+| A | defaults, 100 s | the four intro movies are skipped, Attract still plays, hooks run |
+| B | `skip_intro=false` | the movies play; Legal (retail unskippable) is made skippable |
+| C | both settings off | retail behaviour |
+| D | new game into level 1 (synthetic pad: START, A x4, Intro skipped with A), then START and Y in the opening cutscene | START pauses without skipping, CinematicSkip's gate stays shut until Y, Y closes the menu and skips with the game's own skip |
+| E | same, Y without pausing | nothing happens |
+
+```
+port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P
+```
+| Run | What it boots | Checks |
+|-|-|-|
+| L | defaults, new game into level 1, focus loss faked at 36 s | LoadingMapMinTime patched, the new-game map loads in under 1.5 s, save messages not held, focus loss in the level presses START and the game pauses |
+| O | the three flow settings off | nothing patched, the load takes over 2 s, the 1 s save hold is back, no START |
+| F | front end, focus loss at 6 s | no START on the front end |
+| P | the player pauses first, then focus is lost | no extra START (it would unpause) |
+
+`run_game.sh <label> <seconds> [args]` boots one headless run. `--eatlead_debug.pad_script="5:start,9:a"` presses pad
+buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`). The level path timings assume a fresh
+user folder; `EATLEAD_SEED_USER` copies in an existing one.
