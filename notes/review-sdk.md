@@ -416,3 +416,89 @@ gives "No ReXGlue SDK at …" until the cache is deleted. The message says what 
 - D3 is documented as agreed.
 - D7 is a one-line hardening for the next SDK bump.
 - The decal-fix MSAA check (D4) still stands before shipping.
+
+# Review: feature/sdk-version-check at 9a28055 (D7) (2026-12-08)
+
+**Scope:**
+- `port/cmake/EatleadSdkVersion.cmake`, which holds the version rule
+- the check's wiring in `port/CMakeLists.txt`
+- `port/tests/sdk_version_check_test.sh`, plus its hook in `run_unit_tests.sh`
+- the README text
+
+**Method:**
+- Read every line, and the SDK's `cmake/rex_version.cmake` to see what versions it actually reports.
+- Ran the test on a scratch `git archive`, with CMake 3.31 (`tools/cmake-venv`) and with the system's 3.22.
+- Ran 8 mutations. The scratch export was deleted afterwards.
+
+## What I checked and found sound
+
+### Parsing: right for every version the SDK can report
+`rex_compute_version` emits four kinds of version. The rule handles each one:
+
+| SDK build | Reported version | Result |
+|-|-|-|
+| exact tag | `0.13.1` | refused as the plain release |
+| base plus N commits | `0.13.1.N-dev.gSHA` (the package file holds `0.13.1.N`) | accepted when N >= the minimum. The suffix is tolerated, because the regex isn't anchored at the end |
+| floor ahead of the tag | `0.14.0-dev.gSHA` | refused, other base |
+| no git | `0.13.0.0-dev.unknown` | refused, other base, and the message names this case |
+
+- A 4th part of `0` makes `if (CMAKE_MATCH_3)` false. That still gives 0 patches, which is correct.
+- `0.13.10` doesn't count as base 0.13.1, because the base is compared as a whole string.
+- Dan's Windows cherry-pick (`v0.13.1-2-ga3dd47c`) gives 0.13.1.2, which is accepted.
+
+### Error messages and override
+- **The error is plain English.** It names the prefix, the version it found, what the port needs and why it was refused (plain release, other
+  base, too few patches, or unreadable), what breaks without the patches, how to fix it, and the override.
+- **The override:** `-DEATLEAD_ALLOW_UNPATCHED_SDK=ON` turns the error into a warning that carries the same text, and the configure
+  continues.
+- **Dropping the version from `find_package`** is fine. The version file still loads and sets `rexglue_VERSION`, and the check explains a
+  wrong version better than `find_package` did.
+
+### The test
+- All 16 cases pass with CMake 3.31: 13 against the real rule, plus 3 against a copy that needs 2 more patches, which proves the count is
+  actually compared.
+- **Mutations:**
+
+| # | Mutation | Result |
+|-|-|-|
+| M1 | base not compared | KILLED |
+| M2 | `>=` becomes `>` | KILLED |
+| M3 | any patch count above 0 accepted | KILLED |
+| M4 | override ignored | KILLED |
+| M5 | check skipped | KILLED |
+| M6 | regex anchored at the end, so a suffix breaks parsing | KILLED |
+| M7 | 4th part ignored | KILLED |
+| M8 | override message logged as STATUS instead of WARNING | **survived** |
+
+## Findings
+
+**K1. Low/Medium: the unit suite now fails by default on any machine with CMake older than 3.25.**
+- That includes this server, whose `cmake` on PATH is 3.22.1.
+- The script prints "FAIL: cmake version 3.22.1, need 3.25+" and exits 1. `run_unit_tests.sh` counts that as a failing test, so the
+  header-only suite, which needs no SDK and no game data, goes red without a single test failing.
+- That is a guard firing on legitimate work: everyone either sets `CMAKE=` every time or learns to ignore a red suite.
+- **Fix:** without a suitable CMake, print `SKIP` and exit 0. Or, better, fall back to `<repo>/tools/cmake-venv/bin/cmake` when it exists,
+  and skip only if neither is found.
+
+**K2. Low: a patch count is not proof of which patches are in.**
+- The count says "N commits after the tag", not which commits they are. A side branch with the same number of commits passes the check.
+- **A real case in this repo:** the presenter branch built alone (`v0.13.1-1-ge8cc62c`) reports 0.13.1.1. It would be accepted although it
+  lacks the depth-bias fix this check exists to protect. (Its worktree install reports `0.13.1` only because it was configured before the
+  commit: the SDK fixes its version when CMake configures, not when it builds.)
+- This is the D7 design, and it closes D7's actual gap (any patch count was accepted), so it's not a blocker.
+- **If you want it exact:** `rexglueConfig.cmake` also sets `REXGLUE_VERSION_STRING` (`0.13.1.1-dev.g65a50da1`), which includes the SHA.
+  When the submodule is present, the port could check that the pinned commit is an ancestor of that SHA, with
+  `git -C third_party/rexglue-sdk merge-base --is-ancestor <pin> <sha>`, and fall back to the count rule otherwise.
+
+**K3. Info:**
+- **M8 survives:** the test classifies by text, not by severity. Grep for "CMake Warning" in the `warn` case.
+- **Test folder names:** they come out as `..-<version>`, because the folder name is taken from `$port`, which is `tests/..`. They are
+  hidden from `ls` but harmless. `basename "$(cd "$src" && pwd)"` fixes it.
+- **The README** tells whoever moves the pin to update both values. A one-line check in `scripts/build-sdk.*`, comparing
+  `git describe --tags` of the pin with the two values, would catch someone forgetting.
+
+## Verdict: **merge after K1**
+- The rule is right for every kind of version the SDK can report, and the message is clear.
+- The override works, and 7 of 8 mutations are killed.
+- **K1** needs to be fixed so the unit suite doesn't go red on machines with an older CMake.
+- K2 and K3 can follow.

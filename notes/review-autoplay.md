@@ -116,3 +116,77 @@ quit).
   also applies to the KBM branch, which merged this code.
 - **A2** is a parse-time cap.
 - **A3** can follow.
+
+# Re-review: PR #8, feature/autoplay at 69795b8 (2026-12-08)
+
+**Scope:**
+- `7522572`: the example script
+- `afde7c8`: the A1 and A2 fixes, the change to stop during `wait_for`, `autoplay_suite.sh` and the `run_game.sh` changes
+- `69795b8`: the frontbuffer swizzle
+
+**Method:**
+- Read every changed line, and the SDK's shutdown order (`App::Shutdown`, `RequestShutdown`).
+- Built feature/kbm at 1156adc in my scratch clone, with the submodule SDK, at -j4. It contains all of 69795b8.
+- Ran `autoplay_suite.sh` on that build, then again with the A1 fix removed.
+- Ran 8 unit mutations on a scratch export.
+- All builds, generated code and logs were deleted afterwards. No worktree was touched.
+
+## The fixes close the findings
+
+**A1: closed, and tested at runtime.**
+- `OnShutdown` calls `autoplay::Stop()` before `TitleApp::OnShutdown`.
+- `App::Shutdown` runs `OnShutdown` on the main thread, after the run loop. `RequestShutdown` only sets a flag. So the script's own `quit`
+  never reaches `Stop()` on the script thread, where `g_thread.reset()` would join itself.
+- `Stop()` can safely run twice: after a title exit, `g_thread` is already null.
+- **Results:**
+
+| Run | Result |
+|-|-|
+| S: SIGINT while `wait_for` waits 600 s | PASS: exit 124 after 26 s, logged "finished, 0 failure(s) (stopped)" |
+| Q: `wait 3`, `quit` | PASS: exit 0 |
+| S with `Stop()` removed from `OnShutdown` | **killed**: exit 137, 45 s, no "(stopped)" line. The test is real |
+
+**A2: closed.**
+- Durations over 3600 s are refused per line, for every command that takes one. 3600 itself is allowed.
+- This also removes the overflow-to-no-wait case, since 3600 s is far below where `llround` overflows.
+
+**The stop during `wait_for`:**
+- When the stop ends a wait, the run now ends as stopped, not as a timeout failure that goes on to the next command.
+- It returns without the final `SetPad({})`, like every other stop path. That's harmless at shutdown.
+
+**Frontbuffer swizzle:**
+- It's read from dword 3 bits 1-12: three bits per output, where 0-3 are X/Y/Z/W, 4 is 0 and 5 is 1. Values 6 and 7 are clamped to 1, and
+  `Describe` prints them as 1 too.
+- The order is right: R comes from bits 0-2.
+- The test fetch sets `num_format` in bit 0, which proves the shift.
+
+**`run_game.sh`:**
+- `timeout -k` makes it 124 after a SIGINT and 137 when the game had to be killed. `xvfb-run` passes the child's code through.
+- The 60 s default kill only shortens the hang case for the existing suites.
+
+## Mutation log (all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| U1 | no duration cap | KILLED |
+| U2 | cap refuses 3600 itself | KILLED |
+| U3 | stopped `wait_for` counted as a timeout | KILLED |
+| U4 | stopped `wait_for` goes on to the next line | KILLED |
+| U5 | swizzle ignored | KILLED |
+| U6 | swizzle read from bit 0 | KILLED |
+| U7 | constants 0 and 1 swapped | KILLED |
+| U8 | `Read()` passes `kSwizzleRgba` instead of `fb.swizzle` | **survived** |
+| R1 | `Stop()` removed from `OnShutdown` (headless S) | KILLED |
+
+## Findings
+
+**A5. Low: `Read()` isn't tested with a swizzled frontbuffer (U8).**
+- The decoder and the texel function are each tested, but not the wiring between them.
+- **Fix:** add one test that decodes a ZYXW fetch and reads a 1x1 BGRA red texel through `Read()`.
+
+**Still open from the first review (as agreed, can follow):** A3 (the readback restore changes the setting's layer) and A4 (regex cost).
+
+## Verdict: PR #8 at 69795b8 - **merge**
+- A1 and A2 are closed. A1 was proved at runtime, both ways.
+- The swizzle fix is correct.
+- 8 of 9 mutations are killed. A5 can follow.

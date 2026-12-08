@@ -302,3 +302,29 @@ frame_capture, **all pass**. 3 mutations of my own. Dan's PC not touched.
 - B1 and B2 are closed with tests that catch their mutations, and the move onto the shared pad
   chain keeps every injection path in its old order.
 - After the merge with main, run the skips and flow suites once.
+
+## Re-review: PR #3, feature/kbm at 1156adc (2026-12-08)
+
+**Scope:**
+- `a5c03ff` and `1156adc`: the merges of feature/autoplay, which bring in A1 (B8), A2 and the swizzle fix
+- `84e9528`: a debug log line for the camera gate
+
+**B8: closed.**
+- `OnShutdown` calls `autoplay::Stop()`, then `kbm::Shutdown()`, then `TitleApp::OnShutdown()`.
+- That order is right: the script stops injecting input before KBM tears down.
+- **Tested at runtime on this exact tip (1156adc):** the autoplay suite passes (S: SIGINT during a 600 s `wait_for` exits in 26 s; Q: exit 0).
+  With `Stop()` removed from this `OnShutdown`, S is killed at 45 s (exit 137).
+- See review-autoplay.md for the details and mutations.
+
+**The merges:**
+- The autoplay changes arrive unchanged.
+- `OnTitleExit` keeps `autoplay::Stop()`, and the unit tests all pass.
+- `glyph_sheet_test` needs the SDK's imgui folder, which a bare export doesn't have. That's expected.
+
+**`84e9528` (debug log): fine.**
+- It logs only when `debug_log` is on, and only on a change, with a 500 ms hold so quiet frames don't spam the log.
+- It writes a function-local static from `BuildFrame` only, which is one thread.
+- **Info:** the text "raw aim on/off" reports the camera gate, not whether raw aim actually applies. Raw aim also needs `RawAim()` and KBM
+  being active. "gameplay camera running/stopped" alone would be exact.
+
+### Verdict: PR #3 at 1156adc - **merge**
