@@ -1,13 +1,14 @@
 // eatlead - keyboard and mouse button prompts at run time. See eatlead_glyphs.h and notes/kbm.md 7.
 //
 // The game's button sprite sheet (UI_Buttons_X360) is a texture in guest physical memory. The port
-// finds it through the game's own asset table (the texture object "ui_x360buttons" and the texture
-// fetch constant inside it, which gives the texture's address, size and format), takes the original
-// from memory the first time it sees it, and keeps the texture holding the keyboard and mouse sheet
-// while those are in use, the original otherwise. The fetch constant is read again every second, so
-// a level load that moves or re-uploads the texture is followed. It only ever writes over memory
-// that holds exactly the game's sheet or exactly what it last wrote there. Writes go through
-// GuestMemory, so the GPU's write watch sees them and re-uploads the texture.
+// finds it through the game's own asset table: the texture object "ui_x360buttons" holds the
+// texture's fetch constant (address, size, format), which the game hands to the GPU when it draws
+// a prompt. The port takes the game's sheet from memory once, draws its keyboard and mouse sheet at
+// twice the size into guest physical memory of its own, and while keyboard and mouse are in use
+// points that fetch constant at it; for the pad it puts the game's words back. The game's texture
+// is never written. The fetch constant is only ever changed when it holds exactly the game's words
+// or exactly the port's, and it is read again every second, so a reload of the object is followed.
+// Writes go through GuestMemory, so the GPU's write watch sees a redrawn sheet.
 
 #include "eatlead_glyphs.h"
 
@@ -41,6 +42,7 @@
 #include <rex/ppc/recompiled_code.h>
 #include <rex/ui/ui_system.h>
 
+#include "eatlead_frame_capture.h"
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_kbm.h"
 #include "eatlead_pad.h"
@@ -54,19 +56,24 @@ constexpr u32 kAssetTable = 0x82420300;           // u32[0x10000]: index = id & 
 constexpr u32 kAssetCount = 0x10000;
 constexpr u32 kAssetNameOffset = 8;               // the object's name, inline
 constexpr u32 kAssetSearchBytes = 0x400;          // where to look for the fetch constant
-constexpr int kLookupFrames = 60;                 // read the fetch constant again once a second
+constexpr u32 kFetchBytes = 24;
+constexpr int kLookupFrames = 60;                 // find the fetch constant again once a second
 constexpr int kVerifyFrames = 15;
-
-struct Copy {
-  u32 address = 0;
-  std::shared_ptr<const std::vector<uint8_t>> written;  // what the port last wrote, or null
-};
 
 rex::kernel::GuestMemory* g_memory = nullptr;
 std::optional<rex::kernel::MemoryView> g_view;
-std::shared_ptr<const std::vector<uint8_t>> g_original;  // the game's sheet, from memory
 std::vector<uint8_t> g_font_ttf;
 bool g_ready = false;
+
+// The game's sheet, from memory, and the fetch constant that showed it.
+std::shared_ptr<const std::vector<uint8_t>> g_original;
+FetchWords g_game_words{};
+
+// The port's texture: guest physical memory, allocated once and kept (the fetch constant may point
+// at it), and what was last written there.
+u32 g_texture = 0;
+bool g_alloc_failed = false;
+std::shared_ptr<const std::vector<uint8_t>> g_texture_holds;
 
 // The keyboard and mouse texture, built off the game thread.
 std::mutex g_build_mutex;
@@ -76,7 +83,7 @@ const std::vector<uint8_t>* g_built_from = nullptr;
 bool g_building = false;
 
 // Game thread state.
-std::optional<Copy> g_copy;
+std::optional<u32> g_header;  // guest address of the sheet's fetch constant
 std::optional<u32> g_asset_index;
 int g_frame = 0;
 bool g_last_want = false;
@@ -97,9 +104,33 @@ std::span<const uint8_t> Readable(u32 address, u32 length) {
   return {reinterpret_cast<const uint8_t*>(span->data()), span->size()};
 }
 
-// The texture address from the sheet's asset object, or 0. A texture fetch constant: dword 0 type 2
-// (texture) and tiled, dword 1 format 6 (8:8:8:8) and the base address, dword 2 256 x 256.
-u32 SheetAddressIn(u32 object) {
+std::optional<FetchWords> ReadFetch(u32 address) {
+  const std::span<const uint8_t> bytes = Readable(address, kFetchBytes);
+  if (bytes.size() != kFetchBytes) {
+    return std::nullopt;
+  }
+  FetchWords w;
+  for (size_t i = 0; i < w.size(); ++i) {
+    w[i] = Be32(bytes.data() + i * 4);
+  }
+  return w;
+}
+
+bool WriteFetch(u32 address, const FetchWords& w) {
+  std::array<std::byte, kFetchBytes> bytes;
+  for (size_t i = 0; i < w.size(); ++i) {
+    const u32 be = __builtin_bswap32(w[i]);
+    std::memcpy(bytes.data() + i * 4, &be, 4);
+  }
+  return static_cast<bool>(g_memory->CopyTo(address, bytes));
+}
+
+FetchWords OurFetch() {
+  return g_texture ? HiResFetch(g_game_words, g_texture & 0x1FFFFFFFu) : FetchWords{};
+}
+
+// The fetch constant in the sheet's asset object (the game's or ours), or 0.
+u32 HeaderIn(u32 object) {
   const uint8_t* p = g_view->TryTranslateVirtual<const uint8_t*>(object);
   if (!p || !g_view->TryTranslateVirtual<const uint8_t*>(object + kAssetSearchBytes - 1)) {
     return 0;
@@ -109,26 +140,28 @@ u32 SheetAddressIn(u32 object) {
       std::memcmp(name, kSheetName, sizeof(kSheetName) - 1) != 0) {
     return 0;
   }
-  for (u32 off = 0; off + 12 <= kAssetSearchBytes; off += 4) {
-    const u32 w0 = Be32(p + off), w1 = Be32(p + off + 4), w2 = Be32(p + off + 8);
-    const bool texture = (w0 & 3) == 2 && (w0 >> 31) == 1 && (w1 & 0x3F) == 6;
-    const bool size = (w2 & 0x1FFF) == kSheetSize - 1 && ((w2 >> 13) & 0x1FFF) == kSheetSize - 1;
-    if (texture && size && (w1 & 0xFFFFF000u) != 0) {
-      return w1 & 0xFFFFF000u;
+  const FetchWords ours = OurFetch();
+  for (u32 off = 0; off + kFetchBytes <= kAssetSearchBytes; off += 4) {
+    FetchWords w;
+    for (size_t i = 0; i < w.size(); ++i) {
+      w[i] = Be32(p + off + i * 4);
+    }
+    if (IsGameSheetFetch(w) || (ours != FetchWords{} && w == ours)) {
+      return object + off;
     }
   }
   return 0;
 }
 
-// Where the sheet texture is now, through the asset table; 0 while it is not loaded.
-u32 LocateSheet() {
+// Where the sheet's fetch constant is now, through the asset table; 0 while it is not loaded.
+u32 LocateHeader() {
   const uint8_t* table = g_view->TryTranslateVirtual<const uint8_t*>(kAssetTable);
   if (!table || !g_view->TryTranslateVirtual<const uint8_t*>(kAssetTable + kAssetCount * 4 - 1)) {
     return 0;
   }
   if (g_asset_index) {
-    if (const u32 address = SheetAddressIn(Be32(table + *g_asset_index * 4))) {
-      return address;
+    if (const u32 header = HeaderIn(Be32(table + *g_asset_index * 4))) {
+      return header;
     }
     g_asset_index.reset();
   }
@@ -137,9 +170,9 @@ u32 LocateSheet() {
     if (object == 0) {
       continue;
     }
-    if (const u32 address = SheetAddressIn(object)) {
+    if (const u32 header = HeaderIn(object)) {
       g_asset_index = i;
-      return address;
+      return header;
     }
   }
   return 0;
@@ -191,6 +224,49 @@ std::vector<uint8_t> ReadHostFile(const std::filesystem::path& path) {
   return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), {});
 }
 
+std::string Describe(const GlyphSet& glyphs) {
+  static constexpr const char* kNames[] = {"A",  "X",  "B",  "Y",  "BACK", "START", "LS",
+                                           "RS", "LB", "RB", "RT", "LT",   "RIGHT", "LEFT",
+                                           "DOWN", "UP", "L3", "R3", "LEFT/RIGHT", "UP/DOWN"};
+  static_assert(std::size(kNames) == static_cast<size_t>(Sprite::kCount));
+  std::string text;
+  for (size_t i = 0; i < glyphs.size(); ++i) {
+    const Glyph& g = glyphs[i];
+    std::string what;
+    switch (g.kind) {
+      case Glyph::Kind::kKeep: what = "pad"; break;
+      case Glyph::Kind::kKey: what = g.labels[0]; break;
+      case Glyph::Kind::kMouse: what = std::format("mouse{}", g.mouse_button); break;
+      case Glyph::Kind::kWheel: what = g.wheel_sign > 0 ? "wheel+" : "wheel-"; break;
+      case Glyph::Kind::kTwoKeys: what = g.labels[0] + "+" + g.labels[1]; break;
+      case Glyph::Kind::kMoveKeys: what = g.labels[0] + g.labels[1] + g.labels[2] + g.labels[3]; break;
+      case Glyph::Kind::kMouseMove: what = "mousemove"; break;
+    }
+    text += std::format("{}{}={}", text.empty() ? "" : " ", kNames[i], what);
+  }
+  return text;
+}
+
+// Debug: the texture as the GPU gets it, decoded again and laid over grey, to <folder>/prompts-N.png.
+void DumpSheet(const std::filesystem::path& folder, const std::vector<uint8_t>& texture) {
+  static std::atomic<int> s_count{0};
+  const Image sheet = DecodeHiResBaseLevel(texture);
+  capture::Frame frame{static_cast<uint32_t>(sheet.width), static_cast<uint32_t>(sheet.height), 0,
+                       false, std::vector<uint8_t>(static_cast<size_t>(sheet.width) * sheet.height * 3)};
+  for (size_t i = 0, n = static_cast<size_t>(sheet.width) * sheet.height; i < n; ++i) {
+    const uint8_t* p = &sheet.rgba[i * 4];
+    for (int c = 0; c < 3; ++c) {
+      frame.rgb[i * 3 + c] = static_cast<uint8_t>((p[c] * p[3] + 80 * (255 - p[3]) + 127) / 255);
+    }
+  }
+  std::error_code ec;
+  std::filesystem::create_directories(folder, ec);
+  const auto path = folder / std::format("prompts-{}.png", ++s_count);
+  if (capture::WritePng(path, frame)) {
+    REXLOG_INFO("eatlead_glyphs: wrote {}", path.string());
+  }
+}
+
 void StartBuild(const GlyphSet& glyphs, std::shared_ptr<const std::vector<uint8_t>> original) {
   {
     std::lock_guard lock(g_build_mutex);
@@ -199,11 +275,18 @@ void StartBuild(const GlyphSet& glyphs, std::shared_ptr<const std::vector<uint8_
     }
     g_building = true;
   }
+  if (kbm::Settings().debug_log.Get()) {
+    REXLOG_INFO("eatlead_glyphs: drawing the keyboard and mouse sheet: {}", Describe(glyphs));
+  }
   // Pure CPU work on its own thread: no guest memory, so nothing to stop at exit.
-  std::thread([glyphs, original = std::move(original), ttf = g_font_ttf] {
+  std::thread([glyphs, original = std::move(original), ttf = g_font_ttf,
+               dump = kbm::Settings().debug_dump_prompts.Get()] {
     const Font font = ttf.empty() ? Font() : Font(ttf);
-    const Image sheet = BuildSheet(DecodeBaseLevel(*original), glyphs, font);
-    auto texture = std::make_shared<const std::vector<uint8_t>>(EncodeTexture(sheet, *original));
+    const Image sheet = BuildSheet(DecodeBaseLevel(*original), glyphs, font, kHiResScale);
+    auto texture = std::make_shared<const std::vector<uint8_t>>(EncodeHiResTexture(sheet));
+    if (!dump.empty()) {
+      DumpSheet(dump, *texture);
+    }
     std::lock_guard lock(g_build_mutex);
     g_kbm_texture = std::move(texture);
     g_built_for = glyphs;
@@ -224,99 +307,104 @@ std::shared_ptr<const std::vector<uint8_t>> CurrentKbmTexture(const GlyphSet& gl
   if (stale) {
     StartBuild(glyphs, g_original);
   }
-  return texture;
+  return stale ? nullptr : texture;
 }
 
-// Right before a write: the first and last 4 KB still hold what the full compare found.
-bool StillHolds(const Copy& copy, Content content) {
-  const std::vector<uint8_t>* expected =
-      content == Content::kOriginal ? g_original.get() : copy.written.get();
-  if (!expected) {
+// Our texture memory holds `texture`. False when there is none to hold it.
+bool Upload(const std::shared_ptr<const std::vector<uint8_t>>& texture) {
+  if (!g_texture && !g_alloc_failed) {
+    auto address = g_memory->Allocate(kHiResTextureBytes, 0x10000,
+                                      rex::kernel::GuestProtect::kReadWrite,
+                                      rex::kernel::GuestHeap::kPhysical);
+    if (!address) {
+      REXLOG_WARN("eatlead_glyphs: cannot allocate the keyboard and mouse sheet: {}",
+                  address.error().message);
+      g_alloc_failed = true;
+      return false;
+    }
+    g_texture = *address;
+    REXLOG_INFO("eatlead_glyphs: keyboard and mouse sheet ({}x{}) at {:08X}", kHiResSize,
+                kHiResSize, g_texture);
+  }
+  if (!g_texture) {
     return false;
   }
-  constexpr u32 kEdge = 0x1000;
-  const std::span<const uint8_t> head = Readable(copy.address, kEdge);
-  const std::span<const uint8_t> tail = Readable(copy.address + kReplacedBytes - kEdge, kEdge);
-  return head.size() == kEdge && tail.size() == kEdge &&
-         std::memcmp(head.data(), expected->data(), kEdge) == 0 &&
-         std::memcmp(tail.data(), expected->data() + kReplacedBytes - kEdge, kEdge) == 0;
+  if (g_texture_holds != texture) {
+    if (!g_memory->CopyTo(g_texture, std::as_bytes(std::span(*texture)))) {
+      REXLOG_WARN("eatlead_glyphs: cannot write the keyboard and mouse sheet");
+      return false;
+    }
+    g_texture_holds = texture;
+  }
+  return true;
 }
 
-// Keeps the texture holding `desired`; forgets it when it no longer holds the sheet.
-void Apply(const std::shared_ptr<const std::vector<uint8_t>>& desired) {
-  if (!g_copy || !desired) {
-    return;
+// Finds the sheet's fetch constant; takes the game's sheet the first time (and again when the
+// game's words change, a reload).
+void Track() {
+  const u32 header = LocateHeader();
+  if (g_header && *g_header != header) {
+    REXLOG_INFO("eatlead_glyphs: the button sheet moved from {:08X} to {:08X}", *g_header, header);
   }
-  Copy& copy = *g_copy;
-  const std::span<const uint8_t> current = Readable(copy.address, kReplacedBytes);
-  const Content content =
-      current.empty() ? Content::kOther
-                      : Classify(current, *g_original,
-                                 copy.written ? std::span<const uint8_t>(*copy.written)
-                                              : std::span<const uint8_t>());
-  if (content == Content::kOther) {
-    REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} no longer holds the sheet", copy.address);
-    g_copy.reset();
-    return;
-  }
-  if (!ShouldWrite(content, current, *desired)) {
-    return;
-  }
-  if (!StillHolds(copy, content)) {
-    REXLOG_INFO("eatlead_glyphs: the button sheet at {:08X} changed under us", copy.address);
-    g_copy.reset();
-    return;
-  }
-  auto written =
-      g_memory->CopyTo(copy.address, std::as_bytes(std::span(desired->data(), kReplacedBytes)));
-  if (!written) {
-    REXLOG_WARN("eatlead_glyphs: cannot write the sheet at {:08X}: {}", copy.address,
-                written.error().message);
-    g_copy.reset();
-    return;
-  }
-  copy.written = desired;
-}
-
-// Follows the texture through the asset table; takes the original the first time.
-void Track(const std::shared_ptr<const std::vector<uint8_t>>& kbm) {
-  const u32 address = LocateSheet();
-  if (g_copy && g_copy->address == address) {
-    return;
-  }
-  if (g_copy) {
-    REXLOG_INFO("eatlead_glyphs: the button sheet moved from {:08X} to {:08X}", g_copy->address,
-                address);
-    g_copy.reset();
-  }
-  if (address == 0) {
+  if (header == 0) {
+    g_header.reset();
     if (!g_logged_missing) {
       g_logged_missing = true;
       REXLOG_INFO("eatlead_glyphs: the button sheet is not loaded yet");
     }
     return;
   }
-  const std::span<const uint8_t> current = Readable(address, kTextureBytes);
-  if (current.empty()) {
+  const std::optional<FetchWords> words = ReadFetch(header);
+  if (!words) {
+    g_header.reset();
     return;
   }
-  Copy copy{address, nullptr};
-  if (kbm && Classify(current, g_original ? *g_original : std::vector<uint8_t>(), *kbm) ==
-                 Content::kWritten) {
-    copy.written = kbm;  // ours from before (the address changed back)
-  } else if (!g_original || Classify(current, *g_original, {}) != Content::kOriginal) {
-    // The game's sheet, first seen (or reloaded with other bytes): it becomes the original.
-    std::vector<uint8_t> texture(current.begin(), current.end());
-    if (!LooksLikeTheSheet(texture)) {
-      REXLOG_WARN("eatlead_glyphs: the texture at {:08X} does not look like the button sheet",
-                  address);
+  if (IsGameSheetFetch(*words) && (*words != g_game_words || !g_original)) {
+    const u32 base = (*words)[1] & 0xFFFFF000u;
+    const std::span<const uint8_t> texture = Readable(base, kTextureBytes);
+    std::vector<uint8_t> copy(texture.begin(), texture.end());
+    if (copy.size() != kTextureBytes || !LooksLikeTheSheet(copy)) {
+      REXLOG_WARN("eatlead_glyphs: the texture at {:08X} does not look like the button sheet", base);
+      g_header.reset();
       return;
     }
-    g_original = std::make_shared<const std::vector<uint8_t>>(std::move(texture));
+    g_game_words = *words;
+    g_original = std::make_shared<const std::vector<uint8_t>>(std::move(copy));
   }
-  g_copy = copy;
-  REXLOG_INFO("eatlead_glyphs: button sheet at {:08X} (asset {:04X})", address,
-              g_asset_index.value_or(0));
+  if (g_header != header) {
+    g_header = header;
+    REXLOG_INFO("eatlead_glyphs: button sheet at {:08X}, fetch constant at {:08X} (asset {:04X})",
+                g_game_words[1] & 0xFFFFF000u, header, g_asset_index.value_or(0));
+  }
+}
+
+// Points the fetch constant at our sheet (want) or the game's; only over one of the two.
+void Apply(bool want, const std::shared_ptr<const std::vector<uint8_t>>& kbm_texture) {
+  if (!g_header) {
+    return;
+  }
+  const std::optional<FetchWords> current = ReadFetch(*g_header);
+  const FetchWords ours = OurFetch();
+  const Header state = current ? ClassifyHeader(*current, g_game_words, ours) : Header::kOther;
+  if (state == Header::kOther) {
+    REXLOG_INFO("eatlead_glyphs: the fetch constant at {:08X} no longer holds the sheet", *g_header);
+    g_header.reset();
+    return;
+  }
+  const bool to_ours = want && kbm_texture && Upload(kbm_texture) && state == Header::kGame;
+  const bool to_game = !want && state == Header::kOurs;
+  if (!to_ours && !to_game) {
+    return;
+  }
+  if (!WriteFetch(*g_header, to_ours ? OurFetch() : g_game_words)) {
+    REXLOG_WARN("eatlead_glyphs: cannot write the fetch constant at {:08X}", *g_header);
+    g_header.reset();
+    return;
+  }
+  if (kbm::Settings().debug_log.Get()) {
+    REXLOG_INFO("eatlead_glyphs: fetch constant at {:08X} now shows {}", *g_header,
+                to_ours ? "the keyboard and mouse sheet" : "the game's sheet");
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -509,26 +597,25 @@ void Tick() {
   UpdatePanel(want);
   const bool changed = want != g_last_want;
 
-  // Nothing to do while prompts stay on the pad and nothing of ours is in memory.
-  if (!want && !(g_copy && g_copy->written)) {
+  // Nothing to do while prompts stay on the pad and the game's sheet is showing.
+  if (!want && !changed && g_frame % kLookupFrames != 0) {
     g_last_want = want;
     return;
   }
+  if (changed || g_frame % kLookupFrames == 0) {
+    Track();
+  }
   std::shared_ptr<const std::vector<uint8_t>> kbm_texture;
-  if (g_original) {
+  if (want && g_original) {
     kbm_texture = CurrentKbmTexture(kbm::CurrentGlyphSet());
   }
-  if (changed || g_frame % kLookupFrames == 0 || !g_copy) {
-    if (changed || g_frame % kLookupFrames == 0) {
-      Track(kbm_texture);
-    }
-  }
-  if (g_copy && (changed || g_frame % kVerifyFrames == 0)) {
-    Apply(want ? kbm_texture : g_original);
+  const bool new_sheet = want && kbm_texture && kbm_texture != g_texture_holds;
+  if (g_header && (changed || g_frame % kVerifyFrames == 0 || new_sheet)) {
+    Apply(want, kbm_texture);
   }
   if (changed) {
     REXLOG_INFO("eatlead_glyphs: prompts show {}{}", want ? "keyboard and mouse" : "the pad",
-                g_copy ? "" : " (sheet not found yet)");
+                g_header ? "" : " (sheet not found yet)");
   }
   g_last_want = want;
 }

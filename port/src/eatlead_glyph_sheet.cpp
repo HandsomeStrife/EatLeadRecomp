@@ -124,45 +124,53 @@ Image DecodeBaseLevel(std::span<const uint8_t> texture) {
   return DecodeLevel(texture.first(std::min<size_t>(texture.size(), kBaseLevelBytes)), kSheetSize);
 }
 
-std::vector<uint8_t> EncodeTexture(const Image& sheet, std::span<const uint8_t> original) {
-  std::vector<uint8_t> out(original.begin(), original.end());
-  out.resize(std::max<size_t>(out.size(), kTextureBytes));
+std::vector<uint8_t> EncodeHiResTexture(const Image& sheet) {
+  std::vector<uint8_t> out(kHiResTextureBytes, 0);
+  EncodeLevel(sheet, std::span<uint8_t>(out).first(kHiResBaseBytes));
   Image level = sheet;
-  for (size_t i = 0; i < std::size(kMipSizes); ++i) {
-    if (i > 0) {
-      level = HalfSize(level);
-    }
-    const uint32_t start = kMipOffsets[i];
-    const uint32_t end = i + 1 < std::size(kMipOffsets) ? kMipOffsets[i + 1] : 0x55000;
+  for (size_t i = 0; i < std::size(kHiResMipOffsets); ++i) {
+    level = HalfSize(level);
+    const uint32_t start = kHiResBaseBytes + kHiResMipOffsets[i];
+    const uint32_t end = kHiResBaseBytes + (i + 1 < std::size(kHiResMipOffsets)
+                                                ? kHiResMipOffsets[i + 1]
+                                                : kHiResMipBytes);
     EncodeLevel(level, std::span<uint8_t>(out).subspan(start, end - start));
   }
   return out;
 }
 
-namespace {
-
-bool SameReplaced(std::span<const uint8_t> a, std::span<const uint8_t> b) {
-  return a.size() >= kReplacedBytes && b.size() >= kReplacedBytes &&
-         std::memcmp(a.data(), b.data(), kReplacedBytes) == 0;
+Image DecodeHiResBaseLevel(std::span<const uint8_t> texture) {
+  return DecodeLevel(texture.first(std::min<size_t>(texture.size(), kHiResBaseBytes)), kHiResSize);
 }
 
-}  // namespace
-
-Content Classify(std::span<const uint8_t> current, std::span<const uint8_t> original,
-                 std::span<const uint8_t> written) {
-  if (SameReplaced(current, original)) {
-    return Content::kOriginal;
-  }
-  if (SameReplaced(current, written)) {
-    return Content::kWritten;
-  }
-  return Content::kOther;
+// xe_gpu_texture_fetch_t (rex/xenos/fetch.h): dword 0 type bits 0-1, pitch / 32 at bit 22, tiled
+// bit 31; dword 1 format bits 0-5, base address >> 12 at bit 12; dword 2 width - 1 and height - 1,
+// 13 bits each; dword 4 mip_max_level bits 6-9; dword 5 packed_mips bit 11, mip address >> 12 at
+// bit 12.
+bool IsGameSheetFetch(const FetchWords& w) {
+  return (w[0] & 3) == 2 && (w[0] >> 31) == 1 && (w[1] & 0x3F) == 6 &&
+         (w[1] & 0xFFFFF000u) != 0 && (w[2] & 0x1FFF) == kSheetSize - 1 &&
+         ((w[2] >> 13) & 0x1FFF) == kSheetSize - 1;
 }
 
-bool ShouldWrite(Content content, std::span<const uint8_t> current,
-                 std::span<const uint8_t> desired) {
-  return content != Content::kOther && desired.size() >= kReplacedBytes &&
-         !SameReplaced(current, desired);
+FetchWords HiResFetch(const FetchWords& game, uint32_t base) {
+  FetchWords w = game;
+  w[0] = (w[0] & ~(0x1FFu << 22)) | (static_cast<uint32_t>(kHiResSize >> 5) << 22);
+  w[1] = (w[1] & 0xFFFu) | (base & 0xFFFFF000u);
+  w[2] = (w[2] & ~0x3FFFFFFu) | (kHiResSize - 1) | ((kHiResSize - 1) << 13);
+  w[4] = (w[4] & ~(0xFu << 6)) | (kHiResMaxLevel << 6);
+  w[5] = (w[5] & 0x7FFu) | ((base + kHiResBaseBytes) & 0xFFFFF000u);  // packed_mips (bit 11) off
+  return w;
+}
+
+Header ClassifyHeader(const FetchWords& current, const FetchWords& game, const FetchWords& ours) {
+  if (current == game && IsGameSheetFetch(game)) {
+    return Header::kGame;
+  }
+  if (current == ours && ours != FetchWords{}) {
+    return Header::kOurs;
+  }
+  return Header::kOther;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -578,16 +586,17 @@ bool IsArrowLabel(std::string_view label) {
 
 // A keyboard key: dark outline, a skirt that shows the key's depth at the bottom, a light face
 // with a soft top gloss, and the label in dark ink.
-void Keycap(Canvas& canvas, Box b, std::string_view label, const Font& font) {
+// `u` is the size of one pixel of the game's 256 sheet (2 at 2x), for strokes and gaps.
+void Keycap(Canvas& canvas, Box b, std::string_view label, const Font& font, float u) {
   const float radius = std::min(b.W(), b.H()) * 0.22f;
-  const float depth = std::max(2.0f, b.H() * 0.12f);
+  const float depth = std::max(2.0f * u, b.H() * 0.12f);
   canvas.Fill(RoundRect(b, radius), [](float, float) { return kOutline; });
-  const Box skirt = b.Inset(1.2f, 1.2f, 1.2f, 1.2f);
-  canvas.Fill(RoundRect(skirt, radius - 1.0f), Vertical(skirt, kSkirtTop, kSkirtBottom));
-  const Box face = skirt.Inset(1.6f, 1.0f, 1.6f, depth);
-  canvas.Fill(RoundRect(face, radius - 1.5f), Vertical(face, kFaceTop, kFaceBottom));
-  const Box gloss = face.Inset(1.0f, 0.5f, 1.0f, face.H() * 0.55f);
-  canvas.Fill(RoundRect(gloss, radius - 2.0f), [gloss](float, float y) {
+  const Box skirt = b.Inset(1.2f * u, 1.2f * u, 1.2f * u, 1.2f * u);
+  canvas.Fill(RoundRect(skirt, radius - 1.0f * u), Vertical(skirt, kSkirtTop, kSkirtBottom));
+  const Box face = skirt.Inset(1.6f * u, 1.0f * u, 1.6f * u, depth);
+  canvas.Fill(RoundRect(face, radius - 1.5f * u), Vertical(face, kFaceTop, kFaceBottom));
+  const Box gloss = face.Inset(1.0f * u, 0.5f * u, 1.0f * u, face.H() * 0.55f);
+  canvas.Fill(RoundRect(gloss, radius - 2.0f * u), [gloss](float, float y) {
     return Color{1.0f, 1.0f, 1.0f, 0.45f * (1.0f - (y - gloss.y0) / std::max(1.0f, gloss.H()))};
   });
 
@@ -603,9 +612,9 @@ void Keycap(Canvas& canvas, Box b, std::string_view label, const Font& font) {
   }
   // As big as fits: up to 55% of the face height for one character, less for words.
   float cap = face.H() * (label.size() == 1 ? 0.55f : 0.42f);
-  const float max_width = face.W() - 3.0f;
+  const float max_width = face.W() - 3.0f * u;
   Image text = font.Render(label, cap);
-  for (int i = 0; i < 12 && text.width - 2 > max_width && cap > 4.0f; ++i) {
+  for (int i = 0; i < 12 && text.width - 2 > max_width && cap > 4.0f * u; ++i) {
     cap *= std::max(0.5f, max_width / (text.width - 2)) * 0.98f;
     text = font.Render(label, cap);
   }
@@ -614,19 +623,19 @@ void Keycap(Canvas& canvas, Box b, std::string_view label, const Font& font) {
 
 // A mouse seen from above: pill body, two buttons split by a line, the wheel between them.
 // `lit`: 0 left, 1 right, 2 middle (wheel), -1 none.
-void MouseIcon(Canvas& canvas, Box b, int lit, int wheel_sign) {
+void MouseIcon(Canvas& canvas, Box b, int lit, int wheel_sign, float u) {
   const float h = b.H();
   const float w = std::min(b.W(), h * 0.66f);
   const float cx = (b.x0 + b.x1) / 2;
   const Box body{cx - w / 2, b.y0, cx + w / 2, b.y1};
   const float radius = w * 0.48f;
   canvas.Fill(RoundRect(body, radius), [](float, float) { return kOutline; });
-  const Box shell = body.Inset(1.3f, 1.3f, 1.3f, 1.3f);
-  canvas.Fill(RoundRect(shell, radius - 1.3f), Vertical(shell, kFaceTop, kFaceBottom));
+  const Box shell = body.Inset(1.3f * u, 1.3f * u, 1.3f * u, 1.3f * u);
+  canvas.Fill(RoundRect(shell, radius - 1.3f * u), Vertical(shell, kFaceTop, kFaceBottom));
   const float split_y = shell.y0 + shell.H() * 0.44f;
   // Lit button: the left or right half above the split, inside the shell.
   if (lit == 0 || lit == 1) {
-    const auto shell_inside = RoundRect(shell, radius - 1.3f);
+    const auto shell_inside = RoundRect(shell, radius - 1.3f * u);
     const float mid = cx;
     canvas.Fill(
         [=](float x, float y) {
@@ -637,28 +646,29 @@ void MouseIcon(Canvas& canvas, Box b, int lit, int wheel_sign) {
   // Seams.
   canvas.Fill(
       [=](float x, float y) {
-        return y > shell.y0 && y < split_y && std::fabs(x - cx) < 0.6f;
+        return y > shell.y0 && y < split_y && std::fabs(x - cx) < 0.6f * u;
       },
       [](float, float) { return kOutline; });
   canvas.Fill(
       [=](float x, float y) {
-        return std::fabs(y - split_y) < 0.6f && x > shell.x0 + 0.5f && x < shell.x1 - 0.5f;
+        return std::fabs(y - split_y) < 0.6f * u && x > shell.x0 + 0.5f * u &&
+               x < shell.x1 - 0.5f * u;
       },
       [](float, float) { return kOutline; });
   // Wheel.
-  const float ww = std::max(3.0f, w * 0.2f);
+  const float ww = std::max(3.0f * u, w * 0.2f);
   const Box wheel{cx - ww / 2, shell.y0 + shell.H() * 0.12f, cx + ww / 2,
                   shell.y0 + shell.H() * 0.36f};
   canvas.Fill(RoundRect(wheel, ww / 2), [](float, float) { return kOutline; });
   if (lit == 2 || wheel_sign != 0) {
-    canvas.Fill(RoundRect(wheel.Inset(0.8f, 0.8f, 0.8f, 0.8f), ww / 2 - 0.8f),
+    canvas.Fill(RoundRect(wheel.Inset(0.8f * u, 0.8f * u, 0.8f * u, 0.8f * u), ww / 2 - 0.8f * u),
                 Vertical(wheel, kAccentTop, kAccentBottom));
   }
   if (wheel_sign != 0) {
     // An arrow beside the mouse showing the wheel direction.
-    const float s = std::min((b.x1 - body.x1) - 1.0f, h * 0.3f);
-    if (s >= 4.0f) {
-      const float ax = body.x1 + 1.0f + s / 2;
+    const float s = std::min((b.x1 - body.x1) - 1.0f * u, h * 0.3f);
+    if (s >= 4.0f * u) {
+      const float ax = body.x1 + 1.0f * u + s / 2;
       const float ay = (wheel.y0 + wheel.y1) / 2;
       Arrow(canvas, {ax - s / 2, ay - s / 2, ax + s / 2, ay + s / 2},
             wheel_sign > 0 ? "UP" : "DOWN", kOutline);
@@ -666,8 +676,8 @@ void MouseIcon(Canvas& canvas, Box b, int lit, int wheel_sign) {
   }
 }
 
-void DrawGlyph(Canvas& canvas, const Glyph& glyph, const Font& font) {
-  const Box all{0.5f, 0.5f, canvas.Width() - 0.5f, canvas.Height() - 0.5f};
+void DrawGlyph(Canvas& canvas, const Glyph& glyph, const Font& font, float u) {
+  const Box all{0.5f * u, 0.5f * u, canvas.Width() - 0.5f * u, canvas.Height() - 0.5f * u};
   switch (glyph.kind) {
     case Glyph::Kind::kKeep:
       return;
@@ -680,22 +690,22 @@ void DrawGlyph(Canvas& canvas, const Glyph& glyph, const Font& font) {
         b.x0 = cx - max_w / 2;
         b.x1 = cx + max_w / 2;
       }
-      Keycap(canvas, b, glyph.labels[0], font);
+      Keycap(canvas, b, glyph.labels[0], font, u);
       return;
     }
     case Glyph::Kind::kMouse:
-      MouseIcon(canvas, all.Inset(0, 1, 0, 1), glyph.mouse_button, 0);
+      MouseIcon(canvas, all.Inset(0, u, 0, u), glyph.mouse_button, 0, u);
       return;
     case Glyph::Kind::kWheel:
-      MouseIcon(canvas, all.Inset(0, 1, 0, 1), 2, glyph.wheel_sign);
+      MouseIcon(canvas, all.Inset(0, u, 0, u), 2, glyph.wheel_sign, u);
       return;
     case Glyph::Kind::kTwoKeys: {
-      const float gap = 2.0f;
+      const float gap = 2.0f * u;
       const float kw = (all.W() - gap) / 2;
       const float kh = std::min(all.H(), kw * 1.15f);
       const float y0 = all.y0 + (all.H() - kh) / 2;
-      Keycap(canvas, {all.x0, y0, all.x0 + kw, y0 + kh}, glyph.labels[0], font);
-      Keycap(canvas, {all.x1 - kw, y0, all.x1, y0 + kh}, glyph.labels[1], font);
+      Keycap(canvas, {all.x0, y0, all.x0 + kw, y0 + kh}, glyph.labels[0], font, u);
+      Keycap(canvas, {all.x1 - kw, y0, all.x1, y0 + kh}, glyph.labels[1], font, u);
       return;
     }
     case Glyph::Kind::kMoveKeys: {
@@ -707,35 +717,35 @@ void DrawGlyph(Canvas& canvas, const Glyph& glyph, const Font& font) {
                                  glyph.labels[3];
         const float h = std::min(all.H(), all.W() * 0.62f);
         const float y0 = all.y0 + (all.H() - h) / 2;
-        Keycap(canvas, {all.x0, y0, all.x1, y0 + h}, word, font);
+        Keycap(canvas, {all.x0, y0, all.x1, y0 + h}, word, font, u);
         return;
       }
       // W on top, A S D below.
-      const float gap = 1.0f;
+      const float gap = 1.0f * u;
       const float s = std::min((all.W() - 2 * gap) / 3, (all.H() - gap) / 2);
       const float x0 = all.x0 + (all.W() - (3 * s + 2 * gap)) / 2;
       const float y0 = all.y0 + (all.H() - (2 * s + gap)) / 2;
-      Keycap(canvas, {x0 + s + gap, y0, x0 + 2 * s + gap, y0 + s}, glyph.labels[0], font);
+      Keycap(canvas, {x0 + s + gap, y0, x0 + 2 * s + gap, y0 + s}, glyph.labels[0], font, u);
       for (int i = 0; i < 3; ++i) {
         const float x = x0 + i * (s + gap);
-        Keycap(canvas, {x, y0 + s + gap, x + s, y0 + 2 * s + gap}, glyph.labels[i + 1], font);
+        Keycap(canvas, {x, y0 + s + gap, x + s, y0 + 2 * s + gap}, glyph.labels[i + 1], font, u);
       }
       return;
     }
     case Glyph::Kind::kMouseMove: {
       // The mouse with arrows to the four sides: aim.
-      const float s = std::max(4.0f, all.H() * 0.16f);
-      const Box mouse = all.Inset(s + 1.5f, s + 0.5f, s + 1.5f, s + 0.5f);
-      MouseIcon(canvas, mouse, -1, 0);
+      const float s = std::max(4.0f * u, all.H() * 0.16f);
+      const Box mouse = all.Inset(s + 1.5f * u, s + 0.5f * u, s + 1.5f * u, s + 0.5f * u);
+      MouseIcon(canvas, mouse, -1, 0, u);
       const float cx = (all.x0 + all.x1) / 2;
       const float cy = (all.y0 + all.y1) / 2;
       const float mw = std::min(mouse.W(), mouse.H() * 0.66f);
       Arrow(canvas, {cx - s / 2, all.y0, cx + s / 2, all.y0 + s}, "UP", kOutline);
       Arrow(canvas, {cx - s / 2, all.y1 - s, cx + s / 2, all.y1}, "DOWN", kOutline);
-      Arrow(canvas, {cx - mw / 2 - s - 1.0f, cy - s / 2, cx - mw / 2 - 1.0f, cy + s / 2}, "LEFT",
+      Arrow(canvas, {cx - mw / 2 - s - u, cy - s / 2, cx - mw / 2 - u, cy + s / 2}, "LEFT",
             kOutline);
-      Arrow(canvas, {cx + mw / 2 + 1.0f, cy - s / 2, cx + mw / 2 + s + 1.0f, cy + s / 2},
-            "RIGHT", kOutline);
+      Arrow(canvas, {cx + mw / 2 + u, cy - s / 2, cx + mw / 2 + s + u, cy + s / 2}, "RIGHT",
+            kOutline);
       return;
     }
   }
@@ -743,21 +753,71 @@ void DrawGlyph(Canvas& canvas, const Glyph& glyph, const Font& font) {
 
 }  // namespace
 
-Image BuildSheet(const Image& original, const GlyphSet& glyphs, const Font& font) {
-  Image sheet = original;
+namespace {
+
+// Bilinear, on premultiplied colour (texel centres line up), for the sprites left as the pad's.
+Image ScaleUp(const Image& in, int scale) {
+  if (scale == 1) {
+    return in;
+  }
+  const int w = in.width * scale;
+  const int h = in.height * scale;
+  Image out{w, h, std::vector<uint8_t>(static_cast<size_t>(w) * h * 4)};
+  auto texel = [&](int x, int y, float* p) {
+    x = std::clamp(x, 0, in.width - 1);
+    y = std::clamp(y, 0, in.height - 1);
+    const uint8_t* t = &in.rgba[(static_cast<size_t>(y) * in.width + x) * 4];
+    const float a = t[3] / 255.0f;
+    p[0] = t[0] * a;
+    p[1] = t[1] * a;
+    p[2] = t[2] * a;
+    p[3] = a;
+  };
+  for (int y = 0; y < h; ++y) {
+    const float sy = (y + 0.5f) / scale - 0.5f;
+    const int y0 = static_cast<int>(std::floor(sy));
+    const float fy = sy - y0;
+    for (int x = 0; x < w; ++x) {
+      const float sx = (x + 0.5f) / scale - 0.5f;
+      const int x0 = static_cast<int>(std::floor(sx));
+      const float fx = sx - x0;
+      float c[4][4];
+      texel(x0, y0, c[0]);
+      texel(x0 + 1, y0, c[1]);
+      texel(x0, y0 + 1, c[2]);
+      texel(x0 + 1, y0 + 1, c[3]);
+      float v[4];
+      for (int k = 0; k < 4; ++k) {
+        v[k] = (c[0][k] * (1 - fx) + c[1][k] * fx) * (1 - fy) + (c[2][k] * (1 - fx) + c[3][k] * fx) * fy;
+      }
+      uint8_t* q = &out.rgba[(static_cast<size_t>(y) * w + x) * 4];
+      for (int k = 0; k < 3; ++k) {
+        q[k] = static_cast<uint8_t>(std::clamp(v[3] > 0.0f ? v[k] / v[3] : 0.0f, 0.0f, 255.0f) + 0.5f);
+      }
+      q[3] = static_cast<uint8_t>(std::clamp(v[3], 0.0f, 1.0f) * 255.0f + 0.5f);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+Image BuildSheet(const Image& original, const GlyphSet& glyphs, const Font& font, int scale) {
+  Image sheet = ScaleUp(original, scale);
   for (size_t i = 0; i < glyphs.size(); ++i) {
     const Glyph& glyph = glyphs[i];
     if (glyph.kind == Glyph::Kind::kKeep) {
       continue;
     }
     const Rect& r = kSpriteRects[i];
-    for (int y = r.y0; y < r.y1; ++y) {
-      std::memset(&sheet.rgba[(static_cast<size_t>(y) * sheet.width + r.x0) * 4], 0,
-                  static_cast<size_t>(r.Width()) * 4);
+    const int x0 = r.x0 * scale, y0 = r.y0 * scale, w = r.Width() * scale, h = r.Height() * scale;
+    for (int y = y0; y < y0 + h; ++y) {
+      std::memset(&sheet.rgba[(static_cast<size_t>(y) * sheet.width + x0) * 4], 0,
+                  static_cast<size_t>(w) * 4);
     }
-    Canvas canvas(r.Width(), r.Height());
-    DrawGlyph(canvas, glyph, font);
-    canvas.CopyTo(sheet, r.x0, r.y0);
+    Canvas canvas(w, h);
+    DrawGlyph(canvas, glyph, font, static_cast<float>(scale));
+    canvas.CopyTo(sheet, x0, y0);
   }
   return sheet;
 }
