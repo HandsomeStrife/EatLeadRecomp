@@ -209,3 +209,15 @@ TEST(wizard_cancel_then_start_over_deletes_only_its_files) {
   CHECK(!fs::exists(target / "Regions"));
   CHECK(!fs::exists(w.paths.InstallRecord()));
 }
+
+TEST(wizard_shader_page_quit_is_a_button_not_the_footer_link) {
+  CHECK(QuitPlacementFor(WizardPage::kPreparingShaders) == QuitPlacement::kPageButton);
+  // The small link stays where it was, and nothing shows two Quits.
+  CHECK(QuitPlacementFor(WizardPage::kWelcome) == QuitPlacement::kFooterLink);
+  CHECK(QuitPlacementFor(WizardPage::kPreflight) == QuitPlacement::kFooterLink);
+  for (WizardPage page : {WizardPage::kChecking, WizardPage::kOptions, WizardPage::kInstalling,
+                          WizardPage::kProblems, WizardPage::kFailed, WizardPage::kCancelled,
+                          WizardPage::kResume, WizardPage::kDone}) {
+    CHECK(QuitPlacementFor(page) == QuitPlacement::kNone);
+  }
+}

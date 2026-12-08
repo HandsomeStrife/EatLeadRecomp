@@ -507,6 +507,15 @@ void WizardModel::EndShaderPrep(ShaderPrepReport report) {
   SetPage(WizardPage::kDone);
 }
 
+QuitPlacement QuitPlacementFor(WizardPage page) {
+  switch (page) {
+    case WizardPage::kWelcome:
+    case WizardPage::kPreflight: return QuitPlacement::kFooterLink;
+    case WizardPage::kPreparingShaders: return QuitPlacement::kPageButton;
+    default: return QuitPlacement::kNone;
+  }
+}
+
 bool WizardModel::CanSkipShaderPrep(std::chrono::steady_clock::time_point now) const {
   return page_ == WizardPage::kPreparingShaders && now - shader_prep_started_ >= kShaderPrepSkipAfter;
 }

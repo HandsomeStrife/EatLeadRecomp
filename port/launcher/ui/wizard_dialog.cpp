@@ -198,8 +198,7 @@ void WizardDialog::DrawFooter() {
   ImGui::BeginDisabled(picking);  // The report waits for the picker; Quit doesn't.
   if (LinkButton("Report a problem") && !picking) pick_ = PickRequest::kReport;
   ImGui::EndDisabled();
-  if (model_.Page() == WizardPage::kWelcome || model_.Page() == WizardPage::kPreflight ||
-      model_.Page() == WizardPage::kPreparingShaders || (picking && pick_wait_.QuitEnabled())) {
+  if (QuitPlacementFor(model_.Page()) == QuitPlacement::kFooterLink || (picking && pick_wait_.QuitEnabled())) {
     ImGui::SameLine();
     if (LinkButton("Quit")) quit_ = true;
   }
@@ -469,12 +468,17 @@ void WizardDialog::DrawPreparingShaders() {
   }
   ImGui::SetWindowFontScale(BaseFontScale());
   // It has no Cancel because it's short; if it stalls (a slow or unplugged drive), Skip appears.
+  // Quit is always there (QuitPlacementFor).
   const auto now = std::chrono::steady_clock::now();
   if (model_.CanSkipShaderPrep(now)) {
     ImGui::Spacing();
     Wrapped("This is taking longer than it should. You can skip it: the game then prepares the graphics "
             "while you play, and tries again next time.");
     if (Button("Skip")) model_.SkipShaderPrep(now);
+  }
+  if (QuitPlacementFor(model_.Page()) == QuitPlacement::kPageButton) {
+    ImGui::Spacing();
+    if (Button("Quit")) quit_ = true;
   }
 }
 
