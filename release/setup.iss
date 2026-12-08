@@ -96,10 +96,35 @@ begin
   end;
 end;
 
+// What to tell the player when "eatlead.exe --delete-game-files" didn't delete everything. They
+// said yes to deleting the game files, so this is never silent. Exit codes: port/launcher/core/uninstall.h.
+function GameFilesNotDeletedMessage(Started: Boolean; Code: Integer; const GamePath: String): String;
+begin
+  if not Started then
+    Result := 'The game files couldn''t be deleted, because the game couldn''t be started to do it (' +
+              SysErrorMessage(Code) + ').'
+  else
+    case Code of
+      10: Result := 'The game files weren''t deleted: the game no longer has a record of where it installed them.';
+      11: Result := 'The game files weren''t deleted: they are your own folder or disc image, not a copy the game made, ' +
+                    'so they are yours to keep.';
+      12: Result := 'Nothing was deleted: that folder doesn''t look like one the game installed, and it may hold other things.';
+      13: Result := 'Some of the game files couldn''t be deleted, probably because another program is using them.';
+    else
+      Result := 'The game files may not all have been deleted (error ' + IntToStr(Code) + ').';
+    end;
+  Result := Result + #13#10#13#10 + 'They are still in:' + #13#10 + GamePath;
+  // Not for the player's own copy (11): nothing suggests deleting what they made themselves.
+  if (not Started) or (Code <> 11) then
+    Result := Result + #13#10#13#10 +
+              'You can delete them yourself. Only delete the Eat Lead files if that folder also holds other things.';
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   GamePath: String;
   ResultCode: Integer;
+  Started: Boolean;
 begin
   if CurUninstallStep = usUninstall then begin
     // Before the program files go: the game itself deletes only the files its install wizard
@@ -111,9 +136,12 @@ begin
       if MsgBox('Also delete the Eat Lead game files (about 6 GB) in this folder?' + #13#10#13#10 +
                 GamePath + #13#10#13#10 +
                 'Only the files the game installed there are removed. Anything else in that folder is kept.',
-                mbConfirmation, MB_YESNO) = IDYES then
-        Exec(ExpandConstant('{app}\eatlead.exe'), '--delete-game-files', ExpandConstant('{app}'),
-             SW_HIDE, ewWaitUntilTerminated, ResultCode);
+                mbConfirmation, MB_YESNO) = IDYES then begin
+        Started := Exec(ExpandConstant('{app}\eatlead.exe'), '--delete-game-files', ExpandConstant('{app}'),
+                        SW_HIDE, ewWaitUntilTerminated, ResultCode);
+        if (not Started) or (ResultCode <> 0) then
+          MsgBox(GameFilesNotDeletedMessage(Started, ResultCode, GamePath), mbInformation, MB_OK);
+      end;
     end;
   end;
   if CurUninstallStep <> usPostUninstall then Exit;

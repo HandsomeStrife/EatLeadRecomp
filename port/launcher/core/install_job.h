@@ -80,8 +80,10 @@ uint64_t BytesStillNeeded(const InstallPlan& plan);
  * Deletes what a copy wrote into target: the manifest's files and their .partial files (only
  * paths that stay inside target), the journal and the marker, then folders left empty. Never
  * anything else, so a folder the player chose keeps their files.
+ * Returns how many of those files are still there afterwards (in use, unreadable, or not ours to
+ * delete). While any are, the journal and marker stay, so the folder still reads as ours.
  */
-void DeletePartialInstall(const fs::path& target, const DiscManifest& manifest);
+uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manifest);
 
 /** Deletes only the resume journal and any .partial files: the installed files stay. */
 void DeleteResumeState(const fs::path& target, const DiscManifest& manifest);

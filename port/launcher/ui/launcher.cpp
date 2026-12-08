@@ -342,9 +342,10 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
   // The uninstaller runs "eatlead.exe --delete-game-files" before it removes the program: delete
   // only what the install wizard copied, without opening a window.
   if (args.Has("delete-game-files")) {
-    const std::string result = DeleteInstalledGame(CurrentPaths(), BuiltinManifest());
-    std::fprintf(stderr, "eatlead: %s\n", result.c_str());
-    return 0;
+    // The exit code tells the uninstaller what happened, so it can tell the player (setup.iss).
+    const DeleteResult result = DeleteInstalledGame(CurrentPaths(), BuiltinManifest());
+    std::fprintf(stderr, "eatlead: %s\n", result.log.c_str());
+    return result.ExitCode();
   }
   if (!app.Init(args)) return app.Shutdown();
 
