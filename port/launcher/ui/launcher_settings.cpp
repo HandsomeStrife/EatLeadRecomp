@@ -9,6 +9,11 @@ InstallerSettings& GetInstallerSettings() {
   return settings;
 }
 
+PrecompileDebugSettings& GetPrecompileDebugSettings() {
+  static PrecompileDebugSettings settings;
+  return settings;
+}
+
 UpdaterSettings& GetUpdaterSettings() {
   static UpdaterSettings settings;
   return settings;

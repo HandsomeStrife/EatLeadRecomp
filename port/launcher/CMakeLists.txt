@@ -76,6 +76,7 @@ add_library(eatlead_launcher_core STATIC
   core/safe_path.cpp
   core/uninstall.cpp
   core/wizard_model.cpp
+  core/precompile_model.cpp
   updater/semver.cpp
   updater/minisign.cpp
   updater/update_manifest.cpp
@@ -122,7 +123,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_updater.cpp
     tests/test_playtest.cpp
     tests/test_review.cpp
-    tests/test_uninstall.cpp)
+    tests/test_uninstall.cpp
+    tests/test_precompile.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)
@@ -137,7 +139,8 @@ else ()
     ui/wizard_dialog.cpp
     ui/latched_dialog.cpp
     ui/update_dialog.cpp
-    ui/update_flow.cpp)
+    ui/update_flow.cpp
+    ui/precompile_screen.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   rexglue_setup_host_library(eatlead_launcher_ui)
   target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)

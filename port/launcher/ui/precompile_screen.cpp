@@ -1,0 +1,247 @@
+// eatlead launcher - the "Optimising shaders" screen over a held title launch
+
+#include "precompile_screen.h"
+
+#include <atomic>
+#include <chrono>
+#include <format>
+#include <optional>
+#include <string>
+#include <thread>
+
+#include <imgui.h>
+
+#include <rex/app/title_app.h>
+#include <rex/gpu/graphics_system.h>
+#include <rex/logging/log_category.h>
+#include <rex/path_settings.h>
+#include <rex/settings_registry.h>
+#include <rex/ui/ui_system.h>
+
+#include "core/precompile_model.h"
+#include "latched_dialog.h"
+#include "launcher_settings.h"
+
+namespace eatlead::launcher {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double MsSince(Clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+PrecompileProgress ToModel(const rex::gpu::PipelinePrecompileProgress& p) {
+  using SdkPhase = rex::gpu::PipelinePrecompileProgress::Phase;
+  PrecompileProgress out;
+  switch (p.phase) {
+    case SdkPhase::kNotStarted: out.phase = PrecompileProgress::Phase::kNotStarted; break;
+    case SdkPhase::kTranslating: out.phase = PrecompileProgress::Phase::kTranslating; break;
+    case SdkPhase::kCreating: out.phase = PrecompileProgress::Phase::kCreating; break;
+    case SdkPhase::kDone: out.phase = PrecompileProgress::Phase::kDone; break;
+  }
+  out.total = p.pipelines_total;
+  out.done = p.pipelines_done;
+  out.failed = p.pipelines_failed;
+  out.elapsed_ms = p.elapsed_ms;
+  out.held = p.title_held;
+  return out;
+}
+
+std::string SettingText(std::string_view name) {
+  auto found = REX_SETTINGS().Find(name);
+  return found ? (*found)->GetText() : std::string();
+}
+
+std::string NowUtc() {
+  return std::format("{:%Y-%m-%dT%H:%M:%SZ}",
+                     std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+}
+
+class PrecompileDialog final : public LatchedDialog {
+ public:
+  PrecompileDialog(rex::gpu::IGraphicsSystem& gpu, ColdReason reason, Clock::time_point start)
+      : gpu_(gpu), reason_(reason), start_(start) {}
+
+  bool WantsExclusiveInput() const override { return visible_; }
+
+  bool Draw(ImGuiIO& io) override {
+    const PrecompileProgress progress = ToModel(gpu_.GetPipelinePrecompileProgress());
+    seen_held_ = seen_held_ || progress.held;
+    const ScreenView view =
+        EvaluateScreen(progress, reason_ != ColdReason::kWarm, MsSince(start_), seen_held_);
+    if (view.closed) {
+      visible_ = false;
+      return false;
+    }
+    visible_ = view.visible;
+    if (!visible_) return true;
+    if (!shown_logged_) {
+      shown_logged_ = true;
+      REXLOG_INFO("precompile: screen shown ({})", reason_ != ColdReason::kWarm
+                                                       ? ColdReasonText(reason_)
+                                                       : "creation is slow");
+    }
+
+    BeginLatchedFrame(io);
+    BeginPanel(io, "##precompile");
+    Heading("Optimising shaders for your graphics card");
+    Wrapped(reason_ != ColdReason::kWarm ? ColdReasonText(reason_)
+                                         : "This is taking longer than usual.");
+    Wrapped("Your graphics driver is preparing the game's shaders, so nothing pops in while you "
+            "play. It only takes this long the first time, and after an update or a driver change.");
+    ImGui::Spacing();
+    ImGui::SetWindowFontScale(1.4f * UiScale());
+    if (view.show_bar) {
+      ImGui::ProgressBar(view.fraction, ImVec2(-1, 40 * UiScale()),
+                         std::format("{:.0f}%", view.fraction * 100.0f).c_str());
+    } else {
+      ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 40 * UiScale()),
+                         "Preparing...");
+    }
+    ImGui::SetWindowFontScale(BaseFontScale());
+    if (view.show_bar) {
+      ImGui::TextDisabled("%s%s%s", view.count.c_str(), view.time_left.empty() ? "" : "  ·  ",
+                          view.time_left.c_str());
+    }
+    ImGui::Spacing();
+    const bool button = Button("Skip (some objects may appear late)");
+    ImGui::SetItemDefaultFocus();
+    const bool key = EnterThisFrame() || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                     ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
+    if ((button || key) && !skipped_) {
+      skipped_ = true;
+      REXLOG_INFO("precompile: skipped at {} of {} after {:.0f} ms", progress.done, progress.total,
+                  progress.elapsed_ms);
+      gpu_.ReleaseTitleHold();
+    }
+    EndPanel();
+    return true;
+  }
+
+ private:
+  rex::gpu::IGraphicsSystem& gpu_;
+  const ColdReason reason_;
+  const Clock::time_point start_;
+  bool visible_ = false;
+  bool seen_held_ = false;
+  bool shown_logged_ = false;
+  bool skipped_ = false;
+};
+
+}  // namespace
+
+struct PrecompileRuntime::State {
+  std::optional<PrecompileDialog> dialog;
+  rex::ScopeGuard listening;
+  rex::ScopeGuard shown;
+  std::jthread watcher;
+};
+
+PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make_unique<State>()) {
+  const Clock::time_point start = Clock::now();
+  rex::gpu::IGraphicsSystem& gpu = app.GetGraphics();
+  const rex::gpu::ShaderStorageInfo storage = gpu.GetShaderStorageInfo();
+  const fs::path cache_root = REX_PATHS().cache_root.Get();
+  if (storage.pipeline_storage_kind.empty() || cache_root.empty()) {
+    REXLOG_INFO("precompile: no pipeline storage for this launch, nothing to show");
+    return;
+  }
+  const fs::path shaders = cache_root / "shaders";
+  const fs::path warm_file = shaders / "warm.toml";
+
+  REXLOG_INFO("precompile: storage {} (pipeline version {:08X}, {} bytes a record; shaders {:08X})",
+              storage.pipeline_storage_kind, storage.pipeline_version,
+              storage.pipeline_record_size, storage.shader_version);
+  const rex::gpu::HostGpuInfo host = gpu.GetHostGpuInfo();
+  WarmStamp now;
+  now.adapter = host.adapter_name;
+  now.vendor_id = host.vendor_id;
+  now.device_id = host.device_id;
+  now.driver_version = host.driver_version;
+  now.render_path = storage.pipeline_storage_kind;
+  now.resolution_scale = std::format("{}x{}", gpu.GetSettings().resolution_scale_x.Get(),
+                                     gpu.GetSettings().resolution_scale_y.Get());
+  now.native_2x_msaa = SettingText("gpu.xenos.native_2x_msaa") != "false";
+  now.exe_version = EATLEAD_VERSION;
+  const PreparedSummary prepared = LoadPreparedSummary(shaders / "prepared.toml");
+  now.list_hash = prepared.list_hash;
+
+  std::optional<WarmStamp> warm;
+  std::error_code ec;
+  if (fs::exists(warm_file, ec)) {
+    if (auto loaded = WarmStamp::Load(warm_file)) {
+      warm = std::move(*loaded);
+    } else {
+      REXLOG_WARN("precompile: {}", loaded.error());
+    }
+  }
+  const ColdReason reason = CompareWarm(warm, now);
+  REXLOG_INFO("precompile: {} on {} (driver {}), {}, scale {}",
+              reason == ColdReason::kWarm ? "warm" : ColdReasonText(reason), now.adapter,
+              now.driver_version.empty() ? "unknown" : now.driver_version, now.render_path,
+              now.resolution_scale);
+
+  state_->dialog.emplace(gpu, reason, start);
+  rex::ui::IUISystem& ui = app.GetUI();
+  state_->listening = ui.AddEventListener(*state_->dialog);
+  state_->shown = ui.AddDialog(*state_->dialog);
+
+  // Off the UI thread: the stuck-hold release must work even if nothing draws, and warm.toml is
+  // written when creation finishes, which after Skip is during play.
+  state_->watcher = std::jthread([&gpu, start, now, warm_file,
+                                  usable = prepared.pipelines_usable,
+                                  skip_after_ms = GetPrecompileDebugSettings()
+                                                      .precompile_skip_after_ms.Get()](
+                                     std::stop_token stop) mutable {
+    bool released_stuck = false;
+    bool debug_skipped = false;
+    while (!stop.stop_requested()) {
+      const PrecompileProgress progress = ToModel(gpu.GetPipelinePrecompileProgress());
+      if (skip_after_ms > 0 && !debug_skipped && progress.held && MsSince(start) >= skip_after_ms) {
+        debug_skipped = true;
+        REXLOG_INFO("precompile: skipped at {} of {} after {:.0f} ms (eatlead_debug)",
+                    progress.done, progress.total, progress.elapsed_ms);
+        gpu.ReleaseTitleHold();
+      }
+      if (!released_stuck && HoldLooksStuck(progress, MsSince(start))) {
+        released_stuck = true;
+        REXLOG_ERROR("precompile: the title was held but pipeline creation never started; "
+                     "starting it");
+        gpu.ReleaseTitleHold();
+      }
+      if (progress.phase == PrecompileProgress::Phase::kDone) {
+        REXLOG_INFO("precompile: {} pipelines created in {:.0f} ms, {} failed", progress.total,
+                    progress.elapsed_ms, progress.failed);
+        if (progress.failed > 0) {
+          REXLOG_WARN("precompile: {} pipelines failed in the driver; their draws are skipped",
+                      progress.failed);
+        }
+        if (ShouldWriteWarm(progress, usable)) {
+          now.pipelines = progress.total;
+          now.failed = progress.failed;
+          now.compile_ms = static_cast<uint32_t>(progress.elapsed_ms);
+          now.at = NowUtc();
+          if (auto saved = now.Save(warm_file); !saved) {
+            REXLOG_WARN("precompile: can't write {}: {}", PathToUtf8(warm_file), saved.error());
+          }
+        } else {
+          REXLOG_WARN("precompile: no stored pipeline was usable although {} were prepared; "
+                      "the next start is treated as cold again",
+                      usable);
+        }
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
+}
+
+PrecompileRuntime::~PrecompileRuntime() {
+  state_->watcher = {};
+  state_->shown = {};
+  state_->listening = {};
+}
+
+}  // namespace eatlead::launcher

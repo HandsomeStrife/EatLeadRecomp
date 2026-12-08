@@ -45,7 +45,19 @@ class UpdaterSettings final : public rex::SettingOwner {
               rex::kRequiresRestart);
 };
 
+/** Test hooks for the "Optimising shaders" screen (precompile_screen.cpp). */
+class PrecompileDebugSettings final : public rex::SettingOwner {
+ public:
+  PrecompileDebugSettings() : SettingOwner("eatlead_debug") {}
+
+  REX_SETTING(i32, precompile_skip_after_ms, 0,
+              "Press the shaders screen's Skip this many ms after the title launch, 0 for never "
+              "(headless tests)",
+              rex::Range{0, 600000}, rex::kDebugOnly);
+};
+
 InstallerSettings& GetInstallerSettings();
+PrecompileDebugSettings& GetPrecompileDebugSettings();
 UpdaterSettings& GetUpdaterSettings();
 
 }  // namespace eatlead::launcher

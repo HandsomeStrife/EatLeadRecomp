@@ -18,6 +18,7 @@
 #include "core/paths.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
+#include "precompile_screen.h"
 #include "update_flow.h"
 #include "wizard_dialog.h"
 
@@ -25,6 +26,7 @@
 #include <cstdio>
 #include <format>
 #include <future>
+#include <optional>
 #include <thread>
 
 #ifdef _WIN32
@@ -327,6 +329,7 @@ std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::s
 rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& settings) {
   REX_TRY_VOID(settings.Register(GetInstallerSettings()));
   REX_TRY_VOID(settings.Register(GetUpdaterSettings()));
+  REX_TRY_VOID(settings.Register(GetPrecompileDebugSettings()));
   const LauncherPaths paths = CurrentPaths();
   if (paths.portable) return {};
   // Saves and settings roam in %APPDATA%; caches and logs stay in %LOCALAPPDATA%. The SDK default
@@ -351,6 +354,7 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
   auto& game_root = app.GetTitleRuntime().GetTitlePaths().game_root;
   const bool dev_mode = game_root.GetLayer() > rex::SettingLayer::kTitle && !game_root.Get().empty();
   std::jthread health_timer;
+  std::optional<PrecompileRuntime> precompile;
   if (!dev_mode) {
     const LauncherPaths paths = CurrentPaths();
     if (RunStartupUpdates(app, paths, args)) return app.Shutdown();  // Restarted into another version.
@@ -381,6 +385,9 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     }
   }
   if (app.LaunchTitle()) {
+    // The title is held while its stored pipelines are created (gpu.xenos.precompile_hold_title):
+    // the "Optimising shaders" screen, in dev mode too.
+    precompile.emplace(app);
     if (!dev_mode) {
       const LauncherPaths paths = CurrentPaths();
       StartBackgroundCheck(paths);
@@ -389,6 +396,7 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     app.Run();
   }
   health_timer = {};  // Stops it: quitting within the first minute doesn't count as healthy.
+  precompile.reset();
   return app.Shutdown();
 }
 
