@@ -9,6 +9,7 @@ What the port's own sources use that someone else wrote, and under which licence
 |-|-|-|-|
 | stb_truetype (Sean Barrett), as `imstb_truetype.h` in the SDK's Dear ImGui | `port/src/eatlead_glyph_sheet.cpp`: rasterises the key labels on the keyboard and mouse prompt sheet | MIT or public domain (Unlicense), the user's choice | Compiled from the SDK's copy into a private (static) instance; no copy in this repo. |
 | Dear ImGui (Omar Cornut), through the SDK | `port/src/eatlead_glyphs.cpp`: the keyboard and mouse panel on the Controller Layout screen | MIT | Part of the SDK. |
+| AMD FidelityFX CAS (2020) and FSR 1 (2021), through the SDK | the SDK's presenter effects, `gpu.xenos.present_effect=cas` or `fsr` | MIT | Compiled shader bytecode in the SDK (`guest_output_ffx_*`); no copy in this repo. Licence texts in `THIRD_PARTY_NOTICES.txt`. |
 
 ## Art and fonts
 

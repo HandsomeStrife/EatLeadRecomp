@@ -10,6 +10,7 @@
 
 #include "core/game_source.h"
 #include "core/hash.h"
+#include "core/precompile_model.h"
 #include "core/shader_cache.h"
 #include "core/shader_prep_job.h"
 #include "core/shader_state.h"
@@ -150,28 +151,6 @@ struct Gate {
 
 namespace {
 
-/**
- * The runtime's reader, as on feature/precompile-runtime (a975549, core/precompile_model.cpp,
- * LoadPreparedSummary), copied line for line: this side's file must read right with it. Replace with
- * the real function once both are on one branch.
- */
-struct RuntimePreparedSummary {
-  std::string list_hash;
-  uint32_t pipelines_usable = 0;
-};
-RuntimePreparedSummary RuntimeLoadPreparedSummary(const fs::path& file) {
-  auto text = ReadTextFile(file, 1 << 20);
-  if (!text) return {};
-  toml::parse_result parsed = toml::parse(*text);
-  if (!parsed) return {};
-  const auto prepared = parsed.table()["prepared"];
-  RuntimePreparedSummary summary;
-  summary.list_hash = prepared["list_hash"].value_or(std::string());
-  summary.pipelines_usable =
-      static_cast<uint32_t>(std::max<int64_t>(0, prepared["pipelines_usable"].value_or(int64_t{0})));
-  return summary;
-}
-
 PreparedStamp SomePrepared() {
   PreparedStamp prepared;
   prepared.exe_version = "1.2.3";
@@ -211,7 +190,7 @@ TEST(shader_prepared_is_what_the_runtime_reads) {
   CHECK(paths.Prepared() == fs::path("/cache") / "shaders" / "prepared.toml");
   const fs::path file = test::TempDir("shader_contract") / "prepared.toml";
   CHECK(CommitFile(nullptr, file, SomePrepared().ToToml()).has_value());
-  const RuntimePreparedSummary read = RuntimeLoadPreparedSummary(file);
+  const PreparedSummary read = LoadPreparedSummary(file);  // The runtime's real reader.
   CHECK_EQ(read.list_hash, std::string("0123456789abcdef"));
   CHECK_EQ(read.pipelines_usable, uint32_t{3613});
   const std::string text = [&] {
@@ -585,7 +564,7 @@ TEST(shader_job_prepares_and_stamps) {
   CHECK_EQ(prepared->backend, std::string("d3d12"));
   CHECK_EQ(prepared->pipelines_usable, uint64_t{2});  // rtv's, not the Vulkan list's 3
   CHECK(prepared->pipelines_usable_by_path == (std::map<std::string, uint64_t>{{"rtv", 2}}));
-  CHECK_EQ(RuntimeLoadPreparedSummary(w.paths.Prepared()).pipelines_usable, uint32_t{2});
+  CHECK_EQ(LoadPreparedSummary(w.paths.Prepared()).pipelines_usable, uint32_t{2});
   CHECK(!fs::exists(w.paths.root / "shaders.state"));
   CHECK(!fs::exists(w.paths.root / "warm.toml"));  // the runtime's file: preparation never writes it
   CHECK(SameRecords(ReadList(w.paths.Shareable() / "445007EB.rtv.d3d12.xpso"), w.shipped));
@@ -626,7 +605,7 @@ TEST(shader_job_drops_what_the_game_files_cant_rebuild) {
   const std::optional<PreparedStamp> prepared = PreparedStamp::Load(w.paths.Prepared());
   CHECK(prepared && prepared->pipelines_usable == 0);
   // So the runtime, creating nothing, still stamps warm.toml (W7): it reads 0 here.
-  CHECK_EQ(RuntimeLoadPreparedSummary(w.paths.Prepared()).pipelines_usable, uint32_t{0});
+  CHECK_EQ(LoadPreparedSummary(w.paths.Prepared()).pipelines_usable, uint32_t{0});
 }
 
 TEST(shader_job_cancelled_stamps_nothing) {

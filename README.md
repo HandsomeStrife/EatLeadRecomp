@@ -106,7 +106,7 @@ a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/H
    - The SDK's install registers itself in the CMake user package registry; the scripts remove that entry again.
    - Rerun this step whenever the submodule pin moves. Whoever moves the pin also sets `EATLEAD_SDK_BASE_VERSION` and
      `EATLEAD_SDK_MIN_PATCHES` in `port/cmake/EatleadSdkVersion.cmake` from `git describe --tags` of the new pin
-     (`v0.13.1-1-g65a50da` is base 0.13.1 with 1 patch).
+     (`v0.13.1-11-gf0c1a4a` is base 0.13.1 with 11 commits of ours).
 4. **Build:**
    ```
    cd port
@@ -121,7 +121,7 @@ a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/H
    - **A build folder from before the submodule** remembers the plain v0.13.1 SDK. CMake now refuses it with an explanation,
      because that SDK would build an RTV port without the label-flicker fix. Run `cmake -U rexglue_DIR <your usual arguments>`
      once, or delete `CMakeCache.txt`.
-   - An SDK without our patches is refused too. Ours reports the release it's based on plus our patch count (0.13.1.1 for the
+   - An SDK without our patches is refused too. Ours reports the release it's based on plus our patch count (0.13.1.11 for the
      pinned SDK), and the port needs that base with at least the patches it pins (`port/cmake/EatleadSdkVersion.cmake`). So a plain
      release (0.13.1, or a later 0.14.0) fails with an explanation. Pass `-DEATLEAD_ALLOW_UNPATCHED_SDK=ON` to use one anyway.
    - At startup the game checks that every built-in default below names a setting the SDK has. It logs an error (and a debug build
