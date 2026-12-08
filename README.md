@@ -59,7 +59,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Keyboard button prompts** | On-screen prompts show your keyboard keys instead of Xbox buttons | ✅ Done |
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
-| **Quit button** | A *Quit Game* option in the main menu and pause menu (the original had none) | 🔨 In progress |
+| **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
 | **PC Settings menu** | Change every option here from inside the game, with no files to edit | 🔨 In progress |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Built (first release pending) |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
