@@ -331,3 +331,117 @@ changes.
 ## Verdict: PR #12 at 115ab15 - **merge** (with feature/precompile-runtime, after the runtime's pad check, RT1)
 - R1-R3 are closed, all 7 mutations are caught, and the two branches agree field for field in real code.
 - Afterwards, switch the repo's cross-check onto the runtime's real reader.
+
+---
+
+# Review: SDK eatlead/input-lock-order at 01cc996 (D1) (2026-12-08)
+
+**Scope:** one commit on 202ead1:
+- `src/hid/input_system.cpp`
+- the UI-wait hook in the test harness
+- the reproducing test
+
+**Method:**
+- Read the diff, and every function in `input_system.cpp` that takes `state.mutex`.
+- Checked `RunOnUIThread` and `RunSynchronous`.
+- Built the SDK's `unit_tests` at 01cc996 in my scratch clone's submodule (-j4) and ran `[hid]`: **103 cases, 1249 assertions, all pass.**
+- Two mutations, both restored.
+
+## The fix
+- `ReleaseUIBlock` no longer takes the input mutex. It sets `consume_held`, then lowers `ui_blocks`.
+- Every read path (`GetState`, `TakePadPresses`, `GetCapabilities`, `SetVibration`, `GetKeystroke`, `GetPadInfo`) now starts with
+  `BeginReadLocked`. That looks at `ui_blocks` once per read (`blocked`), and if no block remains it takes `consume_held` and marks every
+  user's held buttons consumed, without recording any presses.
+- **The ordering is right:** `consume_held` is stored before the decrement, and loaded after it with acquire/release. So a read that sees
+  the block gone always sees the flag.
+- **Nested blocks:** a release while another block remains leaves the flag set until the last one goes.
+- `blocked` is per-read state, written and read only under the mutex, and no path reads it without `BeginReadLocked`.
+
+## Lost or leaked buttons
+- **Leaked:** none. A button held when the block ends is consumed by the next read until it is released, and the consume pass records no
+  press edge, so `TakePadPresses` doesn't see it either.
+  - **Mutation:** with the flag never set, three tests fail (`input_system_test.cpp:151` and `:330` among them).
+- **Lost, Low:** the consumption now happens at the *next read*, not at the release.
+  - A button pressed in the gap between the release and that read is swallowed until it's released.
+  - That gap is one frame in play, but it can be long while nothing reads the pads, for example a held title or a load.
+  - The old code had the same idea with a narrower window. Acceptable, but worth one sentence in the doc comment.
+- **Behaviour change:** `ReleaseUIBlock` no longer refreshes devices or fires connection events. Those now come with the next read,
+  which is harmless.
+
+## Other lock paths
+- **Who else takes `state.mutex`:** only `Start` and `Stop`.
+  - `Start` runs at init.
+  - `Stop` runs from `InputModule::Shutdown`, after the title has unloaded, so no guest reader is inside a driver call then.
+- **UI-thread readers can't self-deadlock:** `RunOnUIThread` runs the function inline on the UI thread (`AppDriverContext`), and
+  `RunSynchronous` returns false once the UI has stopped.
+- **The XAM input block** is taken on a guest thread, so it was never part of this deadlock.
+
+## The test reproduces it
+- **What it does:**
+  1. A guest-like thread reads a pad through a fake driver that waits for the UI thread.
+  2. Meanwhile the console overlay closes.
+  3. The read must finish.
+  4. Then the held A must not reach the title, while a fresh press after its release must.
+- **With `input_system.cpp` reverted to 01cc996^,** the test **fails in 3 s** (`g_ui_wait.timed_out`): the freeze, reproduced and caught.
+  With the fix, it passes.
+
+## Generic enough to upstream: yes
+- Nothing in it is Eat Lead specific, and the change is confined to `InputSystem` and its tests.
+- The commit message explains the lock order and the SDL3 `RunOnUIThread` pump that makes it real.
+- Upstream should hear about the deferred-consume window and the deferred connection events (both above), so they can choose.
+
+### Verdict: eatlead/input-lock-order at 01cc996 - **merge, and offer it upstream**
+- It closes D1 at the root. With it, the console overlay and in-play prompts can no longer freeze the game, and the "never exclusive"
+  workaround on the shaders screen becomes a choice rather than a requirement.
+
+---
+
+# Re-review: PR #14, feature/precompile-runtime at e225e7d (RT1) (2026-12-08)
+
+**Method:**
+- Read the diff.
+- Built e225e7d (-j4) against the existing 202ead1 SDK install, used read-only.
+- Launcher tests: 93/93 pass. Ran three mutations of the pad detector.
+- **Shutdown runs:** Vulkan on lavapipe under Xvfb, with an empty cache so the hold is real, `eatlead_debug.precompile_screen_hold_ms`
+  keeping the screen up, and SIGINT while it shows, 7 times. The build and logs were deleted afterwards.
+
+## RT1: closed
+- The watcher thread reads every pad through `IInputSystem::GetState` every 30 ms while the screen is visible and nothing has skipped.
+- `PadSkipDetector` turns that into a Skip only for a **fresh** A while the screen shows:
+  - an A held when the screen appears must be released first
+  - one press skips once
+  - hiding the screen disarms it
+- **Mutations:** removing the arming, not disarming when the screen hides, and repeating while held are all killed
+  (`precompile_pad_a_skips_only_when_freshly_pressed_on_the_screen`).
+- **The A that skipped doesn't reach the title.** The watcher wraps `Skip` in `AcquireUIBlock` / `ReleaseUIBlock`, so the held A is
+  consumed:
+  - on 202ead1 when the block is released
+  - on 01cc996 at the next read
+- **No pad read on the UI thread.** `GetState` is called only from the watcher's `jthread`. The dialog itself only reads ImGui keys and
+  calls `ReleaseTitleHold`.
+
+## Shutdown
+- `Main` now calls `RequestStop()`, then `app.Shutdown()`, then `precompile.reset()` (the join).
+- **The worry:** after `app.Run()` returns, nothing runs the UI posts that the SDL driver waits on for every pad read
+  (`Pump()` → `RunOnUIThread`). So a watcher `GetState` in flight at shutdown could block the join.
+- **Measured:** SIGINT while the screen shows and the watcher polls, 7 runs (signal at 9 to 14 s): **every run exited 0 within 0-2 s.**
+- **No hang observed.** I didn't pin down which step lets the in-flight read finish; the watcher's 30 ms sleep makes it rare that one is
+  in flight at all.
+- If it ever shows up, joining before `app.Shutdown()` (and skipping the read once a stop is requested) removes the question.
+
+## Findings
+**RT3. Medium: pin 01cc996 together with this.**
+- On 202ead1 the watcher now holds the input mutex every 30 ms while the screen shows, and the SDL driver waits for the UI thread inside
+  that read.
+- An exclusive overlay or prompt that closes on the UI thread during the screen (the console overlay, say) is exactly D1's deadlock, now
+  far more likely because something is reading pads.
+- 01cc996 removes it. **Move the submodule pin to it in the same merge.**
+
+**RT4. Info:**
+- All four users' pads are ORed together, so any pad's A skips. That's fine for a loading screen.
+- The debug `precompile_screen_hold_ms` is `kDebugOnly`, and 0 changes nothing (unit-tested).
+
+### Verdict: PR #14 at e225e7d - **merge, with the SDK pin moved to 01cc996 (RT3)**
+- Pad A now skips, without a pad read on the UI thread, and without the skipping A leaking into the title.
+- Shutdown during the screen is clean in 7 of 7 runs.
+- Merge it with PR #12 (the stamps agree field for field; see above).

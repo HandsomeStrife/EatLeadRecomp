@@ -347,3 +347,35 @@ added.**
   test.
 - The harness changes only make presses more robust, and the three suites here pass 57/57.
 - F1 and F2 are test additions and can follow.
+
+## Re-review: test/skip-gate-f1-f2 at a5b4949 (2026-12-08)
+
+**Scope:** tests only. Three new cases in `cutscenes_logic_test.cpp`, a `polls_per_frame` knob in its `Game` harness, and the
+`press_until` doc line.
+
+**The tests are meaningful.**
+- **F1:** `TestPendingDroppedAtCutsceneEndWithoutPolls` is my probe turned into a test.
+  1. Y → pending.
+  2. Then world ticks with **0 pad polls**: the cutscene ends, and a new one starts.
+  3. `ForceSkip` must be false.
+  4. Then the pad is read again, and nothing may be forced.
+- **F2, fast poller:** `TestFastPollerKeepsFullTimeouts` polls 4 times a frame. It reaches the poll counts at 1.5 s and 2.5 s, and the
+  menu and the pending skip must still have their 2 s and 3 s, then give up after them. That pins the "and" in both directions.
+- **F2, polls before Y:** `TestPollsBeforeYDoNotCount` runs 10 s at full speed (625 polls) before Y, then a slow machine, with both a
+  latched and a modal pause. The skip must survive, so the count has to restart at the state change.
+- **F3:** `notes/autoplay.md` now says that `press_until` presses again after each `every`, and that a line logged before the press
+  counts.
+
+**The mutation claims hold.** I reran my own mutation script on a scratch export of a5b4949. The baseline passes, and:
+
+| # | Mutation | Before | Now |
+|-|-|-|-|
+| G1 | pending timeout back to time only | KILLED | KILLED |
+| G2 | pending timeout counted in polls only | survived | **KILLED** |
+| G3 | closing timeout back to time only | KILLED | KILLED |
+| G4 | closing timeout counted in polls only | survived | **KILLED** |
+| G5 | the poll count not reset on a state change | survived | **KILLED** |
+| G6 | any button in the pause menu asks for a skip | KILLED | KILLED |
+| G7 | the world tick no longer drops a pending skip at the cutscene's end | survived | **KILLED** |
+
+### Verdict: test/skip-gate-f1-f2 at a5b4949 - **merge**

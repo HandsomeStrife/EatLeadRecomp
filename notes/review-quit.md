@@ -110,3 +110,58 @@
 - **Q1:** commit the quit suite and output hashes, so the guard and the YES recognition are protected in the repo.
 - **Q2** has to be handled in whichever merge comes second.
 - Q3 and Q4 are small.
+
+# Re-review: PR #4, feature/quit at 78b2ca2 (2026-12-08)
+
+**Method:**
+- Read `78b2ca2` and the rebase onto `171a63d` (main with PR #10).
+- Trial-merged it in my scratch clone onto both origin/main (`eb37bfb`) and local main (`7e2e55f`, with #7, #11, #13 and #15).
+- Built 78b2ca2 (-j4) and ran `quit_suite.sh` (all 11 runs) and `prompts_suite.sh` (K R O).
+- Everything scratch was deleted afterwards. No worktree touched, Dan's PC not touched.
+
+## It merges cleanly
+- **Onto origin/main `eb37bfb`:** clean, 10 files, +1152 -95.
+- **Onto local main `7e2e55f`:** clean, the same 10 files.
+- Nothing #7, #11, #13 or #15 touched overlaps it.
+
+## Each finding
+**Q1: closed.**
+- `port/tests/headless/quit_suite.sh` is committed, with D E M N K P Q U C H F. **30/30 PASS** on my build:
+  - the debug quit exits 0, and the relaunch keeps the stock prompt (124)
+  - main menu YES / NO / B
+  - pause YES / NO
+  - the pause menu's own Quit goes back to the menu without quitting
+  - the Controller Layout show reaches the glyphs listener
+  - the 7 served files match `quit_outputs.sha256` (only hashes are committed, never game data)
+  - the second start reuses the files
+- The guard (E) and "any YES" (U) are what the earlier mutations broke, so these runs now protect them in the repo.
+
+**Q2: closed.**
+- `eatlead_dialog_ops.cpp` holds the only `REX_HOOK_RAW` on `0x82259630` and `0x82259258`. Glyphs and quit each add a listener in
+  `OnTitleLaunch`, and the glyphs listener body is the removed hooks' body.
+- Run C shows the Controller Layout op reaching glyphs. The prompts suite's switching checks all pass (see Q5 for the script's one red line).
+
+**Q3: closed.** `QuitGame` saves `ctx` before RequestExit and restores it after.
+
+**Q4: closed.**
+- The stamp holds each source's size and a hash of 16 × 64 KB blocks (about 7 MB read instead of 107 MB). The stamp file adds the two
+  watched object positions and the output sizes.
+- Reuse needs the stamp line, nonzero positions, and every output present at its recorded size. A truncated write fails the size check,
+  so it's rebuilt.
+- Run F shows the second start using "already written", serving the files, and exiting 0.
+- **Info:** a reused start no longer re-checks the retail bytes. A player-modified source that keeps its size and all 16 sampled blocks
+  would be served the old patched copy. That's an acceptable trade, and still better than the old size-only stamp.
+
+## New
+**Q5. Medium (the prompts suite is red on this branch): `prompts.txt` waits in the wrong order.**
+- It waits for "button sheet at", *then* for the front-end map load (`wait_for … ce314ea5f3f1f99e\.map`).
+- On this build the map line is logged at 05:34:51.178 and the sheet is found at .195 (asset 0111 directly, without the short-lived 00A2
+  object first). The second `wait_for` only counts lines after the first one ended, so it times out after 60 s.
+- K and R then report "the script ran without failures (matches=0)". All the other prompts checks pass (11/13): the switches, the
+  rebinding and `prompt_icons=false`.
+- The script's own comment ("The sheet is found before the front end map loads") no longer holds after the rebase.
+- **Fix:** wait for the map first, then for the sheet, or wait for either with one regex. Then rerun K and R.
+
+## Verdict: PR #4 at 78b2ca2 - **merge after Q5**
+- Q1-Q4 are closed, the quit suite is 30/30, and the branch merges cleanly onto both origin/main and the main about to be pushed.
+- Q5 is a two-line script fix, but as it stands the prompts suite (K, R) fails on this branch.
