@@ -502,3 +502,53 @@ gives "No ReXGlue SDK at …" until the cache is deleted. The message says what 
 - The override works, and 7 of 8 mutations are killed.
 - **K1** needs to be fixed so the unit suite doesn't go red on machines with an older CMake.
 - K2 and K3 can follow.
+
+## Re-review: PR #9, feature/sdk-version-check at 614d95e (2026-12-08)
+
+**Scope:** `614d95e`, the test script only. It covers K1 (SKIP, with a fallback to `tools/cmake-venv`) and K3 (a severity check for M8, and
+the folder names). The rule and the CMake wiring haven't changed since 9a28055.
+
+**Method:**
+- Read the diff.
+- Ran the script on a scratch export (with `tools/cmake-venv` linked in) under six CMake setups, and redid M8.
+- The export was deleted afterwards.
+
+### K1: closed. The SKIP cannot hide a real failure
+
+| Setup | Result |
+|-|-|
+| default (venv present) | all 16 cases pass |
+| `EATLEAD_TEST_NO_VENV=1`, PATH cmake 3.22 | `SKIP ... (tried: cmake)`, exit 0 |
+| `CMAKE=/usr/bin/cmake` (3.22), venv present | the venv is used, all pass |
+| `CMAKE=/nonexistent` | 16 FAIL ("no result"), exit 16 |
+| `CMAKE=/nonexistent` with `NO_VENV` | 16 FAIL, exit 16 |
+| no cmake on PATH, `NO_VENV` | FAIL, not SKIP (see S1) |
+
+- **The SKIP only fires when every candidate runs and reports a version below 3.25.** A working 3.25+ CMake is always picked, including 4.x
+  (`v[1] > 3`).
+- So the SKIP only stands for "no usable tool", never for a failing case. On this machine, where the venv exists, a SKIP can't happen.
+
+### K3: closed
+- **M8 (STATUS instead of WARNING) is now caught:** both override cases go red.
+- An `AUTHOR_WARNING` still counts as a warning. That's acceptable, since it is still a warning.
+- Only the two override runs have a "CMake Warning" in their log, so no unrelated warning can satisfy the check.
+- The folders are now named `port-<version>`, not `..-<version>`.
+
+### Findings
+
+**S1. Low: a missing binary counts as "3.25+".**
+- `cmake_ok` pipes `--version` into awk without `pipefail`. With no output, awk never reaches its `NR == 1` block and exits 0.
+- So a nonexistent `$CMAKE`, or no `cmake` on PATH at all, is chosen as usable. The script then reports 16 "no result" FAILs instead of a
+  clear message: a SKIP in the no-cmake case, or "CMAKE=... not found".
+- This errs the safe way (loud, never a false pass), but the cause is hidden.
+- **Fix:** add `END { exit NR == 0 }` to the awk script, or check `command -v "$1"` first. If `$CMAKE` was set explicitly and is missing or
+  too old, FAIL naming it instead of silently trying the next candidate.
+
+**S2. Info:**
+- An explicit `CMAKE=` that's too old is silently replaced by the venv. The run is still valid, but the user's choice isn't respected or
+  mentioned. Echoing which CMake was used would make it visible.
+
+### Verdict: PR #9 at 614d95e - **merge**
+- K1 and K3 are closed.
+- The SKIP can't mask a failing case.
+- S1 and S2 are cosmetic and can follow.
