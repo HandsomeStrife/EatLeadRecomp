@@ -138,10 +138,13 @@ uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manife
   const fs::path root = target.lexically_normal();
   uint64_t left = 0;
   // Whatever is still there after a remove: a file another program holds, or something else
-  // standing where a game file would be. fs::remove never deletes a folder that isn't empty.
+  // standing where a game file would be (fs::remove never deletes a folder that isn't empty). A
+  // file that can't even be looked at (a folder without permission) counts as there: only "no such
+  // file" means gone, so not knowing never reads as success.
   const auto remove = [&](const fs::path& path) {
     fs::remove(path, ec);
-    if (fs::exists(fs::symlink_status(path, ec))) ++left;
+    const fs::file_status status = fs::symlink_status(path, ec);
+    if (ec ? ec != std::errc::no_such_file_or_directory : fs::exists(status)) ++left;
   };
   for (const ManifestFile& file : manifest.Files()) {
     const auto path = TargetPath(target, file.path);
@@ -155,8 +158,12 @@ uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manife
       folders.insert(dir);
     }
   }
-  remove(target / kJournalName);
-  remove(target / kMarkerName);
+  // The journal and marker go last, and only once every file is gone: they are what makes the
+  // folder recognisably ours, so a retry (or a later uninstall) can still delete the leftovers.
+  if (left == 0) {
+    remove(target / kJournalName);
+    remove(target / kMarkerName);
+  }
   // Deepest folders first; fs::remove only removes empty ones.
   for (auto it = folders.rbegin(); it != folders.rend(); ++it) fs::remove(*it, ec);
   return left;

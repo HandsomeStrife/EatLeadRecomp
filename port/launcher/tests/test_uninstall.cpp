@@ -1,6 +1,7 @@
 // eatlead launcher tests - uninstalling removes only what the wizard copied (review Q4)
 
 #include <chrono>
+#include <cstdio>
 #include <thread>
 
 #include "core/install_job.h"
@@ -95,6 +96,44 @@ TEST(uninstall_says_when_some_files_couldnt_be_deleted) {
   CHECK(!fs::exists(s.games / "default.xex"));  // the rest went
   // install.toml stays, so the game still knows where its leftovers are.
   CHECK(fs::exists(s.paths.InstallRecord()));
+}
+
+TEST(uninstall_counts_files_it_cant_look_at_as_left) {
+  Setup s = InstallInto("uninstall_unreadable");
+  // A folder the uninstall can't look into (no permissions): its files can't be deleted or even
+  // checked, and "can't tell" must not read as "gone".
+  const fs::path maps = s.games / "Maps";
+  std::error_code ec;
+  fs::permissions(maps, fs::perms::none, fs::perm_options::replace, ec);
+  // Proved, not assumed: root (or Windows, where these bits don't apply) can still look inside.
+  const bool blocked = !ec && (fs::symlink_status(maps / "A.map", ec), ec.value() != 0);
+  if (!blocked) {
+    fs::permissions(maps, fs::perms::owner_all, fs::perm_options::replace, ec);
+    std::fprintf(stderr, "  skipped: this system lets the tests look into a folder without permissions\n");
+    return;
+  }
+  const DeleteResult result = DeleteInstalledGame(s.paths, s.manifest);
+  fs::permissions(maps, fs::perms::owner_all, fs::perm_options::replace, ec);
+  CHECK(result.outcome == DeleteOutcome::kIncomplete && result.ExitCode() == 13);
+  CHECK(result.left >= 2);  // Maps/A.map and Maps/B.map, at least
+  CHECK(fs::exists(maps / "A.map"));
+  CHECK(fs::exists(s.paths.InstallRecord()));
+}
+
+TEST(uninstall_can_be_retried_after_a_partial_delete) {
+  Setup s = InstallInto("uninstall_retry");
+  fs::remove(s.games / "Maps" / "A.map");
+  test::WriteBytes(s.games / "Maps" / "A.map" / "inside.txt", test::Pattern(10, 4));
+  CHECK(DeleteInstalledGame(s.paths, s.manifest).outcome == DeleteOutcome::kIncomplete);
+  // Still recognisably ours, so the leftovers can be deleted later.
+  CHECK(HasInstallMarker(s.games));
+  // Whatever held it lets go; the retry finishes the job.
+  fs::remove_all(s.games / "Maps" / "A.map");
+  const DeleteResult retry = DeleteInstalledGame(s.paths, s.manifest);
+  CHECK(retry.outcome == DeleteOutcome::kDeleted && retry.ExitCode() == 0);
+  CHECK(!HasInstallMarker(s.games));
+  CHECK(!fs::exists(s.games / kJournalName));
+  CHECK(!fs::exists(s.paths.InstallRecord()));
 }
 
 TEST(uninstall_says_when_there_is_no_install_record) {

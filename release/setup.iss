@@ -106,14 +106,18 @@ begin
   else
     case Code of
       10: Result := 'The game files weren''t deleted: the game no longer has a record of where it installed them.';
-      11: Result := 'The game files weren''t deleted: they are your own folder or disc image, not a copy the game made.';
+      11: Result := 'The game files weren''t deleted: they are your own folder or disc image, not a copy the game made, ' +
+                    'so they are yours to keep.';
       12: Result := 'Nothing was deleted: that folder doesn''t look like one the game installed, and it may hold other things.';
       13: Result := 'Some of the game files couldn''t be deleted, probably because another program is using them.';
     else
       Result := 'The game files may not all have been deleted (error ' + IntToStr(Code) + ').';
     end;
-  Result := Result + #13#10#13#10 + 'They are still in:' + #13#10 + GamePath + #13#10#13#10 +
-            'You can delete them yourself. Only delete the Eat Lead files if that folder also holds other things.';
+  Result := Result + #13#10#13#10 + 'They are still in:' + #13#10 + GamePath;
+  // Not for the player's own copy (11): nothing suggests deleting what they made themselves.
+  if (not Started) or (Code <> 11) then
+    Result := Result + #13#10#13#10 +
+              'You can delete them yourself. Only delete the Eat Lead files if that folder also holds other things.';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
