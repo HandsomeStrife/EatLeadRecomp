@@ -194,3 +194,41 @@ TEST(precompile_warm_is_written_when_creation_finished_for_real) {
   CHECK(!ShouldWriteWarm(Progress(Phase::kCreating, 3613, 3612, 900, true), 3613));
   CHECK(!ShouldWriteWarm(Progress(Phase::kNotStarted, 0, 0, 0, true), 0));
 }
+
+TEST(precompile_pad_a_skips_only_when_freshly_pressed_on_the_screen) {
+  PadSkipDetector pad;
+  // Hidden screen: nothing counts, not even a press.
+  CHECK(!pad.Update(false, 0));
+  CHECK(!pad.Update(false, kPadButtonA));
+  // A held from before the screen appeared has to be released first.
+  CHECK(!pad.Update(true, kPadButtonA));
+  CHECK(!pad.Update(true, kPadButtonA));
+  CHECK(!pad.Update(true, 0));
+  CHECK(pad.Update(true, kPadButtonA));
+  // One press is one Skip; holding it doesn't repeat.
+  CHECK(!pad.Update(true, kPadButtonA));
+  CHECK(!pad.Update(true, 0));
+  CHECK(pad.Update(true, kPadButtonA | 0x0010));  // A with Start still counts.
+  // Other buttons never skip.
+  PadSkipDetector other;
+  CHECK(!other.Update(true, 0));
+  CHECK(!other.Update(true, 0x2000));  // B
+  CHECK(!other.Update(true, 0x0010));  // Start
+  // Hiding disarms: a press that began before the screen came back doesn't count.
+  PadSkipDetector again;
+  CHECK(!again.Update(true, 0));
+  CHECK(!again.Update(false, 0));
+  CHECK(!again.Update(true, kPadButtonA));
+}
+
+TEST(precompile_debug_screen_hold_keeps_the_screen_up) {
+  ScreenView closed;
+  closed.closed = true;
+  const ScreenView kept = ApplyDebugScreenHold(closed, 1000, 6000);
+  CHECK(kept.visible);
+  CHECK(!kept.closed);
+  CHECK(ApplyDebugScreenHold(closed, 6000, 6000).closed);
+  CHECK(ApplyDebugScreenHold(closed, 10, 0).closed);  // Off.
+  ScreenView hidden;
+  CHECK(!ApplyDebugScreenHold(hidden, 10, 0).visible);
+}

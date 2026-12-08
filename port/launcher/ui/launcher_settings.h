@@ -54,6 +54,10 @@ class PrecompileDebugSettings final : public rex::SettingOwner {
               "Press the shaders screen's Skip this many ms after the title launch, 0 for never "
               "(headless tests)",
               rex::Range{0, 600000}, rex::kDebugOnly);
+  REX_SETTING(i32, precompile_screen_hold_ms, 0,
+              "Keep the shaders screen drawn this many ms after the title launch, 0 for normal "
+              "(input checks on a fast machine)",
+              rex::Range{0, 600000}, rex::kDebugOnly);
 };
 
 InstallerSettings& GetInstallerSettings();

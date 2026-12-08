@@ -151,6 +151,29 @@ ScreenView EvaluateScreen(const PrecompileProgress& progress, bool cold, double 
   return view;
 }
 
+ScreenView ApplyDebugScreenHold(ScreenView view, double since_launch_ms, double hold_ms) {
+  if (hold_ms > 0.0 && since_launch_ms < hold_ms) {
+    view.visible = true;
+    view.closed = false;
+  }
+  return view;
+}
+
+bool PadSkipDetector::Update(bool screen_visible, uint16_t buttons) {
+  const bool a_down = (buttons & kPadButtonA) != 0;
+  if (!screen_visible) {
+    armed_ = false;
+    return false;
+  }
+  if (!a_down) {
+    armed_ = true;
+    return false;
+  }
+  if (!armed_) return false;
+  armed_ = false;
+  return true;
+}
+
 bool HoldLooksStuck(const PrecompileProgress& progress, double since_launch_ms) {
   return progress.held && progress.phase == PrecompileProgress::Phase::kNotStarted &&
          since_launch_ms >= kStuckNotStartedMs;

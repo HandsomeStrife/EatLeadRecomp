@@ -100,6 +100,34 @@ struct ScreenView {
 ScreenView EvaluateScreen(const PrecompileProgress& progress, bool cold, double since_launch_ms,
                           bool seen_held);
 
+/**
+ * Test hook (eatlead_debug.precompile_screen_hold_ms): keeps the screen drawn until hold_ms after
+ * launch, whatever the SDK's hold does, so input can be checked on a fast machine. 0 changes nothing.
+ */
+ScreenView ApplyDebugScreenHold(ScreenView view, double since_launch_ms, double hold_ms);
+
+/** The pad's A button (XINPUT_GAMEPAD_A, rex::hid::kPadA). */
+constexpr uint16_t kPadButtonA = 0x1000;
+
+/**
+ * Pad Skip: the SDK doesn't feed pads to ImGui, so the watcher reads them through the input system
+ * and asks this whether that is a Skip. Only a fresh A press while the screen shows counts: an A
+ * already down when the screen appears (the press that left the install wizard, say) has to be
+ * released first, and one press skips once.
+ */
+class PadSkipDetector {
+ public:
+  /**
+   * @param screen_visible Whether the screen is drawn now.
+   * @param buttons The buttons of every pad, ORed.
+   * @return True for the poll that sees the press.
+   */
+  bool Update(bool screen_visible, uint16_t buttons);
+
+ private:
+  bool armed_ = false;
+};
+
 /** "About 40 s left" or "About 3 min left", rounded up to 5 s; empty below kEtaMinDone. */
 std::string FormatTimeLeft(const PrecompileProgress& progress);
 

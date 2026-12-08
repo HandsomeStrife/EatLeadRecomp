@@ -396,8 +396,10 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     app.Run();
   }
   health_timer = {};  // Stops it: quitting within the first minute doesn't count as healthy.
+  if (precompile) precompile->RequestStop();
+  const int code = app.Shutdown();
   precompile.reset();
-  return app.Shutdown();
+  return code;
 }
 
 }  // namespace eatlead::launcher

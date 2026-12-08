@@ -13,6 +13,7 @@
 
 #include <rex/app/title_app.h>
 #include <rex/gpu/graphics_system.h>
+#include <rex/hid/input_system.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
 #include <rex/settings_registry.h>
@@ -59,6 +60,15 @@ std::string NowUtc() {
                      std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
 }
 
+// Starts a held title now. The screen's Skip and the pad watcher both land here; the first wins.
+void Skip(rex::gpu::IGraphicsSystem& gpu, std::atomic<bool>& skipped,
+          const PrecompileProgress& progress, const char* source) {
+  if (skipped.exchange(true)) return;
+  REXLOG_INFO("precompile: skipped by the {} at {} of {} after {:.0f} ms", source, progress.done,
+              progress.total, progress.elapsed_ms);
+  gpu.ReleaseTitleHold();
+}
+
 // The cold/warm decision, made by the watcher once the SDK reports the storage kind (a moment after
 // LaunchTitle) and read by the dialog every frame.
 constexpr int kReasonUnknown = -1;
@@ -66,8 +76,9 @@ constexpr int kReasonUnknown = -1;
 class PrecompileDialog final : public LatchedDialog {
  public:
   PrecompileDialog(rex::gpu::IGraphicsSystem& gpu, const std::atomic<int>& reason,
-                   Clock::time_point start)
-      : gpu_(gpu), reason_(reason), start_(start) {}
+                   std::atomic<bool>& visible, Clock::time_point start, double debug_hold_ms)
+      : gpu_(gpu), reason_(reason), shared_visible_(visible), start_(start),
+        debug_hold_ms_(debug_hold_ms) {}
 
   // Never exclusive: the title is held while the screen shows, so there is no title input to
   // block, and a dialog that blocks input and closes while the title polls a pad deadlocks the SDK
@@ -82,14 +93,15 @@ class PrecompileDialog final : public LatchedDialog {
     const int reason_value = reason_.load(std::memory_order_acquire);
     const ColdReason reason =
         reason_value == kReasonUnknown ? ColdReason::kWarm : static_cast<ColdReason>(reason_value);
-    const ScreenView view =
-        EvaluateScreen(progress, reason != ColdReason::kWarm, MsSince(start_), seen_held_);
-    if (view.closed) {
-      visible_ = false;
+    const ScreenView view = ApplyDebugScreenHold(
+        EvaluateScreen(progress, reason != ColdReason::kWarm, MsSince(start_), seen_held_),
+        MsSince(start_), debug_hold_ms_);
+    if (view.closed || skipped_.load()) {
+      shared_visible_ = false;
       return false;
     }
-    visible_ = view.visible;
-    if (!visible_) return true;
+    shared_visible_ = view.visible;
+    if (!view.visible) return true;
     if (!shown_logged_) {
       shown_logged_ = true;
       REXLOG_INFO("precompile: screen shown ({})",
@@ -122,30 +134,32 @@ class PrecompileDialog final : public LatchedDialog {
     ImGui::SetItemDefaultFocus();
     const bool key = EnterThisFrame() || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
                      ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false);
-    if ((button || key) && !skipped_) {
-      skipped_ = true;
-      REXLOG_INFO("precompile: skipped at {} of {} after {:.0f} ms", progress.done, progress.total,
-                  progress.elapsed_ms);
-      gpu_.ReleaseTitleHold();
+    if (button || key) {
+      Skip(gpu_, skipped_, progress, button ? "button" : "keyboard");
     }
     EndPanel();
     return true;
   }
 
+ public:
+  std::atomic<bool>& skipped() { return skipped_; }
+
  private:
   rex::gpu::IGraphicsSystem& gpu_;
   const std::atomic<int>& reason_;
+  std::atomic<bool>& shared_visible_;
   const Clock::time_point start_;
-  bool visible_ = false;
+  const double debug_hold_ms_;
   bool seen_held_ = false;
   bool shown_logged_ = false;
-  bool skipped_ = false;
+  std::atomic<bool> skipped_{false};
 };
 
 }  // namespace
 
 struct PrecompileRuntime::State {
   std::atomic<int> reason{kReasonUnknown};
+  std::atomic<bool> visible{false};
   std::optional<PrecompileDialog> dialog;
   rex::ScopeGuard listening;
   rex::ScopeGuard shown;
@@ -187,7 +201,8 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
     }
   }
 
-  state_->dialog.emplace(gpu, state_->reason, start);
+  const double debug_hold_ms = GetPrecompileDebugSettings().precompile_screen_hold_ms.Get();
+  state_->dialog.emplace(gpu, state_->reason, state_->visible, start, debug_hold_ms);
   rex::ui::IUISystem& ui = app.GetUI();
   state_->listening = ui.AddEventListener(*state_->dialog);
   state_->shown = ui.AddDialog(*state_->dialog);
@@ -195,13 +210,20 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
   // Off the UI thread: it decides cold or warm as soon as the storage kind is known, releases a
   // stuck hold even if nothing draws, and writes warm.toml when creation finishes, which after
   // Skip is during play.
-  state_->watcher = std::jthread([&gpu, &reason = state_->reason, start, now, warm,
+  // Pads reach Skip only through here: the SDK doesn't feed them to ImGui. The input system is read
+  // on this thread, never the UI thread, because a pad read may wait for the UI thread.
+  rex::hid::IInputSystem& input = app.GetInput();
+  state_->watcher = std::jthread([&gpu, &input, &reason = state_->reason,
+                                  &visible = state_->visible,
+                                  &skipped = state_->dialog->skipped(), start, now, warm,
                                   warm_file, usable = prepared.pipelines_usable,
                                   skip_after_ms = GetPrecompileDebugSettings()
                                                       .precompile_skip_after_ms.Get()](
                                      std::stop_token stop) mutable {
     bool released_stuck = false;
     bool debug_skipped = false;
+    bool done = false;
+    PadSkipDetector pad;
     while (!stop.stop_requested()) {
       const PrecompileProgress progress = ToModel(gpu.GetPipelinePrecompileProgress());
       if (reason.load(std::memory_order_relaxed) == kReasonUnknown) {
@@ -224,9 +246,21 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
       }
       if (skip_after_ms > 0 && !debug_skipped && progress.held && MsSince(start) >= skip_after_ms) {
         debug_skipped = true;
-        REXLOG_INFO("precompile: skipped at {} of {} after {:.0f} ms (eatlead_debug)",
-                    progress.done, progress.total, progress.elapsed_ms);
-        gpu.ReleaseTitleHold();
+        Skip(gpu, skipped, progress, "debug timer");
+      }
+      const bool screen = visible.load();
+      uint16_t buttons = 0;
+      if (screen && !skipped.load()) {
+        for (u32 user = 0; user < 4; ++user) {
+          if (auto reading = input.GetState(user)) buttons |= reading->state.buttons;
+        }
+      }
+      if (pad.Update(screen, buttons)) {
+        // The A that skipped is still down; a UI block's end consumes held buttons, so the title
+        // doesn't start with it pressed.
+        input.AcquireUIBlock();
+        Skip(gpu, skipped, progress, "pad");
+        input.ReleaseUIBlock();
       }
       if (!released_stuck && HoldLooksStuck(progress, MsSince(start))) {
         released_stuck = true;
@@ -234,7 +268,8 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
                      "starting it");
         gpu.ReleaseTitleHold();
       }
-      if (progress.phase == PrecompileProgress::Phase::kDone) {
+      if (!done && progress.phase == PrecompileProgress::Phase::kDone) {
+        done = true;
         REXLOG_INFO("precompile: {} pipelines created in {:.0f} ms, {} failed", progress.total,
                     progress.elapsed_ms, progress.failed);
         if (progress.failed > 0) {
@@ -256,12 +291,17 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
                       "the next start is treated as cold again",
                       usable);
         }
-        return;
       }
+      // Done, and no screen left to read pads for.
+      if (done && !visible.load()) return;
       std::this_thread::sleep_for(std::chrono::milliseconds(
-          reason.load(std::memory_order_relaxed) == kReasonUnknown ? 10 : 100));
+          reason.load(std::memory_order_relaxed) == kReasonUnknown ? 10 : (screen ? 30 : 100)));
     }
   });
+}
+
+void PrecompileRuntime::RequestStop() {
+  if (state_->watcher.joinable()) state_->watcher.request_stop();
 }
 
 PrecompileRuntime::~PrecompileRuntime() {

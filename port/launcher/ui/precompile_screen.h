@@ -22,7 +22,12 @@ class PrecompileRuntime {
  public:
   /** Call right after LaunchTitle succeeded, on the thread that runs the app. */
   explicit PrecompileRuntime(rex::app::TitleApp& app);
-  /** Stops the watcher and removes the screen. Before Shutdown. */
+  /**
+   * Asks the watcher to stop, without waiting. Call before the app shuts down: a pad read on the
+   * watcher may be waiting for the UI thread, and Shutdown is what lets it finish.
+   */
+  void RequestStop();
+  /** Joins the watcher and removes the screen. After Shutdown. */
   ~PrecompileRuntime();
 
   PrecompileRuntime(const PrecompileRuntime&) = delete;
