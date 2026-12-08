@@ -1,9 +1,10 @@
 # Keyboard and mouse button prompts (notes/kbm.md 7): on the main menu, a key switches the prompt
 # sheet's fetch constant to the port's 512x512 sheet, a pad press puts the game's back, a key
 # switches again. Needs --eatlead_kbm.debug_log=true for the fetch constant lines.
-# The sheet is found before the front end map loads.
-wait_for eatlead_glyphs: button sheet at 180
-wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 60
+# Waits for the front end map only: the button sheet is found around the same time, before or after
+# it depending on the build (a wait_for only counts lines after the previous one), and
+# prompts_suite.sh checks the "button sheet at" line itself.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
 wait 8
 press START
 wait 4
