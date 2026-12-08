@@ -59,25 +59,16 @@ endian swaps, PNG output).
 
 ## Example: boot to a level and walk forward
 
-`port/tests/autoplay/example.txt`, run on Dan's PC on 2026-12-07 (0 failures: title, main menu, the level
+`port/tests/autoplay/example.txt`, run on Dan's PC on 2026-12-07 and again on main's build 2026-12-08 (0 failures: title, main menu, the level
 `maps\342be9db1b25fc10.map` loads, Matt walks forward and the camera turns right):
 
 ```
 # Boot, skip to the main menu, continue the saved game and walk forward.
 marker example start
-# The logo movies skip with START / A.
-wait_for ApplyFrameRate 120
-wait 8
-press START
-wait 2
-press A
-wait 2
-press START
-wait 2
-press A
-# The front end (title and menus) loads.
-wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 120
-wait 15
+# The front end (title and menus) loads: at once with eatlead.skip_intro (the default), after the
+# logo movies without it.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait 12
 screenshot title
 # "Press the START button", then the autosave notice (A: Continue).
 press START
