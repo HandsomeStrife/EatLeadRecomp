@@ -103,6 +103,46 @@ What gets restored:
 - If there's no save, fall through to the normal menu.
 - **Effort:** about 1–2 days after the logging pass. **Risk: low.** It uses only the game's own load path. The worst case is landing at the main menu.
 
+### 3.1 Logging pass (2026-12-08, headless, feature/resume-on-launch)
+Hooks on `gcDoSaveGameOp::Execute` `0x82235138` (op at +0x0C) and `gcDoLoadMap::Execute` `0x82183918`, with every dialog Show
+logged. `gcDoLoadMap` is class id 0xB2, factory `0x821AD3F0` (found from its registration call at `0x821AD4EC`), vtable `0x8200AFB0`,
+0x38 bytes; Execute is slot 13. `eatlead_resume.debug_log` keeps these hooks' log lines. The seeded save is a level 1 save written by a
+headless new game (flow_suite.sh G); it names its map at offset 8 (`342be9db1b25fc10`).
+
+| Step | Seeded save | Fresh profile | Damaged save (random bytes, or cut to 100 bytes) |
+|-|-|-|-|
+| Boot | op 12, then op 19 at the splash | same | same |
+| START on the title | op 12, `DG_AutosaveMessage`, `DG_MainMenu` | same | same |
+| A on the first menu item | `DG_MemCardWait`, op 13, **op 3** | `DG_MemCardWait`, op 13, **op 14** (`save:\Profile1` not found) | op 13, op 3 |
+| A again | **`DG_YesNo`** ("load the saved data?") | **`DG_Difficulty`** (New Game) | `DG_YesNo` |
+| A (YES) | `DG_YesNo` shown again, op 6, op 1, the saved map opens 0.25 s later, then the checkpoint (a tutorial card here) | `gcDoLoadMap` (the new-game map) | op 6, op 1, **then nothing**: no map, no error dialog |
+
+- **Continue never runs `gcDoLoadMap`.** The saved map is loaded by the save ops (op 6 sets up `Save<n>.sav`, op 1 reads it). Only New
+  Game uses `gcDoLoadMap`.
+- The first menu item branches on the profile: with a profile that has a save (op 3) the next A asks to load it; with a new profile
+  (op 14) the next A opens New Game's difficulty screen. So the walk must never press past op 14.
+- A damaged save is accepted by YES and then nothing happens: the main menu stays up with its first item selected and still
+  answers. A asks again to load the save (`DG_YesNo`, without op 13: the profile check already ran), and YES tries again.
+
+### 3.2 As built (`eatlead_resume.cpp`, `eatlead_resume_logic.h`)
+- `eatlead.resume_on_launch` (off by default, applies at the next start). Debug: `eatlead_resume.debug_log`.
+- **It walks the game's own menu** with presses through `eatlead_pad_inject`, and only presses the next button once the game has shown
+  what the table says comes first: the title (front end map loaded, game paused) → START; `DG_MainMenu` → A; op 13 then op 3 → A;
+  `DG_YesNo` → A (YES is the default); a map other than the front end opens → done ("resumed"). It waits 1.5 s on each screen first,
+  because a press while a screen animates in is lost. START is pressed again every 3 s while the title still holds the game, three
+  times at most.
+- **It stops ("gave up") with nothing more pressed** on anything else: op 14 (a new profile), save ops out of order, a dialog other than
+  the storage card after the first A, anything but `DG_YesNo` for the load prompt, a dialog after YES other than the prompt again, the
+  storage card or the loading screen, or a step that takes too long (8 s, or 15 s for the map after YES). After YES the game has
+  already taken over, so the worst case is the main menu (a damaged save).
+- **It never starts** when the setting is off, when no `Save*.sav` exists under `<user_root>/<profile>/445007EB/`, or when Shift
+  (keyboard) or BACK (any pad) is held before it presses START. It **cancels** when the player presses anything (a pad filter sees the
+  player's presses; the walk's own go in after the filters).
+- Dialog names come from `eatlead_dialog_ops` and each op's own text (vtable slot 0x60), map opens from `game_state::AddMapCallback`.
+- **Tests:** `port/tests/resume_logic_test.cpp` (the walk, off / no save / bypass / cancel, a new profile stops before New Game, a
+  damaged save gives up and presses nothing more, unexpected screens, timeouts and START retries; ten mutations of its guards all
+  fail it). `port/tests/headless/resume_suite.sh` runs V O N C T B S on the real game: see port/tests/README.md.
+
 ## 4. True snapshot feasibility
 - Guest threads are real host threads running recompiled C++. Their PPC register state and call stacks live in **host** stack frames (`thread_local` KernelThread, fibers in `kernel_thread.cpp`).
 - Even at the loading screen, the save worker (`0x82203900`), audio, streaming and the GPU command processor threads are mid-call.

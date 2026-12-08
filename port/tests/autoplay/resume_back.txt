@@ -1,0 +1,6 @@
+# BACK held from the start: resume is bypassed and nothing is pressed.
+hold BACK
+wait_for eatlead_resume: (bypassed|resumed|gave up|cancelled) 150
+release BACK
+wait 15
+quit

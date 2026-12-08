@@ -47,6 +47,12 @@ class EatleadSettings final : public rex::SettingOwner {
               "Pause when the window loses focus: opens the game's pause menu when you switch to "
               "another window during play (also when you click another monitor). Muting is the "
               "separate apu.mute_unfocused setting");
+  // See notes/savestate.md section 3 and eatlead_resume_logic.h.
+  REX_SETTING(bool, resume_on_launch, false,
+              "Resume where you left off: at start-up, go through the game's own Continue to your "
+              "last checkpoint. Hold Shift or BACK while the game starts to go to the menu "
+              "instead. Applies at the next start",
+              rex::kRequiresRestart);
   // Test harness, notes/autoplay.md. Off (and inert) when empty.
   REX_SETTING(std::string, autoplay, "",
               "Test harness: path of an autoplay script to run at launch (empty: off)",

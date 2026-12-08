@@ -1,0 +1,5 @@
+# Shift held from the start: resume is bypassed and nothing is pressed.
+key Shift 40
+wait_for eatlead_resume: (bypassed|resumed|gave up|cancelled) 150
+wait 15
+quit

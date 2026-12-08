@@ -1,0 +1,10 @@
+# Resume with a damaged save: the walk gives up after YES, and the main menu must still answer:
+# A on its first item asks again to load the save (the profile check already ran, so no op 13).
+# Needs --eatlead_resume.debug_log=true for the dialog lines.
+wait_for eatlead_resume: gave up 150
+wait 3
+marker menu check
+press A
+wait_for eatlead_resume: show 'FullscreenUI.Show. DG_YesNo 15
+wait 2
+quit

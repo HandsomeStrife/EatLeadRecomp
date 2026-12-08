@@ -5,6 +5,7 @@
 #include <string_view>
 #include <utility>
 
+#include <rex/path_settings.h>
 #include <rex/app/title_app.h>
 #include <rex/gpu/graphics_system.h>
 #include <rex/logging/log_category.h>
@@ -21,6 +22,7 @@
 #include "eatlead_load_waits.h"
 #include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
+#include "eatlead_resume.h"
 #include "eatlead_settings.h"
 #include "eatlead_settings_menu.h"
 #include "eatlead_title_defaults.h"
@@ -73,6 +75,7 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(settings.Register(eatlead::quit::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::settings_menu::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::kbm::Settings()));
+    REX_TRY_VOID(settings.Register(eatlead::resume::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::cutscenes::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
@@ -102,6 +105,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::load_waits::Install();
     eatlead::focus::Install(GetUI());
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
+    eatlead::resume::Init(GetInput(), REX_PATHS().user_root.Get());
     eatlead::glyphs::InitUi(GetUI());
     eatlead::settings_menu::InitUi(GetUI(), GetInput());
     return eatlead::kbm::Init(GetInput(), GetUI());
@@ -110,6 +114,7 @@ class EatleadApp : public rex::app::TitleApp {
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     REX_TRY_VOID(TitleApp::OnTitleLaunch(title));
     REX_TRY_VOID(eatlead::autoplay::OnTitleLaunch(title));
+    eatlead::resume::OnTitleLaunch();
     REX_TRY_VOID(eatlead::glyphs::OnTitleLaunch(title));
     eatlead::kbm::OnTitleLaunch(title);
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.

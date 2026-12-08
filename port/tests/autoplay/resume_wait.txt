@@ -1,0 +1,5 @@
+# Resume where you left off (notes/savestate.md section 3): nothing is pressed; the port walks the
+# game's own Continue. Waits for the walk to end one way or the other, then a little longer.
+wait_for eatlead_resume: (resumed|gave up|off|no save file|bypassed|cancelled) 150
+wait 10
+quit
