@@ -1,11 +1,29 @@
 #!/bin/bash
 # Configures port/CMakeLists.txt against fake SDK prefixes that report different versions, and checks
-# which ones the patched-SDK check accepts (cmake/EatleadSdkVersion.cmake). Needs CMake 3.25+ ($CMAKE)
-# and a C++ compiler, no SDK and no game data. Exit code = failing cases.
+# which ones the patched-SDK check accepts (cmake/EatleadSdkVersion.cmake). Needs CMake 3.25+ and a C++
+# compiler, no SDK and no game data. CMake is taken from, in order: $CMAKE, <repo>/tools/cmake-venv/bin/cmake
+# (skipped when EATLEAD_TEST_NO_VENV=1), cmake on PATH; the first one that is 3.25+ wins. With none, the test
+# prints SKIP and exits 0. Exit code = failing cases.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 port=$here/..
-cmake=${CMAKE:-cmake}
+repo=$(cd "$here/../.." && pwd)
+
+cmake_ok() { # <cmake>: is it runnable and 3.25 or newer?
+  "$1" --version 2>/dev/null | awk 'NR == 1 { split($3, v, "."); exit !(v[1] > 3 || (v[1] == 3 && v[2] >= 25)) }'
+}
+cmake=
+candidates=()
+[ -n "${CMAKE:-}" ] && candidates+=("$CMAKE")
+[ -z "${EATLEAD_TEST_NO_VENV:-}" ] && [ -x "$repo/tools/cmake-venv/bin/cmake" ] && candidates+=("$repo/tools/cmake-venv/bin/cmake")
+candidates+=(cmake)
+for c in "${candidates[@]}"; do
+  if cmake_ok "$c"; then cmake=$c; break; fi
+done
+if [ -z "$cmake" ]; then
+  echo "SKIP: no CMake 3.25+ found (tried: ${candidates[*]}); set CMAKE=... or create tools/cmake-venv"
+  exit 0
+fi
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}/sdk-version
 rm -rf "$out"; mkdir -p "$out"
 
@@ -27,21 +45,17 @@ fails=0
 src=$port
 check() { # <expect accept|refuse|warn> <version> [extra cmake args]
   local expect=$1 version=$2; shift 2
-  local dir=$out/$(basename "$src")-$version$*; dir=${dir// /_}
+  local dir=$out/$(basename "$(cd "$src" && pwd)")-$version$*; dir=${dir// /_}
   fake_sdk "$dir/sdk" "$version"
   "$cmake" -S "$src" -B "$dir/build" -DEATLEAD_REXGLUE_PREFIX="$dir/sdk" "$@" >"$dir/log" 2>&1
   local got
   if grep -q "this port needs version" "$dir/log"; then
-    if grep -q "FAKE SDK REACHED" "$dir/log"; then got=warn; else got=refuse; fi
+    if grep -q "FAKE SDK REACHED" "$dir/log" && grep -q "CMake Warning" "$dir/log"; then got=warn; else got=refuse; fi
   elif grep -q "FAKE SDK REACHED" "$dir/log"; then got=accept
   else got="no result (see $dir/log)"; fi
   if [ "$got" = "$expect" ]; then echo "ok   $version $* -> $got"
   else echo "FAIL $version $* -> $got, expected $expect"; fails=$((fails + 1)); fi
 }
-
-if ! "$cmake" --version | awk 'NR == 1 { split($3, v, "."); exit !(v[1] > 3 || (v[1] == 3 && v[2] >= 25)) }'; then
-  echo "FAIL: $("$cmake" --version | head -1), need 3.25+ (set CMAKE=...)"; exit 1
-fi
 
 check accept "$base.$need"                     # the pinned SDK
 check accept "$base.$((need + 1))"             # more patches than we need
