@@ -544,3 +544,80 @@ Boots of this build on Vulkan (lavapipe), quitting by autoplay 5 s after the fro
   it and turns the hold on by default.
   - Either fix it in the SDK before any Linux release, or make the hold default to on only for D3D12.
   - Then check a warm start on a Steam Deck or another RADV machine.
+
+# Review: fix/shaders-quit-button at a1c3ab3 (2026-12-08)
+
+**Scope:**
+- **1d4ea6d:** `QuitPlacementFor(page)`, the Preparing shaders page's own Quit button, the footer link no longer shown on that page,
+  and a test.
+- **6415369:** notes only (the release dry run).
+- **a1c3ab3:** `release.ps1` writes `notes.md` with `Write-Utf8NoBom`, and `Assert-NoBom` checks `notes.md` and `update.toml` after
+  `make-update` and again under `-Publish`.
+
+**Method:**
+- Read every changed line, the rest of `DrawPreparingShaders`, `Frame` and `DrawFooter`, the picker wait, and ImGui 1.92.5's
+  `ItemHoverable`. Read the whole of `release.ps1`'s notes path, from the CHANGELOG section to the upload.
+- Built the launcher tests standalone from a scratch export (clang-20, -j4): **131/131 pass**.
+- 4 mutations of `QuitPlacementFor`, all **killed**: shader page with no Quit, shader page back to the link, preflight losing its
+  link, every page getting the link.
+- Trial-merged onto current main `2925971` in my scratch clone: clean, 6 files.
+- There's no PowerShell here, so `release.ps1` is reviewed by reading only; the author's three runs were on the PC. Dan's PC not
+  touched, no worktree touched, scratch deleted.
+
+## Quit can never be hidden or disabled: holds
+- **On the shader page, Quit is drawn unconditionally:**
+  - `DrawPreparingShaders` has no early return.
+  - The page button sits after the optional Skip, outside any `if` except the placement check, and `Button` defaults to enabled.
+  - The page is never `kFooterLink`, so it never offers two.
+- **With a file picker open** ("Report a problem" works on this page too):
+  - The page is drawn inside `BeginDisabled(picking)`, so the page button is disabled.
+  - The footer then shows its Quit link, because `pick_wait_.QuitEnabled()` is always true.
+  - The footer is outside the disabled block, and `SetInputBlocked` is cleared before it.
+- So in every state exactly one live Quit is reachable. It sets the same `quit_` as the old link, so the shutdown path is the one
+  the old link used.
+- The panel auto-sizes, and the button sits above the footer where the old link was, so it's no more likely to be clipped on a small
+  window than before.
+
+## The BOM check can't block a legitimate release: holds
+- **Where `notes.md` comes from:** the CHANGELOG section, read with `Get-Content -Encoding UTF8`, which strips a BOM at the start of the
+  file. The section can't start on line 1 anyway, because line 1 is the title.
+- **Where `update.toml` comes from:** everything except the notes is ASCII written by `make-update` (version, URL, hex hashes).
+- **What can trip it:** EF BB BF anywhere means U+FEFF inside the CHANGELOG section's text. That's an invisible pasted character,
+  which the updater would draw as an unknown glyph, so refusing it is right.
+- **Paths:**
+  - `$Out` is built from `$PSScriptRoot`, so the .NET `WriteAllText` can't resolve a relative path against a different current
+    directory.
+  - `Fail` exits the script from inside the function.
+  - The loop's bound `i + 2 < Length` is correct, and the files are a few KB.
+- **The `-Publish` re-check:** it only refuses files that really hold a BOM, for example ones left from a run of the old script.
+  Regenerating them fixes that.
+- One message nit: the stop names `notes.md` and says players would see it. The thing to edit is the version's section in
+  `CHANGELOG.md`. Saying so would save a releaser a search.
+
+## Findings
+**SQ1. Low (cosmetic): two items with the ID "Quit" while a picker is open on the shader page.**
+- The page button (disabled) and the footer link share the label, and so the ImGui ID, in the same child window.
+- ImGui 1.92.5 counts ID conflicts in `ItemHoverable` *before* its disabled and hover checks. `ConfigDebugHighlightIdConflicts` is on
+  by default, and nothing in the port or SDK turns it off.
+- So hovering the footer Quit while a picker is open can draw a red box and ImGui's "conflicting ID" tooltip. Quit still works.
+- The preflight page's blocking Quit with a picker open already had the same pattern.
+- **Fix:** `Button("Quit##page")`, or set `io.ConfigDebugHighlightIdConflicts = false` in release builds.
+
+**SQ2. Low (tests): the UI's use of the placement isn't tested.**
+- The test pins `QuitPlacementFor`, and all four mutations of it fail the test.
+- But removing or wrapping the `Button("Quit")` in `DrawPreparingShaders`, for example only after Skip appears, would pass everything.
+  The UI isn't in the test target.
+- Acceptable for a 4-line draw. A comment at the call site already points at the rule.
+
+**SQ3. Info:**
+- The CHANGELOG-pointing message (above).
+- `WriteAllText` writes no trailing newline where `Set-Content` added one. `make-update` takes the text as-is, and the author's run
+  shows the notes start correctly.
+
+## Verdict: fix/shaders-quit-button at a1c3ab3 - **merge**
+- The shader page always has exactly one live Quit: its own button, or the footer link while a picker is open. The placement rule's
+  four mutations are all caught.
+- The BOM check only fires on a real U+FEFF in the notes, which shouldn't ship. It can't trip on a CHANGELOG saved with a BOM, or on
+  `update.toml`'s own fields.
+- Launcher tests 131/131, and the branch merges cleanly onto main `2925971`.
+- SQ1 (a `##page` suffix) and SQ2 are small.
