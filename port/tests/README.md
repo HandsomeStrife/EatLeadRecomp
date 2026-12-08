@@ -39,6 +39,15 @@ port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P
 | F | front end, focus loss at 6 s | no START on the front end |
 | P | the player pauses first, then focus is lost | no extra START (it would unpause) |
 
-`run_game.sh <label> <seconds> [args]` boots one headless run. `--eatlead_debug.pad_script="5:start,9:a"` presses pad
+```
+port/tests/headless/autoplay_suite.sh       # all runs, or pass some of: S Q
+```
+| Run | What it boots | Checks |
+|-|-|-|
+| S | a script waiting on `wait_for` for 10 minutes, SIGINT at 25 s | the game closes without being killed, the script is logged as stopped (review A1) |
+| Q | `wait 3`, `quit` | exit code 0 |
+
+`run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
+running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a"` presses pad
 buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`). The level path timings assume a fresh
 user folder; `EATLEAD_SEED_USER` copies in an existing one.

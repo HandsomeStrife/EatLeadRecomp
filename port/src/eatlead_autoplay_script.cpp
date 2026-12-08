@@ -23,6 +23,9 @@ std::string Text(const char* format, Args... args) {
 
 constexpr double kDefaultPressSeconds = 0.15;
 constexpr double kDefaultKeySeconds = 0.1;
+// Longer durations are refused: past it a wait is a typo, and near the top of the double range the
+// millisecond conversion overflows and the wait ends at once.
+constexpr double kMaxSeconds = 3600.0;
 // After a release, so the game polls the pad (or keys) up before a following press.
 constexpr std::chrono::milliseconds kReleaseGap{60};
 constexpr std::chrono::milliseconds kMouseStep{10};
@@ -217,6 +220,10 @@ ParseResult Parse(std::string_view text) {
       ok = false;
       error("unknown command");
     }
+    if (ok && c.seconds > kMaxSeconds) {
+      ok = false;
+      error(Text("durations are limited to %.0f s", kMaxSeconds));
+    }
     if (ok) {
       result.commands.push_back(std::move(c));
     }
@@ -334,6 +341,10 @@ RunResult Run(const std::vector<Command>& commands, Backend& backend) {
         break;
       case Command::Op::kWaitFor:
         if (!backend.WaitForLog(c.name, Ms(c.seconds))) {
+          if (backend.Stopping()) {
+            result.stopped = true;
+            return result;
+          }
           ++result.failures;
           backend.Log(Text("line %d: wait_for '%s' timed out after %g s", c.line, c.name.c_str(),
                            c.seconds));
