@@ -393,7 +393,7 @@ Static RE replaced the per-tag plan above with something simpler that covers eve
   opens and closes on BACK. The panel itself is an overlay, so the harness's screenshots (the game's frontbuffer) do not
   show it; its drawing is confirmed by its log line.
 - Tests: `port/tests/glyph_sheet_test.cpp` (tiling, byte order, mips, tail kept, labels, sheet drawing, write guard),
-  run by `port/tests/run_tests.sh`, which can also write a preview of the sheet.
+  run by `port/tests/run_unit_tests.sh` (`glyph_sheet_test --preview` writes a preview of the sheet).
 
 ### 7.3 Menus
 

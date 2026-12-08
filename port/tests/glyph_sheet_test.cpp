@@ -1,11 +1,13 @@
 // Tests for port/src/eatlead_glyph_sheet.{h,cpp}. No SDK and no game data: the "original" sheet is
-// synthetic. Run with port/tests/run_tests.sh.
+// synthetic. Run with port/tests/run_unit_tests.sh.
 //
 //   glyph_sheet_test                      run the tests
 //   glyph_sheet_test --font F.ttf         also run them with a TrueType font
 //   glyph_sheet_test --preview OUT.tga [--font F.ttf] [--gam PATH]
 //       write the keyboard and mouse sheet for the default bindings, over the real sheet when the
 //       game's .gam is given (read at run time, never stored), for looking at.
+// test-sources: eatlead_glyph_sheet.cpp
+// test-needs: imgui
 
 #include "eatlead_glyph_sheet.h"
 
@@ -278,6 +280,17 @@ int main(int argc, char** argv) {
     if (flag == "--font") font_path = argv[i + 1];
     if (flag == "--preview") preview = argv[i + 1];
     if (flag == "--gam") gam = argv[i + 1];
+  }
+  if (font_path.empty()) {
+    // Without --font, a common system font if there is one, so the TrueType path is covered too.
+    for (const char* f : {"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                          "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                          "C:/Windows/Fonts/arialbd.ttf"}) {
+      if (std::ifstream(f).good()) {
+        font_path = f;
+        break;
+      }
+    }
   }
   Font font = font_path.empty() ? Font() : Font(ReadFile(font_path));
   if (!font_path.empty() && !font.IsTrueType()) {

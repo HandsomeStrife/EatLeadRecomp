@@ -1,6 +1,7 @@
 // Tests for port/src/eatlead_frame_capture.{h,cpp}: the fetch constant decode, reading a tiled or
 // linear frontbuffer from (fake) guest memory, texel formats and endian swaps, and the PNG writer.
-// Run with port/tests/run_tests.sh; `frame_capture_test OUT.png` also writes a test PNG.
+// Run with port/tests/run_unit_tests.sh; `frame_capture_test OUT.png` also writes a test PNG.
+// test-sources: eatlead_frame_capture.cpp
 
 #include "eatlead_frame_capture.h"
 

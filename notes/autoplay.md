@@ -53,7 +53,7 @@ Useful log lines to wait for:
 - The script runs on its own thread on wall-clock time and never touches guest memory; it is stopped when the title
   exits.
 
-Tests (no SDK, no game data): `port/tests/run_tests.sh` builds and runs `autoplay_script_test` (parser and runner
+Tests (no SDK, no game data): `port/tests/run_unit_tests.sh` builds and runs `autoplay_script_test` (parser and runner
 against a fake backend and clock) and `frame_capture_test` (fetch decode, tiled and linear reads, texel formats and
 endian swaps, PNG output).
 
