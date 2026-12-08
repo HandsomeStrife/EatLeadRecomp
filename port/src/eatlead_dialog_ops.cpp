@@ -1,0 +1,58 @@
+// eatlead - one hook on the game's show / hide dialog ops, with listeners. See eatlead_dialog_ops.h.
+
+#include "eatlead_dialog_ops.h"
+
+#include "generated/default/eatlead_funcs.h"
+
+#include <array>
+#include <atomic>
+
+#include <rex/ppc/hook.h>
+
+namespace eatlead::dialog_ops {
+
+namespace {
+
+constexpr size_t kMaxListeners = 8;
+std::array<Listener, kMaxListeners> g_listeners{};
+std::atomic<size_t> g_listener_count{0};
+
+void Notify(Kind kind, PPCContext& ctx, u8* base) {
+  const size_t count = g_listener_count.load(std::memory_order_acquire);
+  const u32 op = ctx.r3.u32;
+  for (size_t i = 0; i < count; ++i) {
+    g_listeners[i](kind, op, ctx, base);
+  }
+}
+
+}  // namespace
+
+void AddListener(Listener listener) {
+  const size_t count = g_listener_count.load();
+  for (size_t i = 0; i < count; ++i) {
+    if (g_listeners[i] == listener) {
+      return;
+    }
+  }
+  if (count == kMaxListeners) {
+    return;
+  }
+  g_listeners[count] = listener;
+  g_listener_count.store(count + 1, std::memory_order_release);
+}
+
+}  // namespace eatlead::dialog_ops
+
+using namespace eatlead::dialog_ops;
+
+// gcDoUIShowDialog::Execute(op).
+REX_HOOK_RAW(sub_82259630) {
+  Notify(Kind::kShow, ctx, base);
+  __imp__sub_82259630(ctx, base);
+}
+
+// gcDoUIHideDialog::Execute(op).
+REX_HOOK_RAW(sub_82259258) {
+  Notify(Kind::kHide, ctx, base);
+  __imp__sub_82259258(ctx, base);
+}

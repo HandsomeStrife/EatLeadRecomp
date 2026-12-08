@@ -12,6 +12,8 @@
 
 #include "eatlead_glyphs.h"
 
+#include "eatlead_dialog_ops.h"
+
 #include "generated/default/eatlead_funcs.h"
 
 #include <algorithm>
@@ -569,7 +571,22 @@ void InitUi(rex::ui::IUISystem& ui) {
   REXLOG_INFO("eatlead_glyphs: panel font {}", g_panel_font ? font.string() : "(default)");
 }
 
+namespace {
+
+// Dialog ops (eatlead_dialog_ops): notice the Controller Layout screen. Showing the layout opens
+// the panel; showing anything else closes it.
+void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
+  if (kind == dialog_ops::Kind::kShow) {
+    g_layout_shown.store(IsLayoutOp(ctx, base, op, "show"));
+  } else if (IsLayoutOp(ctx, base, op, "hide")) {
+    g_layout_shown.store(false);
+  }
+}
+
+}  // namespace
+
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
+  dialog_ops::AddListener(OnDialogOp);
   // After the keyboard and mouse filter (added in OnInit), so Esc / Backspace count as START / BACK.
   pad::AddFilter(LayoutPadFilter);
   g_memory = &title.GetGuestMemory();
@@ -624,16 +641,3 @@ void Tick() {
 
 using namespace eatlead::glyphs;
 
-// gcDoUIShowDialog::Execute / gcDoUIHideDialog::Execute: notice the Controller Layout screen.
-REX_HOOK_RAW(sub_82259630) {
-  // Showing the layout opens the panel; showing anything else closes it.
-  g_layout_shown.store(IsLayoutOp(ctx, base, ctx.r3.u32, "show"));
-  __imp__sub_82259630(ctx, base);
-}
-
-REX_HOOK_RAW(sub_82259258) {
-  if (IsLayoutOp(ctx, base, ctx.r3.u32, "hide")) {
-    g_layout_shown.store(false);
-  }
-  __imp__sub_82259258(ctx, base);
-}

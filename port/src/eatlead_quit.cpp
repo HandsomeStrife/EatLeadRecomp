@@ -4,6 +4,7 @@
 
 #include "eatlead_quit.h"
 
+#include "eatlead_dialog_ops.h"
 #include "eatlead_quit_data.h"
 #include "generated/default/eatlead_funcs.h"
 
@@ -105,6 +106,40 @@ void QuitGame(PPCContext& ctx, u8* base, const char* source) {
   sub_82093630(ctx, base);
 }
 
+// Dialog ops (eatlead_dialog_ops). Show: the last dialog shown is the one a DG_YesNo answer belongs
+// to. Hide: DG_YesNo's YES and NO close it with 1 and 0; YES on one of our confirmations quits.
+// The pause menu's retail YES actions (fade, load the title map) still start, but the level loops
+// end first.
+void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
+  if (op == 0) {
+    return;
+  }
+  if (kind == dialog_ops::Kind::kShow) {
+    Confirm shown = Confirm::kNone;
+    if (op == g_main_menu_confirm.load()) {
+      shown = Confirm::kMainMenu;
+    } else if (op == g_pause_confirm.load()) {
+      shown = Confirm::kPause;
+    }
+    g_confirm = shown;
+    if (shown != Confirm::kNone) {
+      REXLOG_INFO("eatlead_quit: {} confirmation shown",
+                  shown == Confirm::kMainMenu ? "main menu" : "pause");
+    }
+  } else if (op == g_yes_hide.load()) {
+    const Confirm answered = g_confirm.exchange(Confirm::kNone);
+    if (answered == Confirm::kMainMenu) {
+      QuitGame(ctx, base, "main menu Quit Game");
+    } else if (answered == Confirm::kPause) {
+      QuitGame(ctx, base, "pause Quit to Desktop");
+    }
+  } else if (op == g_no_hide.load()) {
+    if (g_confirm.exchange(Confirm::kNone) != Confirm::kNone) {
+      REXLOG_INFO("eatlead_quit: confirmation answered NO");
+    }
+  }
+}
+
 }  // namespace
 
 QuitSettings& Settings() {
@@ -112,6 +147,7 @@ QuitSettings& Settings() {
 }
 
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
+  dialog_ops::AddListener(OnDialogOp);
   g_quit_requested = false;
   g_exit_to_dashboard = false;
   g_front_end_seen = false;
@@ -255,43 +291,6 @@ REX_HOOK_RAW(sub_82099640) {
       g_no_hide = object;
     }
   }
-}
-
-// gcDoUIShowDialog::Execute. The last dialog shown is the one a DG_YesNo answer belongs to.
-REX_HOOK_RAW(sub_82259630) {
-  const u32 self = ctx.r3.u32;
-  Confirm shown = Confirm::kNone;
-  if (self != 0 && self == g_main_menu_confirm.load()) {
-    shown = Confirm::kMainMenu;
-  } else if (self != 0 && self == g_pause_confirm.load()) {
-    shown = Confirm::kPause;
-  }
-  g_confirm = shown;
-  if (shown != Confirm::kNone) {
-    REXLOG_INFO("eatlead_quit: {} confirmation shown",
-                shown == Confirm::kMainMenu ? "main menu" : "pause");
-  }
-  __imp__sub_82259630(ctx, base);
-}
-
-// gcDoUIHideDialog::Execute. DG_YesNo's YES and NO close it with 1 and 0. YES on one of our
-// confirmations quits. The pause menu's retail YES actions (fade, load the title map) still start,
-// but the level loops end first.
-REX_HOOK_RAW(sub_82259258) {
-  const u32 self = ctx.r3.u32;
-  if (self != 0 && self == g_yes_hide.load()) {
-    const Confirm answered = g_confirm.exchange(Confirm::kNone);
-    if (answered == Confirm::kMainMenu) {
-      QuitGame(ctx, base, "main menu Quit Game");
-    } else if (answered == Confirm::kPause) {
-      QuitGame(ctx, base, "pause Quit to Desktop");
-    }
-  } else if (self != 0 && self == g_no_hide.load()) {
-    if (g_confirm.exchange(Confirm::kNone) != Confirm::kNone) {
-      REXLOG_INFO("eatlead_quit: confirmation answered NO");
-    }
-  }
-  __imp__sub_82259258(ctx, base);
 }
 
 // main's post-GameMain launch (0x82269860(launch_data, flags)): records where the game is going.
