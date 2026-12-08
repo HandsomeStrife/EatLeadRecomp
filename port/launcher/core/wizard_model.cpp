@@ -131,6 +131,7 @@ void WizardModel::PickSource(const fs::path& path) {
 }
 
 void WizardModel::Tick() {
+  StartRequestedInstall();
   if (searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     found_ = searching_.get();
   }
@@ -162,10 +163,14 @@ void WizardModel::Tick() {
       (job_->Finished() || job_->State() == JobState::kNeedsDecision)) {
     OnJobEnded();
   }
+  if (page_ == WizardPage::kPreparingShaders && shader_prep_ && shader_prep_->Finished()) {
+    EndShaderPrep(shader_prep_->Report());
+  }
 }
 
 void WizardModel::SetChoice(InstallChoice choice) {
   if (!probe_) return;
+  install_requested_ = false;  // Install was pressed for the old choice.
   if (choice == InstallChoice::kUseFolder && probe_->is_image) return;
   if (choice == InstallChoice::kUseImage && !probe_->is_image) return;
   choice_ = choice;
@@ -180,6 +185,7 @@ bool WizardModel::SetTargetChoice(const fs::path& path) {
   // Only while the player is choosing it: a picker result arriving after Install must not move an
   // install that is already under way.
   if (page_ != WizardPage::kOptions) return false;
+  install_requested_ = false;  // Install was pressed for the old target.
   target_choice_ = path;
   return true;
 }
@@ -330,8 +336,25 @@ std::string WizardModel::SourceStamp() const {
 }
 
 void WizardModel::StartInstall() {
-  ++generation_;  // Decide on fresh numbers.
-  if (!CanStart()) return;
+  if (page_ != WizardPage::kOptions) return;
+  // Decide on fresh numbers, but never on the UI thread: the space check looks at every game file
+  // already in the target (about 11,000 on a repair), which on a slow disk takes seconds. Tick
+  // starts the copy once the background check for this target is in.
+  ++generation_;
+  install_requested_ = true;
+  StartRequestedInstall();
+}
+
+void WizardModel::StartRequestedInstall() {
+  if (!install_requested_) return;
+  if (page_ != WizardPage::kOptions) {
+    install_requested_ = false;
+    return;
+  }
+  const TargetStatus* status = PeekTargetStatus();
+  if (!status) return;  // Still being worked out.
+  install_requested_ = false;
+  if (!CanStartWith(*status)) return;  // The page shows why.
   if (choice_ == InstallChoice::kCopy) {
     const fs::path target = EffectiveTarget();
     // A repair: a finished install is there now (or was, per install.toml).
@@ -374,7 +397,7 @@ void WizardModel::OnJobEnded() {
   report_ = job_->Report();
   switch (report_.state) {
     case JobState::kDone:
-      SetPage(WizardPage::kDone);
+      JobSucceeded();
       break;
     case JobState::kNeedsDecision:
       SetPage(WizardPage::kProblems);
@@ -455,7 +478,45 @@ void WizardModel::AcceptProblems() {
   if (page_ != WizardPage::kProblems || !job_) return;
   job_->AcceptProblems();
   report_ = job_->Report();
-  SetPage(report_.state == JobState::kDone ? WizardPage::kDone : WizardPage::kFailed);
+  if (report_.state == JobState::kDone) {
+    JobSucceeded();
+  } else {
+    SetPage(WizardPage::kFailed);
+  }
+}
+
+void WizardModel::JobSucceeded() {
+  // The record the game will start from: what Finish saves (or the verified install as it is).
+  const InstallRecord record = verifying_ ? *verifying_ : BuildRecord();
+  std::optional<ShaderPrepPlan> plan = shader_planner_ ? shader_planner_(record) : std::nullopt;
+  if (!plan) {
+    SetPage(WizardPage::kDone);
+    return;
+  }
+  shader_prep_ = std::make_unique<ShaderPrepJob>(std::move(*plan));
+  shader_prep_attempted_ = true;
+  shader_summary_.clear();
+  shader_prep_started_ = std::chrono::steady_clock::now();
+  shader_prep_->Start();
+  SetPage(WizardPage::kPreparingShaders);
+}
+
+void WizardModel::EndShaderPrep(ShaderPrepReport report) {
+  shader_summary_ = report.Summary();
+  shader_report_ = std::move(report);
+  SetPage(WizardPage::kDone);
+}
+
+bool WizardModel::CanSkipShaderPrep(std::chrono::steady_clock::time_point now) const {
+  return page_ == WizardPage::kPreparingShaders && now - shader_prep_started_ >= kShaderPrepSkipAfter;
+}
+
+void WizardModel::SkipShaderPrep(std::chrono::steady_clock::time_point now) {
+  if (!CanSkipShaderPrep(now)) return;
+  shader_prep_->Cancel();
+  ShaderPrepReport report;
+  report.state = PrepState::kCancelled;
+  EndShaderPrep(std::move(report));
 }
 
 void WizardModel::Back() {

@@ -74,6 +74,9 @@ add_library(eatlead_launcher_core STATIC
   core/game_finder.cpp
   core/pick_wait.cpp
   core/safe_path.cpp
+  core/shader_cache.cpp
+  core/shader_prep_job.cpp
+  core/shader_state.cpp
   core/uninstall.cpp
   core/wizard_model.cpp
   updater/semver.cpp
@@ -122,9 +125,12 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_updater.cpp
     tests/test_playtest.cpp
     tests/test_review.cpp
-    tests/test_uninstall.cpp)
+    tests/test_uninstall.cpp
+    tests/test_shaders.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
+  # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
+  target_include_directories(eatlead-launcher-tests SYSTEM PRIVATE ${EATLEAD_THIRDPARTY}/tomlplusplus)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)
   target_compile_definitions(eatlead-launcher-tests PRIVATE
                              EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
@@ -137,7 +143,8 @@ else ()
     ui/wizard_dialog.cpp
     ui/latched_dialog.cpp
     ui/update_dialog.cpp
-    ui/update_flow.cpp)
+    ui/update_flow.cpp
+    ui/shader_prep_dialog.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   rexglue_setup_host_library(eatlead_launcher_ui)
   target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)

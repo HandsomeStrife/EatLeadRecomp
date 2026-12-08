@@ -3,6 +3,7 @@
 #include "wizard_dialog.h"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 
 #include <imgui.h>
@@ -179,6 +180,7 @@ bool WizardDialog::Draw(ImGuiIO& io) {
     case WizardPage::kFailed: DrawFailed(); break;
     case WizardPage::kCancelled: DrawCancelled(); break;
     case WizardPage::kResume: DrawResume(); break;
+    case WizardPage::kPreparingShaders: DrawPreparingShaders(); break;
     case WizardPage::kDone: DrawDone(); break;
   }
   ImGui::EndDisabled();
@@ -197,7 +199,7 @@ void WizardDialog::DrawFooter() {
   if (LinkButton("Report a problem") && !picking) pick_ = PickRequest::kReport;
   ImGui::EndDisabled();
   if (model_.Page() == WizardPage::kWelcome || model_.Page() == WizardPage::kPreflight ||
-      (picking && pick_wait_.QuitEnabled())) {
+      model_.Page() == WizardPage::kPreparingShaders || (picking && pick_wait_.QuitEnabled())) {
     ImGui::SameLine();
     if (LinkButton("Quit")) quit_ = true;
   }
@@ -453,6 +455,29 @@ void WizardDialog::DrawResume() {
   if (Button("Use a different file")) model_.Back();
 }
 
+void WizardDialog::DrawPreparingShaders() {
+  const ShaderPrepJob* job = model_.ShaderPrep();
+  Heading("Preparing the graphics");
+  Wrapped("Getting the game's shaders ready, so nothing pops in later. This takes a few seconds.");
+  const uint64_t total = job ? job->StepsTotal() : 0;
+  const float fraction = total ? static_cast<float>(double(job->StepsDone()) / double(total)) : 0.0f;
+  ImGui::SetWindowFontScale(1.4f * UiScale());
+  if (total) {
+    ImGui::ProgressBar(fraction, ImVec2(-1, 40 * UiScale()), std::format("{:.0f}%", fraction * 100.0f).c_str());
+  } else {
+    ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 40 * UiScale()), "");
+  }
+  ImGui::SetWindowFontScale(BaseFontScale());
+  // It has no Cancel because it's short; if it stalls (a slow or unplugged drive), Skip appears.
+  const auto now = std::chrono::steady_clock::now();
+  if (model_.CanSkipShaderPrep(now)) {
+    ImGui::Spacing();
+    Wrapped("This is taking longer than it should. You can skip it: the game then prepares the graphics "
+            "while you play, and tries again next time.");
+    if (Button("Skip")) model_.SkipShaderPrep(now);
+  }
+}
+
 void WizardDialog::DrawDone() {
   const InstallReport& report = model_.Report();
   Heading(model_.IsVerifying() ? "Your game files are fine" : "All set!");
@@ -462,6 +487,7 @@ void WizardDialog::DrawDone() {
   } else {
     Good(model_.IsVerifying() ? "Every file checked out." : "The game is installed and every file checked out.");
   }
+  if (!model_.ShaderPrepSummary().empty()) ImGui::TextDisabled("%s", model_.ShaderPrepSummary().c_str());
   ImGui::Spacing();
   bool updates = model_.CheckForUpdates();
   const bool toggled =
