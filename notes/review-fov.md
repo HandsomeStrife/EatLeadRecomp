@@ -150,3 +150,76 @@
 - **V2 and V3** decide whether the slider stays consistent in turret or vehicle sections and
   across cutscene ends. They need one PC session at `fov = 90` with per-frame logs, and they can
   follow the merge.
+
+# Re-review: PR #7, feature/fov-subtitles at 65f46cd (2026-12-08)
+
+**Scope:** the branch after its rebase onto main:
+- `5799c2e`: hook at the builder, main camera only, a fade band, atomics
+- `05af64c` and `7ab08b2`: notes
+- `ac3cbdc`: stick directions in the debug pad script
+- `65f46cd`: the FOV suite on `tests/autoplay/fov.txt`
+
+**Method:**
+- Read every changed line, and checked the main camera address against the generated code.
+- Ran 7 mutations of `fov_logic_test`.
+- Built 65f46cd in my scratch clone (submodule SDK, -j4) and ran `fov_suite.sh` V and D: **17/17 PASS.**
+- The build, generated code and logs were deleted afterwards. No worktree touched, Dan's PC not touched.
+
+## Each finding
+
+**V1 (the setter's rebuild bypassed the hook): closed.**
+- The hook is now `REX_MIDASM_AT(…, 0x8210E450, before, r3, f1)`, at the projection builder's **entry**. So every caller goes through it:
+  the per-frame update, op 1's setter rebuild (`0x821726D0`) and `0x82135F38`.
+- **The suite confirms coverage for the callers that ran:** the main camera was built from `82172A4C` and `82136078`. In gameplay, no frame
+  kept an unscaled 60 or 48, zoom in and out included (1980 calls of 60 → 90).
+- Op 1's own rebuild didn't run in this route, but the entry hook covers it by construction.
+
+**V2 (per frame, not per camera): closed.**
+- Scaling now requires `r3 == 0x825CF3B0 + 0x11C0`: the main camera's projection.
+- 0x825CF3A0 is a static object the game addresses directly. One site loops over 4 of them, and the main camera is at +0x10. That's
+  consistent with the original note, and the suite logs "other projections … (left alone)".
+- Turret and vehicle cameras that build through other objects are left alone too. Whether those sections *should* scale is a design
+  question, not a defect.
+
+**V3 (the jump at 60): closed.**
+- From 60 to 70 the mapping fades linearly from the player's scaled value to the game's own: continuous at 60 (= `wanted`) and at 70 (the
+  game's).
+- **A blend crossing the band never occurred in the suite** (the cutscene is skipped), so it's covered by the unit test only. A 70 → 60
+  hand-back now moves smoothly. At `fov = 110` the view widens while the game's value narrows, which is expected.
+
+**V4 (data race): closed.**
+- `g_paused` and `g_last_gameplay_camera` are atomics.
+- The hook reads the game state only for the main camera.
+- `InGameplayMap` was already guarded across threads.
+
+## Mutation log (scratch export, `fov_logic_test`, all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| M1 | other cameras scaled | KILLED |
+| M2 | no fade, jump at 60 | KILLED |
+| M3 | `>= 70` becomes `> 70` | survived, **equivalent**: at exactly 70 the fade already gives the game's own value |
+| M4 | band edge moved to 75 | KILLED |
+| M5 | a paused cutscene scaled | KILLED |
+| M6 | linear instead of tangent scaling | KILLED |
+| M7 | the front end scaled | KILLED |
+
+**The suite as a test:**
+- Its windows are bounded and fail when a marker is missing (`between` exits 3), so a slow run can't pass vacuously.
+- The default run (D) proves `fov = 60` changes nothing: "nothing is scaled".
+
+## G1: can this merge with G1 open?
+- **G1 belongs to the focus pause** (feature/flow, already merged). The question is whether the death and level-end screens still run the
+  player camera script, which would let the "gameplay camera" gate press START there.
+- **The unit test (`WhyNotPause`) proves the rule given the signals. It can't prove the signal is false on those screens:** only a run can.
+  The author's scripted attempts (walking to a fight, zeroing health candidates) didn't reach a death.
+- **For this PR, G1 doesn't block:**
+  - The FOV slider uses the same signal, but the worst case is harmless: the death screen keeps the scaled view instead of 60.
+  - The skip, focus and flow suites still pass with main merged in.
+- **G1 still blocks something else:** shipping `pause_on_focus_loss` on by default in a playtest build, as the flow re-review said. The
+  cheapest way to close it is still Dan: die once in level 1 with `log_game_state` on and alt-tab on the death screen.
+
+## Verdict: PR #7 at 65f46cd - **merge**
+- V1-V4 are all closed. The builder-entry hook covers every caller by construction, and the suite proves it for the two that ran.
+- Mutations of the scaling rules are caught, apart from one equivalent mutant.
+- G1 stays open as a flow item, not a blocker for this PR.

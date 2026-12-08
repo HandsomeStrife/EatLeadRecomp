@@ -120,3 +120,138 @@ changes.
   and holds the W5 lock for the whole session. All 12 mutations are killed.
 - **But the stamp contract with the runtime is broken (R1).** Merging both as they are gives a runtime that never sees preparation's stamp.
 - R2 is worth fixing at the same time. R3 and R4 can follow.
+
+---
+
+# Review: the precompile runtime (2026-12-08)
+
+**Scope:**
+- **SDK** `eatlead/pipeline-precompile` at `202ead1`: 5 commits on eatlead/main.
+  - `347fb9b` and `01b1ecd` were already reviewed (review-sdk.md, P1-P4). New here: `9a2e43c` (host GPU and storage versions), `73e5081`
+    (record size) and `202ead1` (the storage kind from the tracker).
+- **Port** PR `feature/precompile-runtime` at `a975549`:
+  - `core/precompile_model.*`
+  - `ui/precompile_screen.*`
+  - the `Main` wiring
+  - `precompile_hold_title=true` in the built-in defaults
+  - the submodule pin moved to 202ead1
+
+**Contract:** `notes/precompile-interface.md` at `fdc2f84`, items 1-9.
+
+**Method:**
+- Read every changed line on both sides, plus the SDK's input and UI block code (`input_system.cpp`, `ui_system.cpp`, `xam_ui.cpp`).
+- Built the launcher tests from a scratch export: 91/91 pass.
+- Ran 11 mutations of the model, all restored. The export was deleted afterwards.
+- No game runs of my own: the author's RADV and Windows D3D12 tables cover the runtime, and D3D12 can't run here.
+- Dan's PC not touched.
+
+## The player can't be stuck behind the hold
+- **The SDK side** (as reviewed before, unchanged): `WaitForTitleStart` ends on any of:
+  - Done
+  - `ReleaseTitleHold`
+  - an unload (`launch_gate_ = {}` before teardown, with a stop callback that wakes the wait)
+  - the timeout (600 s)
+
+  The cases in the brief:
+  - **A driver failure** counts a pipeline as failed and done, so the run still reaches Done.
+  - **Zero pipelines** go straight to Done.
+  - **A storage error** goes to Done through the scope guard.
+- **The port side:**
+  - **Skip** is always on the screen.
+  - **The watcher** releases a hold stuck at `kNotStarted` after 5 s (`HoldLooksStuck`).
+  - **The screen closes** on Done, or once the title is released, with a 2 s grace for the hold-start race.
+  - **A cancelled run (Skip)** calls `ReleaseTitleHold`. The title starts, creation finishes in play, and `warm.toml` is written then.
+- **Mutations** H1-H4 (stuck release late or never; the screen never closing on release or on Done) are all killed.
+- **The remaining waits:**
+  - A run stuck in `kTranslating` or `kCreating` (no known path) waits for Skip or the 600 s timeout.
+  - SDK P3, "0 = hold forever", is still in 202ead1. Only a hand-edited setting reaches it, but clamp it.
+
+## Stale or forged stamps can't hurt
+- `warm.toml` and `prepared.toml` decide only **whether and when the screen shows, and its reason line.** The hold comes from the setting,
+  and creation always runs.
+- A forged warm stamp can at worst hide the screen for its first 0.5 s, then the "slow" rule shows it. A forged "cold" stamp shows it for
+  about one frame.
+- **Parsing is defensive:**
+  - Reads are capped at 1 MB.
+  - A damaged file, or one with an unknown `version`, gives no stamp, which counts as cold (the harmless direction).
+  - A negative `pipelines_usable` is clamped to 0.
+- **Mutations** V1 (version not checked), C1-C3 (driver version, MSAA, list hash ignored) and W1-W3 (warm written before Done, written when
+  storage is unusable, never written for an empty list) are all killed.
+- **The interface with PR #12 is still broken (R1 above):** this side reads `prepared.toml` and a scalar `pipelines_usable`, and the wizard
+  writes `shaders.state`. With both merged as they are, `list_hash` is empty and usable is 0. That's harmless to the player: at worst one
+  wrong reason line and a warm stamp written after an unusable storage. But W7 doesn't work until R1 is fixed.
+
+## Cache versioning
+- `warm.toml` carries `version = 1`, and anything else is refused.
+- The SDK's getters report the storage versions and record size **of the selected driver**:
+  - D3D12: `20261127`, 72-byte records, shaders `20201219`
+  - Vulkan: 68-byte records
+- `202ead1` moved the storage kind into the tracker as an atomic set at `kTranslating`. That fixes the data race in item 7, where the kind
+  was read from the render-target cache on the GPU thread.
+- The other getter fields are static versions plus provider data fixed at creation, so they're safe from any thread.
+- Once both precompile PRs are in, PR #12 should take these getters and drop its constant table (W3/W4).
+
+## Threads in the hold
+- **The gate thread** is a `jthread` owned by `TitleState`, stopped before teardown, and resumes the guest main thread only after the wait.
+  The UI and present threads keep running, so the screen draws.
+- **The watcher** is a `jthread` in `PrecompileRuntime::State`. It's joined first in the destructor, before the dialog guards go, so it never
+  outlives `reason`.
+- **`precompile.reset()`** runs after `app.Run()` and before `app.Shutdown()`, so the graphics system is still alive.
+- **The dialog** runs on the UI thread and uses only `GetPipelinePrecompileProgress` (lock-free) and `ReleaseTitleHold` (any thread).
+- **The cold/warm decision** crosses threads through an atomic (`reason`).
+- **One small race:** if the gate thread hasn't set `held` within 2 s, for example under heavy load, the watcher exits early ("the SDK
+  opened no pipeline storage"). That loses the stuck-hold release and the warm stamp for that launch. Skip and the 600 s timeout still apply.
+  Low; fix by returning only once `phase` has gone past `kNotStarted` or the hold is known to be off.
+
+## The deadlock workaround, and what still triggers it
+- **The root cause** is in the SDK. `InputSystem::GetState`, on a guest thread, holds the input mutex while it waits for the UI thread (in
+  `GetDeviceRevision`). Meanwhile `ReleaseUIBlock`, run **on the UI thread** from `SyncOverlayBlock`, takes the same mutex.
+- The screen no longer takes exclusive input, so it can't trigger it. That's right, since the title is held anyway.
+- **Every other UI-thread `ReleaseUIBlock` while the title polls pads still can.** I traced them:
+
+| Source | Deadlock risk? |
+|-|-|
+| Exclusive ImGui dialogs | the port has two, the wizard and the update dialog. Both run **before** `LaunchTitle`, so they're safe |
+| The cutscene `SkipPrompt` and the glyphs layout panel | `DialogBase`, not exclusive, so safe |
+| **The SDK's console overlay** (`WantsExclusiveInput() = true`) | **can deadlock**, opened and closed during play by its hotkey |
+| **UI prompts** (`prompt_count > 0`) | **can deadlock**. A system message box during play counts as one (`xam_ui.cpp`'s `ScopedTitleInputBlock` itself runs on the guest thread and is safe, but the prompt's own block goes through `SyncOverlayBlock` on the UI thread) |
+| Any future in-game exclusive dialog, such as the PC settings menu on `feature/settings-menu` | **must not be exclusive** until the SDK is fixed |
+
+- **D1. Medium:** fix it in the SDK. Don't wait for the UI thread while holding the input mutex: release it around `RunOnUIThread`, or cache
+  the device revision. Until then, at least the console overlay and in-play XAM prompts can freeze the game.
+
+## The hold changes nothing when it's off
+- **SDK:** with the hold off, `Launch` takes the `else` branch, which resumes the main thread exactly as before. No gate thread, and
+  `WaitForTitleStart` returns at once.
+- **Port:** `PrecompileRuntime` is still built. It adds one non-exclusive dialog that never draws (it closes after the 2 s grace), and a
+  watcher that writes `warm.toml` at Done. Both are harmless.
+- With `store_shaders=false`, or no cache root, it does nothing at all (`a93f66f`).
+- **The one real difference when it's off** is SDK P1: stored pipelines are created in the background whatever the hold setting, so with
+  the hold off a cold cache pops in. That's why this port turns the hold on by default, which is the P1 decision made. P2 (D3D12 never run)
+  is closed by the author's six Windows runs.
+
+## Findings
+- **RT1. Medium, PLAUSIBLE: pad A probably can't press Skip.**
+  - The screen checks `ImGuiKey_GamepadFaceDown`, but no code in the SDK's `src/ui` feeds the pad to ImGui (no gamepad keys, no
+    `NavEnableGamepad`).
+  - A pad-only player (a couch setup, or a Steam Deck in game mode) then can't skip. They wait for creation, which is about 110 ms with a
+    warm driver cache, but unmeasured with a truly cold one, up to the 600 s timeout.
+  - **Check:** one run with a pad and a debug-forced cold screen.
+  - **Fix, if confirmed:** have the watcher poll the pad itself through the input system, from its own thread, never the UI thread (see D1).
+- **D1. Medium (SDK):** the lock-order deadlock above. The port's workaround is right, but the bug remains for the console overlay and
+  in-play prompts.
+- **RT2. Low:** the watcher's early exit under a slow gate thread (see "Threads in the hold").
+- **P3 (SDK, still open):** `precompile_hold_timeout_s = 0` holds forever. Clamp it, or treat 0 as the default.
+- **R1 (PR #12):** the stamp files must match before both precompile PRs merge.
+
+## Verdict
+- **SDK `202ead1`: fine to pin.**
+  - The three new commits are small, race-free getters.
+  - The hold was reviewed before and is now proven on D3D12 by the author's runs.
+  - D1 and P3 should follow as SDK fixes.
+- **Port `feature/precompile-runtime` at a975549: merge after the RT1 check.**
+  - No path traps the player: Skip, the stuck release, the SDK timeout, unload.
+  - Stamps can't keep anyone held, versions are checked, the threads are sound, and off means off.
+  - All 11 mutations of the model are killed.
+  - The pad Skip needs one real check, and a fix if it's dead.
+  - Merge R1's fix on the wizard side before or together with this.
