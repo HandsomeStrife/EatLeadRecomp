@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds and runs the unit tests (no SDK build, no game data). Exit code = failing tests.
+# Builds and runs the unit tests and the *_test.sh scripts (no SDK build, no game data).
+# Exit code = failing tests.
 # A test that needs port sources besides headers lists them on a "// test-sources: a.cpp b.cpp"
 # line; "// test-needs: imgui" adds the ImGui folder of the SDK checkout (for imstb_truetype.h),
 # EATLEAD_IMGUI_DIR or third_party/rexglue-sdk/thirdparty/imgui.
@@ -21,5 +22,8 @@ for test in "$here"/*_test.cpp; do
     echo "BUILD FAILED: $name"; fails=$((fails + 1)); continue
   fi
   "$out/$name" || fails=$((fails + 1))
+done
+for test in "$here"/*_test.sh; do
+  "$test" || { echo "FAILED: $(basename "$test")"; fails=$((fails + 1)); }
 done
 exit $fails

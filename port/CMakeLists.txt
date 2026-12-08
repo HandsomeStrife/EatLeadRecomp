@@ -65,15 +65,19 @@ else ()
               "-DEATLEAD_REXGLUE_PREFIX=<its install prefix> instead of rexglue_DIR.")
     endif ()
   endif ()
-  find_package(rexglue 0.13.1 REQUIRED CONFIG PATHS "${EATLEAD_REXGLUE_PREFIX}" NO_DEFAULT_PATH)
+  # No version here: the check below explains a wrong version better than find_package does.
+  find_package(rexglue REQUIRED CONFIG PATHS "${EATLEAD_REXGLUE_PREFIX}" NO_DEFAULT_PATH)
   set(_EATLEAD_REXGLUE_PREFIX_USED "${_eatlead_sdk_prefix}" CACHE INTERNAL "")
-  # Our fork's patches sit on top of the release tag, so a patched SDK reports 0.13.1.N with N > 0.
-  if (rexglue_VERSION VERSION_LESS_EQUAL 0.13.1.0 AND NOT EATLEAD_ALLOW_UNPATCHED_SDK)
-    message(FATAL_ERROR
-            "The ReXGlue SDK at ${EATLEAD_REXGLUE_PREFIX} is version ${rexglue_VERSION}, a plain "
-            "release without our patches (the label flicker comes back). Build the pinned "
-            "submodule with scripts/build-sdk.sh or .ps1, or pass -DEATLEAD_ALLOW_UNPATCHED_SDK=ON "
-            "to use it anyway.")
+  # Our fork's patches sit on top of the release tag, so a patched SDK reports <base>.N, with N
+  # our patch count (cmake/EatleadSdkVersion.cmake).
+  include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/EatleadSdkVersion.cmake")
+  eatlead_check_sdk_version("${rexglue_VERSION}" "${EATLEAD_REXGLUE_PREFIX}" _eatlead_sdk_error)
+  if (_eatlead_sdk_error AND NOT EATLEAD_ALLOW_UNPATCHED_SDK)
+    message(FATAL_ERROR "${_eatlead_sdk_error}\n"
+                        "To use this SDK anyway, pass -DEATLEAD_ALLOW_UNPATCHED_SDK=ON.")
+  elseif (_eatlead_sdk_error)
+    message(WARNING "EATLEAD_ALLOW_UNPATCHED_SDK is ON, so this SDK is used anyway.\n"
+                    "${_eatlead_sdk_error}")
   endif ()
   message(STATUS "ReXGlue SDK: ${rexglue_DIR} (${rexglue_VERSION})")
 endif ()
