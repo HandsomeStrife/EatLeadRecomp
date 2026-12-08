@@ -69,7 +69,11 @@ class PrecompileDialog final : public LatchedDialog {
                    Clock::time_point start)
       : gpu_(gpu), reason_(reason), start_(start) {}
 
-  bool WantsExclusiveInput() const override { return visible_; }
+  // Never exclusive: the title is held while the screen shows, so there is no title input to
+  // block, and a dialog that blocks input and closes while the title polls a pad deadlocks the SDK
+  // (InputSystem::GetState waits on the UI thread with the input lock held; the UI thread's
+  // ReleaseUIBlock waits for that lock). LatchedDialog asks for it; the wizard runs untitled.
+  bool WantsExclusiveInput() const override { return false; }
 
   bool Draw(ImGuiIO& io) override {
     const PrecompileProgress progress = ToModel(gpu_.GetPipelinePrecompileProgress());
