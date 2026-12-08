@@ -1,0 +1,21 @@
+# A fresh profile: title, new game, the Intro movie skipped with A, into level 1 and its opening
+# cutscene. Each step waits for the game, not the clock (notes/bugs.md "Flaky under load").
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+# The title screen pauses the front end; START there lets the menus run. Each press is repeated
+# until the game shows it took it, so a slow machine only makes the run slower.
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+# New game: A through the menu until the new-game map loads.
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+wait_for skippable_gate [1-9] 120
+wait 3
+# L and O: the window loses focus during the level's opening cutscene.
+marker focus lost in the cutscene
+set eatlead_focus.debug_fake_focus_loss_s 1
+wait_for eatlead: focus: lost 10
+wait 4
+quit

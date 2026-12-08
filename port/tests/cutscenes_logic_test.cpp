@@ -55,7 +55,7 @@ struct Game {
     forced = forced || m.ForceSkip(enabled);
   }
   void Run(int64_t ms, uint16_t buttons = 0) {
-    for (int64_t t = 0; t < ms; t += 16) {
+    for (int64_t t = 0; t < ms; t += step) {
       Frame(buttons);
     }
   }
@@ -245,6 +245,42 @@ void TestPendingTimesOut() {
         "a skip that never starts gives up");
 }
 
+// Under load (4 frames a second) the menu takes 3 s of wall time to close and CinematicSkip 4 s to
+// run its gates: Y must still skip. The timeouts count the game's pad polls as well as the clock
+// (seen headless with the game starved: "pause menu did not close, gave up", then no skip).
+void TestSlowGameKeepsYSkip() {
+  for (bool modal : {false, true}) {
+    Game g;
+    g.Run(500);
+    g.step = 250;
+    g.Press(kStart);
+    if (modal) g.ticking = false; else g.paused = true;
+    g.Run(1000);
+    g.Press(kY);
+    g.Run(3000);  // the menu is still closing
+    Check(g.m.state() == SkipState::kClosingMenu,
+          modal ? "slow game: still closing the modal menu after 3 s" : "slow game: still closing the menu after 3 s");
+    if (modal) g.ticking = true; else g.paused = false;
+    g.Frame();
+    Check(g.m.state() == SkipState::kSkipPending, "slow game: the menu closed, the skip is pending");
+    g.Run(4000);  // CinematicSkip's own minimum, in slow game time
+    Check(g.m.ForceSkip(true), "slow game: the skip is still pending 4 s later");
+    g.m.OnSkipStarted(g.now);
+    Check(g.forced && g.m.state() == SkipState::kIdle, "slow game: Y skipped");
+
+    // Still bounded in game time: a menu that never closes is given up after its polls.
+    Game stale;
+    stale.Run(500);
+    stale.step = 250;
+    stale.Press(kStart);
+    if (modal) stale.ticking = false; else stale.paused = true;
+    stale.Run(1000);
+    stale.Press(kY);
+    stale.Run(250 * (SkipMachine::kCloseMenuTimeoutPolls + 4));
+    Check(stale.m.state() == SkipState::kIdle, "slow game: a menu that never closes is still given up");
+  }
+}
+
 // S3: the setting turned off mid-request must not leave anything armed.
 void TestSettingOffResets() {
   for (bool pending : {false, true}) {
@@ -370,6 +406,7 @@ int main() {
   TestYWithoutPauseDoesNothing();
   TestYDuringHitchDoesNothing();
   TestStaleCloseTimesOut();
+  TestSlowGameKeepsYSkip();
   TestPendingTimesOut();
   TestSettingOffResets();
   TestSettingOffInModalMenu();

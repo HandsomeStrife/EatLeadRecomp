@@ -12,7 +12,7 @@ parse error.
 | Command | What it does |
 |-|-|
 | `wait <s>` | Sleeps. |
-| `press <button> [s]` | Presses a pad button for `s` (default 0.15), releases it, then waits 60 ms so the next press is a new edge. |
+| `press <button> [s]` | Presses a pad button for `s` (default 0.15), releases it, then waits 60 ms so the next press is a new edge. The press, and the release, each also last at least two reads of the pad by the game, so a slow frame on a loaded machine cannot swallow them (`stick` holds the same way). |
 | `hold <button>` / `release <button>` / `release all` | Holds or releases pad buttons until told otherwise. |
 | `stick <L\|R> <x> <y> <s>` | Pushes a stick (`x`, `y` in -1..1, up is +y) for `s`, then centres it. Other held inputs stay held. |
 | `key <name> [s]` | Taps a keyboard key (default 0.1 s). Names are the SDK's: `W`, `Space`, `Return`, `Escape`, `Shift`, `F5`, `Up`... |
@@ -21,6 +21,8 @@ parse error.
 | `screenshot <name>` | Writes the next presented frame to `<app.log_root>/autoplay/<name>.png`. |
 | `marker <text>` | Writes `autoplay: MARKER <text>` to the log. |
 | `wait_for <regex> <timeout>` | Waits for a log line matching the ECMAScript regex (everything between `wait_for` and the timeout). Any line written since the previous `wait_for` ended (or since the script started) counts, so an event that happened while an earlier command was still running is not missed. On timeout it logs the failure and carries on. Keep the regex simple: libstdc++'s `std::regex` is recursive and every new line is checked against all lines since the mark. |
+| `press_until <button> <every s> <regex> <timeout s>` | Presses the button, waits up to `every` for a log line matching the regex, and presses again until it comes or `timeout` runs out (a failure). For menus that swallow presses while they are not ready yet. |
+| `set <setting> <value>` | Sets a registered setting from its text at the runtime layer, as if changed in the settings UI (`autoplay: set name = value`); an unknown setting or a value that does not fit is a failure and the script goes on. The flow suite fakes a focus loss with `set eatlead_focus.debug_fake_focus_loss_s 1`. |
 | `quit` | Closes the app (`rex::app::RequestShutdown(0)`). |
 
 Pad buttons: `A B X Y LB RB LT RT L3 R3 START BACK UP DOWN LEFT RIGHT` (case insensitive).

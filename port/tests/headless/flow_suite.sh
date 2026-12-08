@@ -25,7 +25,7 @@ a = b = None
 for line in open(sys.argv[1]):
     if a is None and 'game_state: map maps\\3e7adf58b645e78e.map' in line:
         a = t(line)
-    if a is not None and b is None and 'playing movie Intro' in line:
+    if a is not None and b is None and 'eatlead: playing movie Intro' in line and 'autoplay:' not in line:
         b = t(line)
 print(f"{b - a:.2f}" if a is not None and b is not None else "nan")
 PY
@@ -37,12 +37,18 @@ checknum() {  # checknum <desc> <run> <value> <python comparison, e.g. "< 1.5">
     echo "FAIL $2: $1 ($3)"; fails=$((fails + 1))
   fi
 }
-LEVEL="5:start,9:a,14:a,19:a,24:a"
 LOG=--eatlead_debug.log_game_state=true
-# Into level 1, skip its opening cutscene with START then Y; a tutorial popup follows.
-SKIPPED="$LEVEL,33:start,37:y"
+# Each run is an autoplay script that waits for every step (new game, the Intro movie, the level's
+# opening cutscene, the skip, the tutorial popups) and fakes the focus loss at its point with
+# "set eatlead_focus.debug_fake_focus_loss_s 1". A wall-clock pad script and focus timer pressed
+# into the wrong screens on a loaded machine (notes/bugs.md "Flaky under load").
+scripts=$here/../autoplay
+reached() {  # reached <run>: the script got through every wait_for, so the other checks mean something
+  check "the script reached every step" "$1" "has" "autoplay: finished, 0 failure\(s\)"
+}
 for run in ${*:-L O F P T G}; do case $run in
-  L) "$here/run_game.sh" L 55 $LOG --eatlead_focus.debug_fake_focus_loss_s=36 "--eatlead_debug.pad_script=$LEVEL"
+  L) "$here/run_game.sh" L 400 $LOG "--eatlead.autoplay=$scripts/flow_L.txt"
+     reached L
      check "min load time patched" L "has" "load_waits: LoadingMapMinTime .*[1-9] set from 2.0 to 0"
      checknum "new-game map loads in under 1.5 s" L "$(load_s L)" "< 1.5"
      check "save messages are not held" L "has" "save message held 0\.0"
@@ -51,25 +57,31 @@ for run in ${*:-L O F P T G}; do case $run in
      if awk '/focus: pressed START/ {f=1} f && /game_state: paused/ {ok=1} END {exit !ok}' "$out/L/all.log"; then
        echo "PASS L: the game pauses after that START"; else
        echo "FAIL L: the game pauses after that START"; fails=$((fails + 1)); fi ;;
-  O) "$here/run_game.sh" O 55 $LOG --eatlead.no_min_load_time=false --eatlead.no_save_message_hold=false \
-       --eatlead.pause_on_focus_loss=false --eatlead_focus.debug_fake_focus_loss_s=36 "--eatlead_debug.pad_script=$LEVEL"
+  O) "$here/run_game.sh" O 400 $LOG --eatlead.no_min_load_time=false --eatlead.no_save_message_hold=false \
+       --eatlead.pause_on_focus_loss=false "--eatlead.autoplay=$scripts/flow_L.txt"
+     reached O
      check "off: nothing patched" O "lacks" "load_waits: LoadingMapMinTime"
      checknum "off: new-game map takes over 2 s" O "$(load_s O)" "> 2.0"
      check "off: the 1 s save message hold is back" O "has" "save message held (0\.9|1\.)"
      check "off: focus loss logged without a pause" O "has" "focus: lost$"
      check "off: no START pressed" O "lacks" "pressed START to pause" ;;
-  F) "$here/run_game.sh" F 20 --eatlead_focus.debug_fake_focus_loss_s=6 "--eatlead_debug.pad_script=5:start"
+  F) "$here/run_game.sh" F 400 $LOG "--eatlead.autoplay=$scripts/flow_F.txt"
+     reached F
      check "front end: focus loss noticed" F "has" "focus: lost, pause pending"
      check "front end: no START pressed" F "lacks" "pressed START to pause" ;;
-  P) "$here/run_game.sh" P 55 $LOG --eatlead_focus.debug_fake_focus_loss_s=38 "--eatlead_debug.pad_script=$LEVEL,33:start"
-     check "player paused first" P "has" "pad_script t=33"
+  P) "$here/run_game.sh" P 400 $LOG "--eatlead.autoplay=$scripts/flow_P.txt"
+     reached P
+     if awk '/MARKER player pauses/ {m=1} m && /game_state: paused/ {p=1} p && /MARKER focus lost while paused/ {ok=1} END {exit !ok}' "$out/P/all.log"; then
+       echo "PASS P: player paused first"; else
+       echo "FAIL P: player paused first"; fails=$((fails + 1)); fi
      check "already paused: no extra START" P "lacks" "pressed START to pause" ;;
-  T) "$here/run_game.sh" T 55 $LOG --eatlead_focus.debug_fake_focus_loss_s=44 "--eatlead_debug.pad_script=$SKIPPED"
-     check "the tutorial popup is up (game paused after the skip)" T "has" "skipping cinematic"
+  T) "$here/run_game.sh" T 400 $LOG "--eatlead.autoplay=$scripts/flow_T.txt"
+     reached T
+     check "the tutorial popup is up (game paused after the skip)" T "has" "skipping cinematic [0-9A-F]+"
      check "focus lost on the popup is noticed" T "has" "focus: lost, pause pending"
      check "no START on the tutorial popup" T "lacks" "pressed START to pause" ;;
-  G) "$here/run_game.sh" G 80 $LOG --eatlead_focus.debug_fake_focus_loss_s=70 \
-       "--eatlead_debug.pad_script=$SKIPPED,45:a,50:a,55:x,60:a"
+  G) "$here/run_game.sh" G 480 $LOG "--eatlead.autoplay=$scripts/flow_G.txt"
+     reached G
      check "the player camera runs in gameplay" G "has" "gameplay camera writes (5[0-9]|6[0-9])/s"
      check "focus lost in gameplay presses START" G "has" "focus: pressed START to pause \(maps.342be9db1b25fc10"
      if awk '/focus: pressed START/ {f=1} f && /game_state: paused/ {ok=1} END {exit !ok}' "$out/G/all.log"; then

@@ -39,14 +39,19 @@ port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D
 | E | same (`autoplay/skips_E.txt`), Y without pausing | the cutscene is reached, nothing happens |
 
 ```
-port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P
+port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P T G
 ```
+Each run is an autoplay script (`port/tests/autoplay/flow_*.txt`) that waits for every step and fakes the focus loss at
+its point (`set eatlead_focus.debug_fake_focus_loss_s 1`); every run first checks that its script reached every step. L's load-time check measures wall time and needs an unloaded
+machine; the others hold under CPU load.
 | Run | What it boots | Checks |
 |-|-|-|
-| L | defaults, new game into level 1, focus loss faked at 36 s | LoadingMapMinTime patched, the new-game map loads in under 1.5 s, save messages not held, focus loss in the level presses START and the game pauses |
+| L | defaults, new game into level 1, focus lost in its opening cutscene | LoadingMapMinTime patched, the new-game map loads in under 1.5 s, save messages not held, focus loss in the level presses START and the game pauses |
 | O | the three flow settings off | nothing patched, the load takes over 2 s, the 1 s save hold is back, no START |
-| F | front end, focus loss at 6 s | no START on the front end |
+| F | front end, focus lost after START | no START on the front end |
 | P | the player pauses first, then focus is lost | no extra START (it would unpause) |
+| T | the cutscene skipped (START, Y), focus lost on the tutorial popup that follows | no START on the popup |
+| G | both tutorial popups dismissed, focus lost in gameplay | the player camera runs, START is pressed and the game pauses |
 
 ```
 port/tests/headless/autoplay_suite.sh       # all runs, or pass some of: S Q

@@ -1,0 +1,11 @@
+# F: focus lost on the front end (no START may be pressed there).
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+marker focus lost on the front end
+set eatlead_focus.debug_fake_focus_loss_s 1
+wait_for eatlead: focus: lost 10
+wait 4
+quit

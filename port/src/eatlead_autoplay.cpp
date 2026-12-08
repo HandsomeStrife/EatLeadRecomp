@@ -53,12 +53,15 @@ std::unique_ptr<std::jthread> g_thread;
 // Pad: what the script holds, merged into user 0.
 
 std::mutex g_pad_mutex;
+std::atomic<uint64_t> g_pad_polls{0};  // reads of pad 0, by the game
 PadState g_pad;
 
 void PadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   if (user != 0 || !g_running.load(std::memory_order_relaxed)) {
     return;
   }
+  // Counted before g_pad is read: a read counted after the runner's mark sees what it set.
+  g_pad_polls.fetch_add(1);
   PadState held;
   {
     std::lock_guard lock(g_pad_mutex);
@@ -214,6 +217,26 @@ class EngineBackend final : public Backend {
     g_pad = pad;
   }
 
+  uint64_t PadPolls() override { return g_pad_polls.load(); }
+
+  bool WaitPadPolls(uint64_t count) override {
+    // The game reads the pad every frame, also in menus; a stall this long means it stopped (a
+    // load), and the press goes on as before rather than holding the script.
+    constexpr auto kGiveUp = std::chrono::seconds(10);
+    const auto until = std::chrono::steady_clock::now() + kGiveUp;
+    while (g_pad_polls.load() < count) {
+      if (stop_.stop_requested()) {
+        return false;
+      }
+      if (std::chrono::steady_clock::now() >= until) {
+        REXLOG_WARN("autoplay: the game did not read the pad for {} s", kGiveUp.count());
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+  }
+
   void Key(const std::string& key, bool down) override {
     const rex::VirtualKey vk = g_input->ParseVirtualKey(key);
     if (vk == rex::VirtualKey::kNone) {
@@ -293,6 +316,16 @@ class EngineBackend final : public Backend {
   }
 
   void Marker(const std::string& text) override { REXLOG_INFO("autoplay: MARKER {}", text); }
+
+  bool SetSetting(const std::string& name, const std::string& value) override {
+    auto set = REX_SETTINGS().SetText(name, value);
+    if (!set) {
+      REXLOG_WARN("autoplay: cannot set {} to '{}': {}", name, value, set.error().message);
+      return false;
+    }
+    REXLOG_INFO("autoplay: set {} = {}", name, value);
+    return true;
+  }
 
   bool WaitForLog(const std::string& regex, std::chrono::milliseconds timeout) override {
     std::optional<std::regex> pattern;

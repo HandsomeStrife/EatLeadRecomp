@@ -50,7 +50,7 @@ for run in ${*:-A B C D E}; do case $run in
   C) "$here/run_game.sh" C 45 --eatlead.skip_intro=false --eatlead.always_skippable_cutscenes=false
      check "cutscenes off: Legal keeps retail unskippable" C "has" "skippable false \(retail false\)"
      check "cutscenes off: nothing forced" C "lacks" "skippable true \(retail false\)" ;;
-  D) "$here/run_game.sh" D 240 "--eatlead.autoplay=$scripts/skips_D.txt"
+  D) "$here/run_game.sh" D 400 --eatlead_debug.log_game_state=true "--eatlead.autoplay=$scripts/skips_D.txt"
      check "the script reached every step" D "has" "autoplay: finished, 0 failure\(s\)"
      check "A skips the Intro movie" D "has" "movie Intro returned 2"
      check "the level's opening cutscene reaches CinematicSkip" D "has" "skippable_gate [1-9]"
@@ -64,7 +64,7 @@ for run in ${*:-A B C D E}; do case $run in
      # the regression the review found: in a cutscene that does not pause on START, START would skip.
      none_between "the skippable gate stays shut until Y" D "Intro returned" \
        "MARKER D Y in the pause menu" "skip_trigger [1-9]" ;;
-  E) "$here/run_game.sh" E 240 "--eatlead.autoplay=$scripts/skips_E.txt"
+  E) "$here/run_game.sh" E 400 --eatlead_debug.log_game_state=true "--eatlead.autoplay=$scripts/skips_E.txt"
      check "the script reached the cutscene and pressed Y in it" E "has" "autoplay: finished, 0 failure\(s\)"
      check "the level's opening cutscene reaches CinematicSkip" E "has" "skippable_gate [1-9]"
      check "Y without the pause menu is ignored" E "lacks" "Y in the pause menu"
