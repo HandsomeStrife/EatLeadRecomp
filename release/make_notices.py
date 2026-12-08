@@ -11,7 +11,8 @@ repo = pathlib.Path(sys.argv[2])
 
 # (name, what it is, licence file). Order: the runtime first, then what the port vendors.
 ENTRIES = [
-    ("ReXGlue SDK v0.13.1 (includes code derived from Xenia)", "Recompilation runtime", sdk / "LICENSE"),
+    ("ReXGlue SDK v0.13.1 with this project's patches (includes code derived from Xenia)",
+     "Recompilation runtime", sdk / "LICENSE"),
     ("Dear ImGui", "UI", sdk / "thirdparty/imgui/LICENSE.txt"),
     ("SDL 3", "Window, input, audio", sdk / "thirdparty/sdl3/LICENSE.txt"),
     ("spdlog", "Logging", sdk / "thirdparty/spdlog/LICENSE"),
@@ -28,6 +29,10 @@ ENTRIES = [
     ("Vulkan Memory Allocator", "Vulkan backend", sdk / "thirdparty/VulkanMemoryAllocator/LICENSE.txt"),
     ("glslang", "Vulkan backend", sdk / "thirdparty/glslang/LICENSE.txt"),
     ("Vulkan Loader headers", "Vulkan backend", sdk / "docs/licenses/Vulkan-Loader/LICENSE.txt"),
+    ("AMD FidelityFX Contrast Adaptive Sharpening (CAS)", "Presenter sharpening, compiled shaders in the SDK",
+     sdk / "docs/licenses/FidelityFX-CAS/LICENSE.txt"),
+    ("AMD FidelityFX Super Resolution 1 (FSR 1: EASU and RCAS)", "Presenter upscaling, compiled shaders in the SDK",
+     sdk / "docs/licenses/FidelityFX-FSR/license.txt"),
     ("Tracy (client)", "Profiler hooks", sdk / "thirdparty/tracy/LICENSE"),
     ("CLI11", "Command line", sdk / "thirdparty/cli11/LICENSE"),
     ("ProggyClean font", "UI font", sdk / "docs/licenses/ProggyFonts/LICENSE"),
