@@ -35,8 +35,8 @@ port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D
 | A | defaults, 100 s | the four intro movies are skipped, Attract still plays, hooks run |
 | B | `skip_intro=false` | the movies play; Legal (retail unskippable) is made skippable |
 | C | both settings off | retail behaviour |
-| D | new game into level 1 (synthetic pad: START, A x4, Intro skipped with A), then START and Y in the opening cutscene | START pauses without skipping, CinematicSkip's gate stays shut until Y, Y closes the menu and skips with the game's own skip |
-| E | same, Y without pausing | nothing happens |
+| D | new game into level 1 (`autoplay/skips_D.txt`: START, A x3, Intro skipped with A, each step waiting for the game), then START and Y in the opening cutscene | START pauses without skipping, CinematicSkip's gate stays shut until Y, Y closes the menu and skips with the game's own skip (windows bounded by the script's markers) |
+| E | same (`autoplay/skips_E.txt`), Y without pausing | the cutscene is reached, nothing happens |
 
 ```
 port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P

@@ -7,6 +7,7 @@
 
 #include <cstdio>
 #include <initializer_list>
+#include <iterator>
 
 using namespace eatlead::cutscenes;
 
@@ -40,8 +41,10 @@ struct Game {
   bool forced = false;  // ForceSkip was true on some frame
   PollResult last;
 
+  int64_t step = 16;     // ms a frame takes; a loaded machine makes it long and uneven
+
   void Frame(uint16_t buttons = 0) {
-    now += 16;
+    now += step;
     if (ticking) {
       m.OnWorldTick(now, enabled, paused, in_cutscene);
     }
@@ -86,6 +89,48 @@ void TestStartAloneNeverSkips() {
   modal.Run(5000);
   Check(!modal.forced, "START alone never forces the skip (modal pause)");
   Check(modal.b_polls == 0, "START alone never presses B (modal pause)");
+}
+
+// notes/bugs.md "Flaky under load: skips run D": can a slow frame make START count as a skip?
+// START (held, tapped, pressed twice) on a machine whose frames take 16 ms to 1.2 s, with the world
+// tick stalling and the pause either latched, modal or (a cutscene that does not pause) absent:
+// without Y, the gates are never forced and B is never pressed.
+void TestSlowFramesNeverSkipWithoutY() {
+  const int64_t steps[] = {16, 120, 400, 520, 700, 1200};
+  int cases = 0;
+  for (int pause_kind = 0; pause_kind < 3; ++pause_kind) {  // latched, modal, no pause
+    for (int64_t step : steps) {
+      for (int hold : {1, 3, 12}) {  // START held for this many (slow) frames
+        Game g;
+        g.Run(500);
+        g.step = step;
+        for (int i = 0; i < hold; ++i) {
+          g.Frame(kStart);
+        }
+        if (pause_kind == 0) g.paused = true;
+        if (pause_kind == 1) g.ticking = false;
+        // Uneven frames, other buttons (not Y), a second START, for about 8 s of game time.
+        for (int i = 0; g.now < 12000; ++i) {
+          g.step = steps[(i * 7 + hold) % std::size(steps)];
+          g.ticking = pause_kind == 1 ? (i % 5 == 4) : (i % 3 != 2);  // the world tick stalls
+          g.Frame(i == 6 ? kStart : i == 9 ? kA : i == 11 ? kB : 0);
+        }
+        g.paused = false;
+        g.ticking = true;
+        g.step = 16;
+        g.Run(4000);
+        ++cases;
+        if (g.forced || g.b_polls != 0 || g.m.state() != SkipState::kIdle) {
+          std::printf("FAIL: slow frames: pause kind %d, frame %lld ms, START held %d frames: "
+                      "forced %d, B polls %d, state %d\n",
+                      pause_kind, static_cast<long long>(step), hold, g.forced, g.b_polls,
+                      static_cast<int>(g.m.state()));
+          ++g_failures;
+        }
+      }
+    }
+  }
+  Check(cases == 54, "slow frames: every case ran");
 }
 
 void TestYInPauseSkips() {
@@ -319,6 +364,7 @@ void TestMovieIgnored() {
 
 int main() {
   TestStartAloneNeverSkips();
+  TestSlowFramesNeverSkipWithoutY();
   TestYInPauseSkips();
   TestYInModalPauseSkips();
   TestYWithoutPauseDoesNothing();
