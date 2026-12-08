@@ -1,0 +1,20 @@
+# Savestate spike, step 2 capture: to gameplay, walk forward, turn, shoot, pause, dump "cap".
+@to_gameplay.inc
+wait 3
+marker ss walk
+stick L 0 1 4
+stick R 1 0 0.7
+stick L 0 1 2
+press RT 0.3
+wait 1
+press RT 0.3
+wait 1
+press RT 0.3
+wait 2
+marker ss pause
+press START
+wait_for game_state: paused 15
+wait 2
+set eatlead_savestate.dump cap
+wait 4
+quit

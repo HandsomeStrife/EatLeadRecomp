@@ -21,6 +21,7 @@
 #include "eatlead_load_waits.h"
 #include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
+#include "eatlead_savestate.h"
 #include "eatlead_settings.h"
 #include "eatlead_settings_menu.h"
 #include "eatlead_title_defaults.h"
@@ -77,6 +78,7 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::focus::DebugSettings()));
+    REX_TRY_VOID(settings.Register(eatlead::savestate::Settings()));
     eatlead::focus::OnConfigure(GetAudio());
     REX_TRY_VOID(eatlead::launcher::Configure(*this, settings));
     return settings.Register(eatlead::Settings());
@@ -101,6 +103,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::cutscenes::OnInit(GetUI());
     eatlead::load_waits::Install();
     eatlead::focus::Install(GetUI());
+    eatlead::savestate::Install();
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
     eatlead::glyphs::InitUi(GetUI());
     eatlead::settings_menu::InitUi(GetUI(), GetInput());

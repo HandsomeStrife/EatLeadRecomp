@@ -1,0 +1,18 @@
+# Savestate spike, step 2 restore: to gameplay at the start, pause, write "cap" back, unpause, let it
+# run, pause, dump "after", quit.
+@to_gameplay.inc
+wait 3
+press START
+wait_for game_state: paused 15
+wait 2
+marker ss restore
+set eatlead_savestate.restore cap
+wait 2
+press START
+wait 6
+marker ss pause again
+press START
+wait 3
+set eatlead_savestate.dump after
+wait 4
+quit

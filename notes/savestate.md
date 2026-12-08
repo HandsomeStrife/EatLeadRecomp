@@ -1,8 +1,9 @@
-# Save state / resume — investigation (read-only, static analysis only)
+# Save state / resume — investigation
 
-This comes from reading the game files and the SDK only. Nothing was built or run. "Probably" means not yet checked at runtime.
+Sections 1–4 come from reading the game files and the SDK only; nothing was built or run for them. Section 5 is a runtime spike. "Probably" means not yet checked at runtime.
 
 ## TL;DR
+- **Same-level heap restore (section 5, runtime spike): not feasible as a feature.** The memory layout is deterministic, but the game's D3D and the host GPU can't be brought back into sync. 2 of 8 restores resumed; the rest hung or crashed in D3D.
 - **A true emulator-style snapshot is not viable.** That means a snapshot of a running level, or any snapshot at all with today's SDK.
 - **The game's own checkpoint save is the way to build this.** It is small and data-driven: script variables, the map, and a checkpoint index. Loading reloads the map and replays the level script from that checkpoint marker.
 - **"Quick save anywhere" can't be done properly with the native save.** The save records which checkpoint you reached, not where you are. Saving "now" mid-encounter would put you back at the last checkpoint marker. An approximation is to warp the player back to the saved position after the normal load: medium effort and risky.
@@ -114,6 +115,141 @@ What gets restored:
   - SDL/audio state
 - All of those are outside guest memory. Weeks of work with an uncertain result. **Not recommended.**
 
+## 5. Same-level heap restore: runtime spike (2026-12-08)
+
+This section is runtime work: headless Linux, null GPU, dummy audio. Code is on `spike/savestate` only:
+- `port/src/eatlead_savestate.cpp` dumps and restores guest memory.
+- `port/tests/savestate/` holds the scripts, the diff tool, and the run and gdb wrappers.
+
+**Idea:** load the same level fresh to the pause menu, then write the captured run's guest memory back over it. Guest threads are never captured; the fresh run's own threads carry on.
+
+### Verdict: **not feasible as a player feature** (a working version needs about 4–6 weeks across the SDK and the game's D3D, with an uncertain result)
+- **What works:**
+  - The guest-memory layout is close to deterministic.
+  - A restore can be written safely.
+  - In 2 of 8 tries the game resumed the captured state and played on.
+- **What doesn't:** the restore runs against the game's statically linked D3D and the host GPU command processor, and fails there.
+  - The two sides keep fences, ring cursors and command-buffer state that must agree.
+  - No combination of "restore it" / "keep the fresh one" that I tried makes them agree reliably.
+- **What it would take:** making it reliable needs new SDK hooks (GPU/CP resync, stop-the-world), D3D reverse engineering, and an audio rebuild.
+- **Even then**, the player would see:
+  - a full level load before every quick load;
+  - saves of about 430 MB;
+  - saves that break with every update of the port;
+  - saves that only work on the level they were made on.
+
+### Step 1: is the heap layout deterministic? Mostly yes.
+**Setup:** two fresh runs, each loading level 1 (`maps\342be9db1b25fc10.map`) to the start checkpoint and opening the pause menu. Each dumps all committed, readable guest memory twice, 5 s apart (script `baseline.txt`).
+
+**Layout matches:**
+- Both runs have **171 regions, 429 MiB, every region at the same address and size**. The xex image and data, the 4K and 64K virtual heaps, and the physical A000/C000/E000 heaps all match.
+- **Threads are identical:** all 13 guest threads have the same IDs, handles (0xF80000xx), KTHREAD and PCR addresses, stacks and TLS.
+  - In 1 of the later restore runs, one worker had a different handle and context (F80000D8/0x400334F0 against F80000E0/0x40034750). Thread creation is *usually* but not always in the same order.
+
+**Contents differ:** about 3.4 MB of bytes, in about 8.2k of 110k pages. Few of those pages changed by themselves within one run ("live"). The table compares run A with run B; "live" counts the pages that changed between A's two dumps.
+
+| heap | size | pages that differ | live | what the differing words are |
+|-|-|-|-|-|
+| phys E000 (4K) | 385 MiB | 5947 | 400 | Game heap. Guest pointers to other blocks (different allocation order), floats (simulation), and tables whose high halfwords change while their low halfwords stay the same. One block, 0xF532D000–0xF575D000, differs by 2.1 MB. |
+| phys A000 (64K) | 4 MiB | 386 | 38 | Render buffers: zero in one run and content in the other |
+| xex data | 14 MiB | 1623 | 22 | Game globals: mostly pointers and counters. Plus the **function table** (below). |
+| v4000 (64K) | 10 MiB | 169 | 75 | D3D device (0x40002080), thread contexts, small allocators |
+| v0000 (4K) | 0.7 MiB | 35 | 7 | Kernel blocks at 0x3000xxxx (KTHREAD/PCR fields) |
+| phys C000 (16M) | 16 MiB | 0 | 0 | |
+
+- **Stacks** differ in 55 pages and **PCRs** in 13 pages.
+- **4033 differing pages hold host-pointer-like words.** In the game heaps these are mostly false positives (random data). The real cases are listed below.
+- Run-to-run differences don't block a restore by themselves, because the restore overwrites them all. What matters is state the restore *can't* write, covered in step 3.
+
+### Step 2: does a restore resume the game? Sometimes. Mostly it hangs or crashes in D3D.
+
+**Setup:**
+- **Capture run:** walk forward 6 s, turn right, fire 3 times, pause, dump `cap` (173 regions; the walk committed 2 new regions).
+- **Restore run:** load fresh to the pause menu at the start, then write `cap` back on the game thread's world tick. Then unpause, play 6 s, pause, dump `after`.
+- **Measure:** the game camera's heading and pitch (camera state +0x100/+0x104, notes/kbm.md 3.2). Fresh: -174.01° / 0.00. Captured: 59.96° / 1.79.
+
+| variant | runs | result |
+|-|-|-|
+| Write everything except the function table, with threads running | 1 | A worker crashes during the copy, reading a null+0x18 pointer |
+| Suspend all other guest threads during the copy; skip stacks, PCRs, KTHREADs, function table | 7 | **0 playable.** The heading becomes the captured one, then: 3× the D3D watchdog thread (0x8228B498) calls guest address 0; 4× the game thread hangs in D3D's GPU wait (below). Also skipping the A000 heap: same hang. |
+| Also keep the fresh run's D3D device struct (0x40002080–0x40007600) and GPU block (0xFF82F000–0xFF853000: the RPTR/fence write-backs, the 128K primary ring) | 8 | **2 resumed and played** (rest7, plus one under gdb). 5 hung; 1 crashed in the D3D watchdog. |
+| Also raise the fresh device's next fence (dev+0x2A9C) to the captured one | 3 | 0. 2 watchdog null calls; 1 hang waiting for fence 0xCE1F, which is never emitted. |
+| Restore the device too, but keep the fresh ring contents, RPTR page and ring write index (dev+0x2ACC) | 3 | 0. All 3 crash. |
+
+**The 2 good runs:**
+- The camera heading stays at the captured 59.96° / 1.79 through 6 s of unpaused play.
+- The game pauses and unpauses, dumps, and quits cleanly.
+- The words the capture changed (equal in two fresh runs, different in the capture) mostly still hold the captured value after those 6 s; few revert to fresh values:
+
+| heap | words changed by playing | kept captured value | back to fresh value | changed again |
+|-|-|-|-|-|
+| phys A000 | 615,868 | 537,036 | 3,362 | 75,470 |
+| phys E000 | 127,186 | 52,960 | 1,951 | 72,275 |
+| v4000 | 23,197 | 10,274 | 6,423 (incl. the device kept fresh) | 6,500 |
+| xex | 282 | 241 | 15 | 26 |
+
+  "Changed again" is the world moving on during the 6 s. Position, ammo, health and enemy state were not individually checked: their addresses are unknown and headless runs have no picture. So "resumed" here means the camera and the memory, not something a player saw.
+
+**Why it hangs.** The game thread hangs in the D3D GPU wait loop `0x8226DA18`. It is called from D3D Swap at `0x822765C0`/`0x82276B54`, and from `0x8227A270`.
+- The loop spins on the `mr r31,r31` yield idiom and compares a fence it waits for with the GPU's write-back word, via `dev+0x2A90` → 0xFF830000.
+- The fence counters run independently in each run: the fresh device is at about 0xA6E7, the capture at 0xCE1F.
+- So whichever half is kept, the other half waits on the wrong fence:
+  - restored resources waited on 0xCBA8 with the fresh device kept;
+  - the restored device waited on fresh write-backs it never gets.
+
+**Where the crashes are.**
+- The D3D watchdog thread (`0x8228B498`) re-presents after a 30 ms timeout (notes/60fps.md). It runs D3D Swap on whichever mix of device and resource state it finds and calls a null callback.
+- Game workers (`0x822DDED0`) read null+0x18 / null+0x308.
+- These crashes depend on timing. Runs under gdb hang instead.
+
+**How the hang was diagnosed.** A host watchdog in the spike reads the stuck thread's PPC context through the PCR's `host_stash` and walks its guest stack. `ptrace_scope` is 1, so gdb only works with the game as its child (`run_gdb.sh`).
+
+### Step 3: state outside guest memory that must match
+
+Found by reading the SDK (`sdk-main2`, file:line in the session notes) and checked against the runs above.
+
+| state | where it lives | after a restore | can it be rebuilt or avoided? |
+|-|-|-|-|
+| **Function table** (0x82690000–0x82DB0000) | Guest memory, but holds **raw host function pointers** (PIE, they differ per run: 0x590e…) | Restoring it means wild indirect calls | **Avoid:** never restore it. It is the only bulk host-pointer data in guest memory. |
+| Guest stacks, PCR (`host_stash` = host pointer), KTHREAD (suspend count, list links) | Guest memory, but owned by the fresh run's host threads | Must stay fresh | **Avoid** (skip). Works because thread layout is deterministic (13/13 the same, with 1 exception in about 20 runs). |
+| Thread state (host call stacks, registers) | Host | The fresh run's workers resume mid-loop against new memory | **Avoid,** partly: suspend everything (`KernelThread::Suspend`) and restore only when workers are idle in waits. Waits re-check for a stop before returning, so this is safe. The D3D watchdog and a worker still crash: there is no common quiet point. |
+| **Kernel objects and handles** | Host table; handles `0xF8000000 + slot*4` from a rolling free-slot scan; events/mutants/timers are host objects mirrored by guest address, whose guest `signal_state` is read only when the mirror is created | Restored handles must name the same objects. A restored event's signal state is ignored. | **Rebuild:** handles match only while creation order matches. A real feature needs a handle remap and a resync of every guest dispatcher object (`ForgetAddress`). Several days of SDK work. |
+| **GPU command processor** (read pointer, ring base, write-back addresses) | Host (`command_processor.cpp`, private) | Disagrees with the restored D3D device: **the hang** | **Rebuild:** needs a new SDK API to set the CP read pointer and the write-backs. Plus D3D reverse engineering to restore at a point where the device's command buffer is empty and the GPU idle (same point in both runs: after D3D Swap and a block-until-idle). The spike's 5 variants show patching single fields isn't enough. **The main blocker.** |
+| GPU caches, EDRAM, render targets (D3D12) | Host, keyed by guest physical address | Stale textures and render targets until rewritten | **Rebuild:** `InvalidateGPUMemory()` + `ClearCaches()`. EDRAM content is lost, so expect one bad frame. Not tested: headless runs on the null GPU. A D3D12 run on Dan's PC would only add problems on top of the hang, so I didn't take the lock. |
+| **Audio** (XMA contexts, render clients) | Context data in guest memory; allocation bitmap, enabled flags, ffmpeg decoder state on the host | Double allocation or dead voices | **Rebuild** from the restored context array, and reset the decoders. About 2–3 days. Not observable headless (dummy audio). |
+| Streaming and files (handles, positions, overlapped I/O) | Host | A stream open in the capture doesn't exist in the fresh run | **Avoid:** require no I/O in flight and the same level, and restore only at the pause menu. A level that streamed more data (the 2 extra regions, 4 MiB, the capture committed while walking) loses that data. |
+| Heap metadata (page tables, KernelPool, workspace, TLSF control) | Host (TLSF keeps host pointers to `mapping_base_`) | Pages the capture committed are missing in the fresh run (here 1184 pages) | **Rebuild:** commit the missing regions before writing. TLSF stays valid while `mapping_base_` is the same. |
+| Time (guest ticks, `KeQuerySystemTime`) | Host clock from 0 at boot | Restored timestamps run ahead or behind | **Rebuild:** offset the guest clock. Small. |
+| Script VM, game objects, AI, physics | Guest memory | Restored | Nothing needed. |
+
+### What a working version would take
+1. **SDK work (about 2 weeks):**
+   - a stop-the-world that waits for all threads to be parked;
+   - a CP resync (read pointer, write-backs);
+   - cache invalidation;
+   - committing missing regions;
+   - a clock offset;
+   - an XMA context rebuild;
+   - a handle table check and remap.
+2. **D3D work (1–2 weeks):** a restore point at a D3D-idle moment that is the same in both runs, and a decoded device struct (fences 0x2A9C/0x2AB0, ring write index 0x2ACC, command-buffer cursor 0x2AE8, ...).
+3. **Testing (1–2 weeks):** every level, D3D12 and Vulkan, audio, saves across loads.
+4. **Shipping:** a per-level fresh load before each quick load (a few seconds), and about 430 MB per save, or about 50–100 MB compressed (an estimate, not measured).
+
+Saves are only valid for the exact build: function addresses, layout and SDK version. Every update of the port breaks them.
+
+**Recommendation:** don't build it. Use resume on launch (section 3). If a mid-level save is still wanted, use section 2's Option A or B.
+
+### Reproduce
+```
+cmake --build port/out/build/linux-amd64 --config Release   # spike/savestate
+cd port/tests/savestate
+./run.sh baseA baseline <dir>/A ; ./run.sh baseB baseline <dir>/B
+diff_dumps.py <dir>/A/paused1.bin <dir>/B/paused1.bin <dir>/A/paused2.bin
+./run.sh cap capture <dir>/C
+SS_EXTRA="--eatlead_savestate.restore_skip_ranges=40002080-40007600,ff82f000-ff853000" ./run.sh r restore <dir>/C
+```
+Dumps contain game memory. They stay in the scratchpad and are never committed.
+
 ## Effort / risk summary
 | Feature | Effort | Risk |
 |---|---|---|
@@ -121,6 +257,7 @@ What gets restored:
 | "Save now" via native op into a spare slot (respawns at last marker) | 2–3 days | Medium-high (world/flag mismatch) |
 | Save now + sidecar warp | ~1 week | High |
 | Emulator-style snapshot | weeks, likely abandoned | Very high |
+| Same-level heap restore (section 5, tested) | ~4–6 weeks (SDK + D3D) | Very high: 2 of 8 restores resumed in the spike |
 
 ## Next steps
 1. Add log-only hooks on `0x82235138` (op/params), `0x820E1A70`/`0x820E1C38` (file names, sizes), and the `gcDoLoadMap` execute. They can share the menu-quit logging build.

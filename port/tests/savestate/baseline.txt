@@ -1,0 +1,12 @@
+# Savestate spike, step 1: boot to level 1 gameplay (the start checkpoint), pause, dump guest
+# memory twice 5 s apart, quit. Run it twice and diff (diff_dumps.py).
+@to_gameplay.inc
+wait 3
+press START
+wait_for game_state: paused 15
+wait 2
+set eatlead_savestate.dump paused1
+wait 5
+set eatlead_savestate.dump paused2
+wait 3
+quit
