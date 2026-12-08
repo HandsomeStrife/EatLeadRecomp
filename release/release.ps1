@@ -116,6 +116,20 @@ $DiscTool = Join-Path $BuildDir 'launcher\Release\eatlead-disc-tool.exe'
 $ZipName = "EatLeadRecomp-$Version-win-x64.zip"
 $NotesFile = Join-Path $Out 'notes.md'
 
+# Windows PowerShell 5.1's 'Set-Content -Encoding UTF8' writes a byte-order mark. In notes.md it
+# would reach update.toml's notes string, and the updater would show it to players.
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+  [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding $false))
+}
+function Assert-NoBom([string]$Path) {
+  $bytes = [IO.File]::ReadAllBytes($Path)
+  for ($i = 0; $i + 2 -lt $bytes.Length; $i++) {
+    if ($bytes[$i] -eq 0xEF -and $bytes[$i + 1] -eq 0xBB -and $bytes[$i + 2] -eq 0xBF) {
+      Fail "$(Split-Path $Path -Leaf) contains a UTF-8 byte-order mark (at byte $i); players would see it in the update notes"
+    }
+  }
+}
+
 function Get-ExeVersion([string]$Exe) {
   $v = & $DiscTool exe-version $Exe
   if ($LASTEXITCODE -ne 0) { return '' }
@@ -166,6 +180,7 @@ if ($Publish) {
     & $DiscTool verify-sig $PublicKey (Join-Path $Out $f) (Join-Path $Out "$f.minisig")
     if ($LASTEXITCODE -ne 0) { Fail "$f.minisig doesn't verify against release\minisign.pub" }
   }
+  foreach ($f in 'notes.md', 'update.toml') { Assert-NoBom (Join-Path $Out $f) }
   $toml = Get-Content (Join-Path $Out 'update.toml') -Raw
   if ($toml -notmatch "version = '$([regex]::Escape($Version))'") { Fail "update.toml is not for $Version" }
   $exe = Join-Path $Stage 'eatlead.exe'
@@ -261,11 +276,13 @@ Ok $ZipName
 if ($LASTEXITCODE -ne 0) { Fail 'Inno Setup failed' }
 Ok 'EatLeadSetup.exe'
 
-Set-Content -Path $NotesFile -Value $NotesText -Encoding UTF8
+Write-Utf8NoBom $NotesFile $NotesText
 $UpdateToml = Join-Path $Out 'update.toml'
 $url = "https://github.com/$Repo/releases/download/v$Version/$ZipName"
 & $DiscTool make-update $Stage $Zip $Version $MinFrom $Channel $NotesFile $UpdateToml "--url=$url"
 if ($LASTEXITCODE -ne 0) { Fail 'update.toml could not be written' }
+foreach ($f in $NotesFile, $UpdateToml) { Assert-NoBom $f }
+Ok 'notes.md and update.toml have no byte-order mark'
 
 $sums = foreach ($f in 'EatLeadSetup.exe', $ZipName, 'update.toml') {
   "$((Get-FileHash (Join-Path $Out $f) -Algorithm SHA256).Hash.ToLower())  $f"

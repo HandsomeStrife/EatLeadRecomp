@@ -41,6 +41,14 @@ enum class WizardPage {
 /** How long the shader page runs before it offers Skip, so a stalled read can't trap the player. */
 inline constexpr std::chrono::seconds kShaderPrepSkipAfter{10};
 
+/**
+ * Where a page offers Quit. The shader page has a real button, like the startup dialog's: it runs
+ * with nothing else to press until Skip appears. Welcome and preflight keep the footer's small link.
+ * Every other page has its own way out (Cancel, Back, Play). An open picker adds the link anywhere.
+ */
+enum class QuitPlacement { kNone, kFooterLink, kPageButton };
+QuitPlacement QuitPlacementFor(WizardPage page);
+
 /** Longest install folder accepted (see TargetProblem). */
 inline constexpr size_t kMaxTargetLength = 200;
 
