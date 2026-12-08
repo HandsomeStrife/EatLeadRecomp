@@ -331,10 +331,6 @@ TEST(review_r2_odd_extra_names_dont_reject_a_good_image) {
   CHECK(disc.source != nullptr);
   if (!disc.source) return;
   const fs::path target = test::TempDir("r2_target");
-  InstallJob job(Plan(disc, target));
-  const InstallReport report = RunToEnd(job);
-  CHECK(report.state == JobState::kDone);
-  CHECK_EQ(report.extra_files, uint64_t(3));
   // Listed rather than asked for by name: on Windows "nul" names the null device, so a lookup
   // can't tell whether a file of that name was written.
   const auto names = [](const fs::path& dir) {
@@ -342,8 +338,17 @@ TEST(review_r2_odd_extra_names_dont_reject_a_good_image) {
     for (const auto& entry : fs::directory_iterator(dir)) found.insert(entry.path().filename().string());
     return found;
   };
+  // On Windows "C:version.dll" under the target is drive-relative: a stray write would land in the
+  // current folder (as "version.dll"), or make a stream on a file named "C". Watch both places.
+  const std::set<std::string> cwd_before = names(fs::current_path());
+  InstallJob job(Plan(disc, target));
+  const InstallReport report = RunToEnd(job);
+  CHECK(report.state == JobState::kDone);
+  CHECK_EQ(report.extra_files, uint64_t(3));
   CHECK(!names(target).contains("aux.dat"));
   CHECK(!names(target).contains("C:version.dll"));
+  CHECK(!names(target).contains("C"));
+  CHECK(names(fs::current_path()) == cwd_before);
   CHECK(!names(target / "Maps").contains("nul"));
   CHECK(names(target / "Maps").contains("A.map"));
 }

@@ -274,7 +274,7 @@ TEST(update_refuses_a_package_whose_files_differ_from_the_manifest) {
   CHECK(check.status == CheckStatus::kAvailable);
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("checksum") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("checksum") != std::string::npos);
 }
 
 TEST(update_versions_channels_and_min_from) {
@@ -397,7 +397,7 @@ TEST(update_refuses_a_modified_package_even_if_its_files_match) {
   test::WriteBytes(feed / check.manifest->package_url, test::BuildZip(repacked));
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("signed checksum") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("signed checksum") != std::string::npos);
 }
 
 TEST(update_refuses_a_package_missing_a_listed_file) {
@@ -413,7 +413,7 @@ TEST(update_refuses_a_package_missing_a_listed_file) {
   CheckResult check = CheckForUpdate(install.context, FileUrl(feed), false);
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("missing") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("missing") != std::string::npos);
 }
 
 // Updater review fixes (notes/review-updater.md) ---------------------------------------------------
@@ -509,7 +509,7 @@ TEST(updater_v2_a_same_size_package_with_other_bytes_is_refused) {
   test::WriteBytes(zip, bytes);
   auto staged = DownloadAndStage(install.context, check, {});
   CHECK(!staged.has_value());
-  CHECK(!staged || staged.error().find("signed checksum") != std::string::npos);
+  CHECK(!staged.has_value() && staged.error().find("signed checksum") != std::string::npos);
 }
 
 TEST(updater_v3_no_cached_offer_when_checks_are_off) {
@@ -589,7 +589,7 @@ TEST(updater_q1_no_swap_while_an_old_backup_remains) {
     applied = ApplyStaged(install.context, *check.manifest);
   }
   CHECK(!applied.has_value());
-  CHECK(!applied || applied.error().find("backup") != std::string::npos);
+  CHECK(!applied.has_value() && applied.error().find("backup") != std::string::npos);
   CHECK(IsVersion1(install));
   // Nothing was journaled, so a recovery has nothing to "restore".
   CHECK(FinishPending(install.context).state == StartupState::kNone);
