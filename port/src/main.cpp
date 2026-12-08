@@ -22,31 +22,17 @@
 #include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
 #include "eatlead_settings.h"
+#include "eatlead_title_defaults.h"
 #include "generated/default/eatlead_init.h"
 #include "ui/launcher.h"
 
 namespace {
 
-// Shipping graphics defaults, chosen by the depth-bias A/B (notes/depthbias.md). They are set at
-// the title layer, so the player's config file, the environment and the command line still
-// override them, and a saved config leaves them out. Settings of a driver that is not loaded
-// (gpu.d3d12 on Linux) wait unused. eatlead.fps already defaults to 60.
-//
-// Known limit: a title can't change a setting's default yet, so "reset to default" in the settings
-// overlay goes to the SDK's default for the rest of the session, and the next start applies these
-// again (notes/review-sdk.md D3). A PC settings menu should reset to these values itself.
-constexpr std::pair<std::string_view, std::string_view> kTitleSettingDefaults[] = {
-    // Host render targets with the decal polygon offset in the pixel shader: fixes the label
-    // flicker like ROV does, with fast pipeline creation and fixed-function blending.
-    {"gpu.d3d12.render_target_path", "rtv"},
-    {"gpu.xenos.depth_bias_shader_offset", "true"},
-    // 2x2 internal resolution (supersampled 1080p), 16x anisotropic filtering.
-    {"gpu.resolution_scale_x", "2"},
-    {"gpu.resolution_scale_y", "2"},
-    {"gpu.anisotropic_override", "5"},
-    // Room for the resolution-scaled render-to-texture resolves.
-    {"gpu.xenos.texture_cache_memory_limit_render_to_texture", "128"},
-};
+using eatlead::kTitleSettingDefaults;
+
+// Known limit: a title can't change a setting's default yet, so "reset to default" in the F4
+// settings overlay goes to the SDK's default for the rest of the session, and the next start
+// applies these again (notes/review-sdk.md D3). The PC Settings menu resets to these itself.
 
 /**
  * Checks that every built-in default names a registered setting. SetText parks an unknown name
