@@ -317,8 +317,11 @@ conflicts are checked per pad button (`BindingConfig::conflict_mask/shares_with`
   a few counts (not raw jitter), and stores `last_kbm = now`.
 - **Pad activity:** inside the 0x82268C50 hook, compare the pure pad state against the previous one (button change, trigger above 0x1E,
   or stick outside 0.25), and store `last_pad = now`.
-- `kbm_active = last_kbm > last_pad`, with hysteresis (ignore the pad for 250 ms after KBM input and the reverse). Exposed as
-  one atomic read by the camera hook, the glyph hook and the pointer-lock logic.
+- `kbm_active = last_kbm > last_pad`, with hysteresis: the device used last takes over once the other has been quiet for
+  250 ms. Input inside that window is remembered and the switch happens when the window runs out (`DeviceSwitch::Settle`, every
+  frame and on every prompt check). A first version only switched on the input itself, so one key straight after a pad press was
+  dropped and the pad kept the game until the next key (notes/bugs.md "Intermittent: prompts suite run R"). Exposed as one
+  atomic read by the camera hook, the glyph hook and the pointer-lock logic.
 - **Pointer lock:** `SetPointerMode(kLocked)` when `kbm_active` and in gameplay (not in a menu or pause, see 7.2), otherwise `kFree` with
   the cursor hidden after `ui.cursor_timeout`. The SDK already frees it for overlays and focus loss.
 - Settings: `eatlead_kbm.mode = auto | kbm | pad` (default auto).

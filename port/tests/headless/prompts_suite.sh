@@ -27,8 +27,8 @@ for run in ${*:-K R O}; do case $run in
      check "the game's sheet is found through the asset table" K has "eatlead_glyphs: button sheet at [0-9A-F]+, fetch constant at"
      count "the port's 512x512 sheet is allocated once" K 1 "keyboard and mouse sheet \(512x512\) at A[0-9A-F]+"
      check "drawn from the bindings" K has "drawing the keyboard and mouse sheet: A=SPACE X=F B=E Y=Q BACK=BKSP START=ESC LS=WASD RS=mousemove LB=SHIFT"
-     count "keyboard, pad, keyboard: the fetch constant switches to ours twice" K 2 "eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet"
-     count "and back to the game's once" K 1 "eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the game's sheet"
+     count "keyboard, pad, keyboard, pad, key at once: the fetch constant switches to ours three times" K 3 "eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet"
+     count "and back to the game's twice" K 2 "eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the game's sheet"
      check "it never finds the fetch constant holding something else" K lacks "no longer holds the sheet|cannot write"
      f=$(ls "$out"/K-dump/prompts-*.png 2>/dev/null | head -1)
      if [ -n "$f" ] && [ "$(png_size "$f")" = "512 512" ]; then pass K "the sheet as the GPU gets it is 512x512 ($f)"

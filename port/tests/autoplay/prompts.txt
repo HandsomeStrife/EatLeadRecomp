@@ -1,6 +1,7 @@
 # Keyboard and mouse button prompts (notes/kbm.md 7): on the main menu, a key switches the prompt
 # sheet's fetch constant to the port's 512x512 sheet, a pad press puts the game's back, a key
-# switches again. Needs --eatlead_kbm.debug_log=true for the fetch constant lines.
+# switches again, and once more with the key straight after the pad press. Needs
+# --eatlead_kbm.debug_log=true for the fetch constant lines.
 # Waits for the front end map only: the button sheet is found around the same time, before or after
 # it depending on the build (a wait_for only counts lines after the previous one), and
 # prompts_suite.sh checks the "button sheet at" line itself.
@@ -20,6 +21,14 @@ marker keyboard again
 key Up
 wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 10
 screenshot prompts_kbm2
+# A key straight after a pad press, inside the 250 ms the device switch waits for the other device
+# to go quiet: it must still switch once that time is up (notes/bugs.md "Intermittent: prompts
+# suite run R"; before the fix the key was dropped and the pad kept the prompts).
+marker pad then a key at once
+press DOWN
+wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the game's sheet 10
+key Up
+wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 10
 marker end
 wait 1
 quit

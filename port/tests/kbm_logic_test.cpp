@@ -44,6 +44,35 @@ void TestDeviceSwitch() {
   s.OnKbmInput(1600);
   Check(s.IsKbm(Mode::kAuto), "a key 250 ms after the pad switches back");
 
+  // notes/bugs.md "Intermittent: prompts suite run R": a single key inside the hysteresis after a
+  // pad press used to be dropped, so the game stayed on the pad until the next key. It now switches
+  // once the pad has been quiet for 250 ms.
+  DeviceSwitch late;
+  late.OnKbmInput(1000);
+  late.OnPadInput(1300);  // the pad takes over
+  late.OnKbmInput(1400);  // one key, 100 ms after the pad; then nothing
+  late.Settle(1500);
+  Check(!late.IsKbm(Mode::kAuto), "a key 100 ms after the pad waits out the hysteresis");
+  late.Settle(1550);
+  Check(late.IsKbm(Mode::kAuto), "and switches to the keyboard 250 ms after the pad went quiet");
+  // The same the other way: one pad press just after a key.
+  late.OnPadInput(1600);  // 200 ms after the last key (1400): held back
+  late.Settle(1640);
+  Check(late.IsKbm(Mode::kAuto), "a pad press 200 ms after a key waits out the hysteresis");
+  late.Settle(1650);
+  Check(!late.IsKbm(Mode::kAuto), "and switches to the pad 250 ms after the keys went quiet");
+  // A device that keeps reporting keeps the game: a key tapped while the pad is held never switches.
+  DeviceSwitch pad_held;
+  pad_held.OnPadInput(0);
+  for (int64_t t = 0; t <= 2000; t += 16) {
+    pad_held.OnPadInput(t);
+    if (t == 800) {
+      pad_held.OnKbmInput(t + 1);
+    }
+    pad_held.Settle(t + 8);
+  }
+  Check(!pad_held.IsKbm(Mode::kAuto), "a key tapped while the pad is held does not take over");
+
   // Held keys keep reporting: a pad touched mid-strafe never takes over.
   DeviceSwitch held;
   for (int64_t t = 0; t <= 2000; t += 16) {
