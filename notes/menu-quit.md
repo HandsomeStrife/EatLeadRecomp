@@ -1,5 +1,8 @@
 # Adding "Quit Game" to the menus: investigation and plan (2026-12-07)
 
+> **Implemented on feature/quit: see section 7 (Implementation).** Sections 1 to 6 are the original
+> investigation; where they disagree with section 7, section 7 is what shipped.
+
 Static, read-only analysis of `recomp/image.bin` (capstone in `tools/.venv`), the generated code in
 `port/generated/default`, the disc data in `game/disc`, and the ReXGlue SDK source in
 `tools/rexglue-sdk`. Nothing was built or run, and nothing on Dan's PC was touched.
@@ -225,3 +228,84 @@ Check that ImGui prompts are pad-navigable before relying on it with a controlle
 
 Files: `port/src/eatlead_hooks.cpp` (hooks, QuitGame, strings), `port/src/main.cpp` (OnTitleExit override), and
 optionally `port/src/eatlead_settings.h` (an `eatlead.quit_confirm` toggle). No disc files change.
+
+## 7. Implementation (feature/quit, 2026-12-07/08)
+
+What shipped differs from the plan above in one important way: the menu items are **data**, served as patched
+copies of the game files at run time, and code only recognises the answer. Section 5's Option B turned out to be
+workable once the file format was understood; Option A (building widgets in code) was not needed.
+
+### What the player sees
+- **Main menu:** a fifth row, **Quit Game**, below Credits. Navigation wraps (Up from New lands on it). The frame
+  behind the rows is stretched so the row sits inside it, and the "A Select" footer moves down with it.
+- **Pause menu:** the game's own **Quit** (to the main menu) is unchanged; a new **Quit to Desktop** row sits
+  below it (Options, Restart, Quit, Quit to Desktop; wraps).
+- Both open the stock **DG_YesNo** box with one question: "Are you sure you want to quit to the desktop?  All
+  unsaved data will be lost." (5 languages). YES quits; NO or B closes the box. The main menu box opens on YES,
+  the pause box on NO (it is the pause menu's own confirmation, which defaults to NO).
+- YES runs what script op 0 does: launch data `XLNI_DASH_ARCADE` + RequestExit (0x82093630). The game tears down
+  normally, `main` asks for the dashboard, ReXGlue ends the title, and `EatleadApp::OnTitleExit` closes the app
+  (exit code 0, about 0.1 s after YES on Linux). Any other title exit (console op 1 relaunch, a crash, unknown)
+  keeps the stock "Title exited: Restart / Exit" prompt.
+
+### Files
+- `port/src/eatlead_quit_data.{h,cpp}`: builds the patched data. Reads the retail files through the title's file
+  system (folder or disc image), checks every byte it touches against the retail bytes, and writes copies under
+  `<cache_root>/eatlead_patch/eatlead-quit-6/` (stamp file; rebuilt when the version or source sizes change). On any
+  mismatch nothing is served and the menus stay retail (logged: "menu items disabled, ..."). Never writes the disc.
+- `port/src/eatlead_quit.{h,cpp}`: mounts that folder as `\Device\EatleadPatch` (`patch:`), redirects the CRT
+  `CreateFileA` (0x82268A50) for the 7 patched files, recognises our objects while they load, and turns YES into
+  the quit. Settings (scope `eatlead_quit`): `menu_items` (default true), `debug_quit_after_s`,
+  `debug_relaunch_after_s` (test triggers, counted from the front end map opening).
+- `port/src/main.cpp`: `OnTitleLaunch` (build + mount) and `OnTitleExit` (close only for our quit).
+
+### The data format (what the patch relies on)
+- Files are a stream of blocks `BBBBBBBB <absolute end> <version> ... BEBEBEBE` (at `end`). Inserting or removing
+  bytes means moving every block end at or past the edit (`Insert`/`Erase` scan for valid blocks; verified to find
+  exactly the tree's blocks in the map and the .gam, no false positives). Block terminators sit on 4-byte boundaries;
+  variable-length records pad before their terminator.
+- Object references are `<type> <guid> <size> <inline flag>`; string references are `0x11C <table guid> <size> 0
+  <hash> <index>`. A string table's header size field must grow with the table (else every string shows "???"), and
+  new entries go **before** the table's trailing flag byte.
+- Menu items are `gcUITemplateWidget`s. After the base fields: 4 navigation handles (left, right, up, down), 2 layout
+  anchors, 2 u16, u8 5, then position (x, depth, vertical), rotation, scale (x, depth, vertical), pivot, opacity.
+  Rows stack by their anchors; the position fields do not move them.
+- Handles are `salt << 16 | slot`; slots index a per-dialog table whose size is a count stored before the dialog's
+  root widget. A dialog record also stores its instance size (template +0x58): a dialog that gains a row needs more,
+  or opening any sub-dialog from it corrupts memory (found the hard way in the pause menu).
+
+### Edits
+| File | Edit |
+|-|-|
+| `Games/<lang>/0000000100000001.loc` (x5) | `DG_MainMenu` += [12] label, [13] question; `DG_Pause` += [7] label. Extra NULs keep each entry a multiple of 8 bytes. |
+| `Games/0000000100000001.gam` | DG_YesNo's default text -> DG_MainMenu[13] (every retail caller sets its own text, so only ours shows it). New pause row cloned from Restart: renamed QuitToDesktop, handle slot 12, label DG_Pause[7], its OnShow text -> the question, its YES fade actions emptied (no restart). Quit.down and Options.up -> new row. Slot count 12 -> 13, instance size +0x1000. |
+| `Maps/CE314EA5F3F1F99E.map` (front end) | New row cloned from Options: QuitGame, Btn_Debug's handle slot (Btn_Debug, a hidden debug-only widget, removed), label DG_MainMenu[12], ShowDialog retargeted DG_Options -> DG_YesNo, depth -0.5 (in front of the frame). Credits.down and New.up -> new row. Frame vertical scale 1.1 -> 1.7; footer bar down 72. Instance size +0x1000. |
+
+The runtime recognises three objects by their stream position while the data loads (`sub_82099640`, the object
+factory; the reader stream is one shared object, so `sub_82098860` records which file it is reading): our two
+`ShowDialog`s and DG_YesNo's YES/NO `HideDialog`s. `ShowDialog` (0x82259630) remembers whether the last dialog
+shown was ours; `HideDialog` (0x82259258) on YES quits only then.
+
+### Dead ends worth knowing
+- Copying a ShowDialog **with nested handlers** into a *new front end widget* crashed on front end unload (quit and
+  New Game alike); DG_YesNo shown **without** the caller's handlers crashes in game. Hence: main menu = retargeted
+  Options (no handlers), answer read in code; pause = cloned Restart (with handlers), answer read in code.
+- Removing the pause dialog's own hidden `Debug` widget breaks its load, so the pause row gets a new slot instead.
+- Retail RequestExit is fine on ReXGlue; an attempt to soften it (end only the level loops) was removed.
+
+### Verification (Linux, worktree build)
+- Byte check: the C++ generator's 7 files are byte-identical to an independent Python implementation of the
+  same edits (`final2.py` in the session scratchpad).
+- End to end, null GPU with `eatlead_debug.pad_script` (new game path from port/tests): main menu YES -> exit 0
+  via the dashboard; main menu NO and B -> keeps running, "answered NO" logged; pause YES (Left, A) -> exit 0;
+  pause NO -> keeps running; pause native Quit (YES) -> back to the main menu (front end loads again), no quit.
+- Exit path (patch off): debug quit -> dashboard route, the app closes itself, exit 0; debug relaunch (op 1)
+  -> launch data '', stock prompt shown (screenshot), the app stays open.
+- Mutation tests: (1) `OnTitleExit` guard removed -> the relaunch check fails (the app closes); (2) any DG_YesNo YES
+  quits -> the native pause Quit scenario fails (the game quits instead of returning to the menu). Both restored.
+- Screenshots (lavapipe): the main menu with five rows inside the stretched frame.
+
+### Open points
+- Windows pass: see below.
+- The Quit Game plate looks slightly lighter than the others (the stretched frame's lower metal shows through).
+- The pause confirmation defaults to NO and the main menu one to YES; making both NO would need DG_YesNo focus edits.
