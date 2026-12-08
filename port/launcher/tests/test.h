@@ -33,6 +33,26 @@ std::filesystem::path TempDir(const std::string& name);
 void WriteBytes(const std::filesystem::path& path, const std::vector<uint8_t>& bytes);
 std::vector<uint8_t> ReadBytes(const std::filesystem::path& path);
 
+/**
+ * Keeps a file from being renamed or deleted until destroyed, the way each system really refuses:
+ * on Windows a handle held open without FILE_SHARE_DELETE (a virus scanner, a running program; a
+ * read-only attribute wouldn't stop anything), elsewhere its folder made read-only.
+ */
+class PinnedFile {
+ public:
+  explicit PinnedFile(const std::filesystem::path& file);
+  ~PinnedFile();
+  PinnedFile(const PinnedFile&) = delete;
+  PinnedFile& operator=(const PinnedFile&) = delete;
+  /** False when the pin couldn't be set: the test would prove nothing. */
+  bool Pinned() const { return pinned_; }
+
+ private:
+  std::filesystem::path file_;
+  bool pinned_ = false;
+  intptr_t handle_ = -1;
+};
+
 /** Deterministic pseudo-random bytes. */
 std::vector<uint8_t> Pattern(size_t size, uint32_t seed);
 

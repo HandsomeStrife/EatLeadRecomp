@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <set>
 #include <thread>
 
 #include "core/install_job.h"
@@ -334,9 +335,17 @@ TEST(review_r2_odd_extra_names_dont_reject_a_good_image) {
   const InstallReport report = RunToEnd(job);
   CHECK(report.state == JobState::kDone);
   CHECK_EQ(report.extra_files, uint64_t(3));
-  CHECK(!fs::exists(target / "aux.dat"));
-  CHECK(!fs::exists(target / "Maps" / "nul"));
-  CHECK(fs::exists(target / "Maps" / "A.map"));
+  // Listed rather than asked for by name: on Windows "nul" names the null device, so a lookup
+  // can't tell whether a file of that name was written.
+  const auto names = [](const fs::path& dir) {
+    std::set<std::string> found;
+    for (const auto& entry : fs::directory_iterator(dir)) found.insert(entry.path().filename().string());
+    return found;
+  };
+  CHECK(!names(target).contains("aux.dat"));
+  CHECK(!names(target).contains("C:version.dll"));
+  CHECK(!names(target / "Maps").contains("nul"));
+  CHECK(names(target / "Maps").contains("A.map"));
 }
 
 TEST(review_r1_target_check_runs_off_the_ui_thread_and_only_on_change) {
