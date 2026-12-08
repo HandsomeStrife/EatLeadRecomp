@@ -131,6 +131,7 @@ void WizardModel::PickSource(const fs::path& path) {
 }
 
 void WizardModel::Tick() {
+  StartRequestedInstall();
   if (searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     found_ = searching_.get();
   }
@@ -169,6 +170,7 @@ void WizardModel::Tick() {
 
 void WizardModel::SetChoice(InstallChoice choice) {
   if (!probe_) return;
+  install_requested_ = false;  // Install was pressed for the old choice.
   if (choice == InstallChoice::kUseFolder && probe_->is_image) return;
   if (choice == InstallChoice::kUseImage && !probe_->is_image) return;
   choice_ = choice;
@@ -183,6 +185,7 @@ bool WizardModel::SetTargetChoice(const fs::path& path) {
   // Only while the player is choosing it: a picker result arriving after Install must not move an
   // install that is already under way.
   if (page_ != WizardPage::kOptions) return false;
+  install_requested_ = false;  // Install was pressed for the old target.
   target_choice_ = path;
   return true;
 }
@@ -333,8 +336,25 @@ std::string WizardModel::SourceStamp() const {
 }
 
 void WizardModel::StartInstall() {
-  ++generation_;  // Decide on fresh numbers.
-  if (!CanStart()) return;
+  if (page_ != WizardPage::kOptions) return;
+  // Decide on fresh numbers, but never on the UI thread: the space check looks at every game file
+  // already in the target (about 11,000 on a repair), which on a slow disk takes seconds. Tick
+  // starts the copy once the background check for this target is in.
+  ++generation_;
+  install_requested_ = true;
+  StartRequestedInstall();
+}
+
+void WizardModel::StartRequestedInstall() {
+  if (!install_requested_) return;
+  if (page_ != WizardPage::kOptions) {
+    install_requested_ = false;
+    return;
+  }
+  const TargetStatus* status = PeekTargetStatus();
+  if (!status) return;  // Still being worked out.
+  install_requested_ = false;
+  if (!CanStartWith(*status)) return;  // The page shows why.
   if (choice_ == InstallChoice::kCopy) {
     const fs::path target = EffectiveTarget();
     // A repair: a finished install is there now (or was, per install.toml).

@@ -2,6 +2,7 @@
 
 #include "launcher.h"
 
+#include <rex/gpu/graphics_system.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
@@ -201,18 +202,28 @@ fs::path ShowPicker(rex::ui::IUISystem& ui, PickRequest request, const fs::path&
 #endif
 
 /** What preparing the shader cache for this install reads and where it writes. */
-ShaderPrepPlan ShaderPlanFor(const ShaderCachePaths& paths, const InstallRecord& record) {
+ShaderPrepPlan ShaderPlanFor(const ShaderCachePaths& paths, ShaderBackend backend, const InstallRecord& record) {
   ShaderPrepPlan plan;
   plan.paths = paths;
   plan.kind = record.kind;
   plan.game_path = record.game_path;
   plan.game_manifest = record.manifest_id;
-#ifdef _WIN32
-  plan.backend = ShaderBackend::kD3D12;
-#else
-  plan.backend = ShaderBackend::kVulkan;
-#endif
+  plan.backend = backend;
   return plan;
+}
+
+/**
+ * The backend whose storage the SDK will read: the graphics driver it selected in app.Init() (a
+ * Windows player can run Vulkan), not the platform's usual one (review R3). Nothing to prepare
+ * with no Xenos driver, or with shader storage off.
+ */
+std::optional<ShaderBackend> ShaderBackendInUse(rex::app::TitleApp& app) {
+  rex::gpu::IGraphicsSystem& gpu = app.GetGraphics();
+  if (!gpu.HasDriver()) return std::nullopt;
+  if (auto store = REX_SETTINGS().Find("gpu.xenos.store_shaders"); store && (*store)->GetText() == "false") {
+    return std::nullopt;
+  }
+  return ShaderBackendFromDriver(gpu.GetDriverName());
 }
 
 void LogShaderReport(const ShaderPrepReport& report) {
@@ -432,9 +443,11 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     if (!shader_lock.TryLock(shader_paths.Lock())) {
       REXLOG_WARN("launcher: shaders: another copy of the game is using the shader cache; not preparing it");
     }
+    const std::optional<ShaderBackend> shader_backend = ShaderBackendInUse(app);
+    if (!shader_backend) REXLOG_INFO("launcher: shaders: no shader storage with this driver; nothing to prepare");
     const auto shader_planner = [&](const InstallRecord& installed) -> std::optional<ShaderPrepPlan> {
-      if (!shader_lock.Held()) return std::nullopt;
-      return ShaderPlanFor(shader_paths, installed);
+      if (!shader_lock.Held() || !shader_backend) return std::nullopt;
+      return ShaderPlanFor(shader_paths, *shader_backend, installed);
     };
     bool shaders_attempted = false;
     std::optional<InstallRecord> record;

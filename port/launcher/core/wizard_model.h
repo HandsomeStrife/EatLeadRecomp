@@ -147,7 +147,8 @@ class WizardModel {
   /**
    * The target check for the UI: never blocks. Returns null while it is being worked out on a
    * background thread (the first time, and after the target, the choice or the disk changed).
-   * TargetProblem, Space and CanStart give the same answers but wait for them.
+   * TargetProblem, Space and CanStart give the same answers but wait for them: tests only, never
+   * the UI thread.
    */
   const TargetStatus* PeekTargetStatus() const;
   bool CanStartWith(const TargetStatus& status) const;
@@ -155,7 +156,12 @@ class WizardModel {
   void RecheckTarget() { ++generation_; }
   /** True when this copy is repairing an install that was complete before (see StartOver). */
   bool RepairingExisting() const { return repairing_; }
+  /**
+   * Install: starts the copy once a fresh target check (on a background thread) says it can, so
+   * the UI thread never waits on it. Tick does the rest; until then InstallRequested() is true.
+   */
   void StartInstall();
+  bool InstallRequested() const { return install_requested_; }
 
   // Installing, Problems, Failed, Cancelled.
   const InstallJob* Job() const { return job_.get(); }
@@ -201,6 +207,7 @@ class WizardModel {
   void SetPage(WizardPage page);
   void StartJob();
   void OnJobEnded();
+  void StartRequestedInstall();
   /** The job finished well: prepare shaders, or go to Done. */
   void JobSucceeded();
   void EndShaderPrep(ShaderPrepReport report);
@@ -255,6 +262,7 @@ class WizardModel {
   mutable std::future<TargetStatus> status_job_;
   uint64_t generation_ = 0;
   bool repairing_ = false;
+  bool install_requested_ = false;
 
   ShaderPlanner shader_planner_;
   std::unique_ptr<ShaderPrepJob> shader_prep_;

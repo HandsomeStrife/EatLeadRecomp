@@ -1,8 +1,12 @@
-// eatlead launcher - shaders.state: what the shader cache was prepared from, and what the driver
-// last compiled (notes/precompile-interface.md §3.1, §6)
+// eatlead launcher - prepared.toml: what the shader cache was prepared from
+// (notes/precompile-interface.md, "Changes from the runtime implementation" 1)
 //
-// The port alone reads and writes this file; the SDK never does. A missing or unreadable file means
-// both stamps are stale, which is the harmless answer: preparation runs again and the screen shows.
+// <cache_root>/shaders/prepared.toml holds one [prepared] table, written only by preparation (here).
+// The runtime (core/precompile_model.* on feature/precompile-runtime) reads two of its keys:
+//   list_hash         a string, compared as an opaque value
+//   pipelines_usable  an integer: stored pipelines the SDK can create from the prepared cache
+// and keeps its own warm.toml next to it, which preparation never reads or writes.
+// A missing, damaged or unknown-version file means "not prepared": preparation runs again.
 
 #pragma once
 
@@ -17,83 +21,39 @@
 
 namespace eatlead::launcher {
 
-inline constexpr std::string_view kShaderStateName = "shaders.state";
+inline constexpr std::string_view kPreparedName = "prepared.toml";
+inline constexpr int64_t kPreparedVersion = 1;
 
 /** [prepared]: what the files in shaders/shareable/ were prepared from. */
 struct PreparedStamp {
   std::string exe_version;
-  uint32_t storage_version = 0;  ///< The pipeline storage version the lists were checked against.
+  std::string backend;           ///< The graphics driver they were prepared for: "d3d12" or "vulkan".
+  uint32_t storage_version = 0;  ///< That backend's pipeline storage version.
   std::string list_hash;         ///< Of the shipped lists and recipes (ShippedListHash).
   std::string game_manifest;     ///< install.toml manifest_id: the disc the .xsh was rebuilt from.
   uint64_t shaders_rebuilt = 0;
   uint64_t shaders_dropped = 0;
   /**
-   * Per render path ("rtv", "rov", "fbo", "fsi"): stored pipelines whose shaders are all in the
-   * prepared .xsh. The SDK leaves every other one out of pipelines_total.
+   * What the runtime reads: the most usable stored pipelines in any of this backend's lists (rtv or
+   * rov; fbo or fsi). The SDK picks one path at launch, and the two lists come from the same shaders,
+   * so they are usable together or not at all. Rounding up is the safe side: when it errs, the
+   * runtime keeps showing its screen rather than stamping a cold driver cache warm.
    */
-  std::map<std::string, uint64_t> pipelines_usable;
+  uint64_t pipelines_usable = 0;
+  /** The same per render path ("rtv", "rov", "fbo", "fsi"), for a runtime that knows its path. */
+  std::map<std::string, uint64_t> pipelines_usable_by_path;
   std::string at;
-};
 
-/** [warm]: what the driver compiled the last time pipeline creation reached kDone. */
-struct WarmStamp {
-  std::string adapter;
-  uint32_t vendor_id = 0;
-  uint32_t device_id = 0;
-  std::string driver_version;
-  std::string render_path;
-  std::string resolution_scale;
-  uint32_t msaa = 1;
-  std::string exe_version;
-  std::string list_hash;
-  uint64_t pipelines = 0;
-  uint64_t failed = 0;
-  uint64_t compile_ms = 0;
-  std::string at;
-};
-
-struct ShaderState {
-  std::optional<PreparedStamp> prepared;
-  std::optional<WarmStamp> warm;
-
-  /** Never fails: a missing, damaged or unknown-version file gives no stamps. */
-  static ShaderState Load(const fs::path& file);
-  /** Atomic (temporary file, then rename). */
-  std::expected<void, std::string> Save(const fs::path& file) const;
-};
-
-/** True when the cache was prepared from exactly these inputs (exe, lists, storage, disc). */
-bool PreparedIsCurrent(const std::optional<PreparedStamp>& prepared, const PreparedStamp& now);
-
-/** Why this launch's driver compile is probably cold; kWarm when nothing changed. */
-enum class ColdReason {
-  kWarm,
-  kFirstLaunch,
-  kGameUpdated,
-  kNewGraphicsCard,
-  kDriverUpdated,
-  kSettingsChanged,
-};
-
-/** The first mismatch in the order of §6 wins. `now` is this launch's stamp (counts unused). */
-ColdReason ColdReasonFor(const std::optional<WarmStamp>& last, const WarmStamp& now);
-std::string_view ColdReasonText(ColdReason reason);
-
-/** What the SDK's precompile progress says when the overlay decides whether to stamp [warm]. */
-struct PrecompileOutcome {
-  bool done = false;       ///< The phase reached kDone in this process.
-  uint64_t total = 0;      ///< pipelines_total
-  std::string render_path; ///< The path the SDK used.
+  /** Nullopt when the file is missing, damaged or of another version. */
+  static std::optional<PreparedStamp> Load(const fs::path& file);
+  /** The file's text; written with a temporary file and a rename by the caller. */
+  std::string ToToml() const;
 };
 
 /**
- * Whether [warm] may be written. Only once kDone arrived (held or skipped); never when the SDK
- * created nothing although the prepared cache had usable pipelines for that path, because then the
- * SDK couldn't use its storage and nothing was compiled.
+ * True when the cache was prepared from exactly these inputs: the exe, the backend and its storage
+ * version, the shipped lists and the disc. Counts and the time aren't inputs.
  */
-bool ShouldWriteWarm(const PrecompileOutcome& outcome, const std::optional<PreparedStamp>& prepared);
-
-/** Replaces [warm] in the file, keeping [prepared]. */
-std::expected<void, std::string> SaveWarm(const fs::path& file, const WarmStamp& warm);
+bool PreparedIsCurrent(const std::optional<PreparedStamp>& prepared, const PreparedStamp& now);
 
 }  // namespace eatlead::launcher

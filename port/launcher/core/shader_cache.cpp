@@ -60,16 +60,18 @@ void PutLe64(std::vector<uint8_t>& out, uint64_t v) {
   PutLe32(out, uint32_t(v >> 32));
 }
 
-bool Cancelled(const std::atomic<bool>* cancel) { return cancel && cancel->load(); }
+bool Cancelled(const CancelToken* cancel) { return cancel && cancel->Cancelled(); }
 
 std::string_view AsText(const std::vector<uint8_t>& bytes) {
   return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
-/** Moves a file aside as <name>.old, replacing an older one. */
-std::expected<void, std::string> SetAside(const fs::path& file) {
-  fs::path old = file;
-  old += kSetAsideSuffix;
+/** Moves a file aside as <name>.old (or to `old`), replacing an older one. */
+std::expected<void, std::string> SetAside(const fs::path& file, fs::path old = {}) {
+  if (old.empty()) {
+    old = file;
+    old += kSetAsideSuffix;
+  }
   std::error_code ec;
   fs::remove(old, ec);
   fs::rename(file, old, ec);
@@ -79,7 +81,62 @@ std::expected<void, std::string> SetAside(const fs::path& file) {
 
 }  // namespace
 
-fs::path ShaderCachePaths::State() const { return root / kShaderStateName; }
+fs::path ShaderCachePaths::Prepared() const { return root / kPreparedName; }
+
+std::optional<ShaderBackend> ShaderBackendFromDriver(std::string_view driver_name) {
+  if (driver_name == "d3d12") return ShaderBackend::kD3D12;
+  if (driver_name == "vulkan") return ShaderBackend::kVulkan;
+  return std::nullopt;
+}
+
+std::string_view ShaderBackendName(ShaderBackend backend) {
+  return backend == ShaderBackend::kD3D12 ? "d3d12" : "vulkan";
+}
+
+void CancelToken::Cancel() {
+  std::lock_guard lock(mutex_);
+  cancelled_ = true;
+}
+
+std::expected<void, std::string> CancelToken::Commit(
+    const std::function<std::expected<void, std::string>()>& step) {
+  std::lock_guard lock(mutex_);
+  if (hook_) hook_();
+  if (cancelled_) return std::unexpected(std::string("cancelled"));
+  return step();
+}
+
+std::expected<void, std::string> CommitFile(CancelToken* cancel, const fs::path& file, std::string_view contents,
+                                            const std::function<std::expected<void, std::string>()>& before,
+                                            const std::function<void()>& after) {
+  std::error_code ec;
+  fs::create_directories(file.parent_path(), ec);
+  fs::path temp = file;
+  temp += ".tmp";
+  {
+    FileWriter writer;
+    if (auto created = writer.Create(temp); !created) return created;
+    if (!writer.Write(contents.data(), contents.size()) || !writer.Sync() || !writer.Close()) {
+      fs::remove(temp, ec);
+      return std::unexpected(std::format("can't write '{}': {}", PathToUtf8(temp), LastErrorText()));
+    }
+  }
+  const auto step = [&]() -> std::expected<void, std::string> {
+    if (before) {
+      if (auto done = before(); !done) return done;
+    }
+    std::error_code rename_ec;
+    fs::rename(temp, file, rename_ec);
+    if (rename_ec) {
+      return std::unexpected(std::format("can't replace '{}': {}", PathToUtf8(file), rename_ec.message()));
+    }
+    if (after) after();
+    return {};
+  };
+  auto committed = cancel ? cancel->Commit(step) : step();
+  if (!committed) fs::remove(temp, ec);
+  return committed;
+}
 
 fs::path ShaderCachePaths::ShaderFile() const {
   return Shareable() / std::format("{:08X}.xsh", kShaderTitleId);
@@ -138,7 +195,7 @@ std::vector<uint8_t> SerializePipelineList(const PipelineList& list) {
 }
 
 ListMergeResult MergePipelineList(std::span<const uint8_t> shipped_bytes, const fs::path& player_file,
-                                  const std::atomic<bool>* cancel) {
+                                  CancelToken* cancel) {
   ListMergeResult result;
   const PipelineList shipped = ParsePipelineList(shipped_bytes);
   if (!shipped.header_ok) {
@@ -203,17 +260,16 @@ ListMergeResult MergePipelineList(std::span<const uint8_t> shipped_bytes, const 
       return result;
     }
     // Another format (an older build, or the other backend): keep it as .old, never just drop it.
-    if (exists && !readable && player_size > 0) {
-      if (auto moved = SetAside(player_file); !moved) {
-        result.error = moved.error();
-        return result;
-      }
-      result.set_aside = true;
-    }
-    if (auto written = WriteFileAtomic(player_file, AsText(SerializePipelineList(merged))); !written) {
+    // The set-aside and the rename are one commit, so a cancel can't land between them.
+    const bool set_aside = exists && !readable && player_size > 0;
+    const auto before = [&]() -> std::expected<void, std::string> {
+      return set_aside ? SetAside(player_file) : std::expected<void, std::string>();
+    };
+    if (auto written = CommitFile(cancel, player_file, AsText(SerializePipelineList(merged)), before); !written) {
       result.error = written.error();
       return result;
     }
+    result.set_aside = set_aside;
     result.written = true;
   }
   result.merged = std::move(merged.records);
@@ -295,9 +351,14 @@ std::vector<uint8_t> SerializeRecipes(const std::vector<ShaderRecipe>& recipes) 
   return out;
 }
 
+fs::path SetAsideShaderFile(const fs::path& xsh_file, uint32_t version) {
+  fs::path old = xsh_file;
+  old += std::format(".{:08x}{}", version, kSetAsideSuffix);
+  return old;
+}
+
 ShaderRebuildResult RebuildShaderFile(const std::vector<ShaderRecipe>& recipes, GameSource* source,
-                                      const fs::path& xsh_file, ShaderBackend backend,
-                                      const std::atomic<bool>* cancel,
+                                      const fs::path& xsh_file, ShaderBackend backend, CancelToken* cancel,
                                       const std::function<void()>& on_shader) {
   ShaderRebuildResult result;
   const uint32_t version = ShaderStorageVersion(backend);
@@ -306,8 +367,27 @@ ShaderRebuildResult RebuildShaderFile(const std::vector<ShaderRecipe>& recipes, 
   std::vector<uint8_t> out;
   PutLe32(out, kXshMagic);
   PutBe32(out, version);
+  const auto is_ours = [&](const std::vector<uint8_t>& bytes) {
+    return bytes.size() >= kXshHeaderBytes && LoadLe32(bytes.data()) == kXshMagic && LoadBe32(bytes.data() + 4) == version;
+  };
+  // Keeps a file's shaders (the SDK appends what play meets), up to the first bad one.
+  const auto keep = [&](const std::vector<uint8_t>& old) {
+    size_t at = kXshHeaderBytes;
+    while (at + kShaderRecordHeaderBytes <= old.size()) {
+      const uint64_t hash = LoadLe64(old.data() + at);
+      const uint64_t ucode_bytes = uint64_t(LoadLe32(old.data() + at + 8) & 0x7FFFFFFF) * 4;
+      if (at + kShaderRecordHeaderBytes + ucode_bytes > old.size()) break;
+      const std::span<const uint8_t> ucode(old.data() + at + kShaderRecordHeaderBytes, ucode_bytes);
+      if (HashXxh3_64(ucode) != hash) break;
+      if (result.shaders.insert(hash).second) {
+        out.insert(out.end(), old.data() + at, old.data() + at + kShaderRecordHeaderBytes + ucode_bytes);
+      }
+      at += kShaderRecordHeaderBytes + ucode_bytes;
+    }
+  };
   bool changed = false;  // A file with no shaders isn't worth creating: the SDK makes its own.
-  bool set_aside = false;
+  fs::path set_aside_to;  // Where the current file goes, when it isn't this backend's.
+  bool current_is_ours = false;
   if (exists) {
     auto bytes = ReadWholeFile(xsh_file, kMaxStorageFile);
     if (!bytes) {
@@ -315,23 +395,28 @@ ShaderRebuildResult RebuildShaderFile(const std::vector<ShaderRecipe>& recipes, 
       return result;
     }
     const std::vector<uint8_t>& old = *bytes;
-    if (old.size() >= kXshHeaderBytes && LoadLe32(old.data()) == kXshMagic && LoadBe32(old.data() + 4) == version) {
-      // Keep the player's shaders (the SDK appends what play meets), up to the first bad one.
-      size_t at = kXshHeaderBytes;
-      while (at + kShaderRecordHeaderBytes <= old.size()) {
-        const uint64_t hash = LoadLe64(old.data() + at);
-        const uint64_t ucode_bytes = uint64_t(LoadLe32(old.data() + at + 8) & 0x7FFFFFFF) * 4;
-        if (at + kShaderRecordHeaderBytes + ucode_bytes > old.size()) break;
-        const std::span<const uint8_t> ucode(old.data() + at + kShaderRecordHeaderBytes, ucode_bytes);
-        if (HashXxh3_64(ucode) != hash) break;
-        if (result.shaders.insert(hash).second) {
-          out.insert(out.end(), old.data() + at, old.data() + at + kShaderRecordHeaderBytes + ucode_bytes);
-        }
-        at += kShaderRecordHeaderBytes + ucode_bytes;
-      }
+    if (is_ours(old)) {
+      current_is_ours = true;
+      keep(old);
       changed = out.size() != old.size();
     } else if (!old.empty()) {
-      set_aside = true;
+      // The other backend's file (W4), or an older build's: kept under its own version.
+      const bool xsh = old.size() >= kXshHeaderBytes && LoadLe32(old.data()) == kXshMagic;
+      set_aside_to = xsh ? SetAsideShaderFile(xsh_file, LoadBe32(old.data() + 4)) : fs::path();
+      if (set_aside_to.empty()) {
+        set_aside_to = xsh_file;
+        set_aside_to += kSetAsideSuffix;
+      }
+      changed = true;
+    }
+  }
+  // This backend's own file, set aside by an earlier driver switch: take its shaders back.
+  const fs::path own_old = SetAsideShaderFile(xsh_file, version);
+  bool restoring = false;  // Reported only once it's committed.
+  if (!current_is_ours && fs::exists(own_old, ec)) {
+    if (auto bytes = ReadWholeFile(own_old, kMaxStorageFile); bytes && is_ours(*bytes)) {
+      keep(*bytes);
+      restoring = true;
       changed = true;
     }
   }
@@ -383,17 +468,20 @@ ShaderRebuildResult RebuildShaderFile(const std::vector<ShaderRecipe>& recipes, 
     result.error = "cancelled";
     return result;
   }
-  if (set_aside) {
-    if (auto moved = SetAside(xsh_file); !moved) {
-      result.error = moved.error();
-      return result;
-    }
-    result.set_aside = true;
-  }
-  if (auto written = WriteFileAtomic(xsh_file, AsText(out)); !written) {
+  // The set-aside, the rename and dropping the taken-back file are one commit.
+  const auto before = [&]() -> std::expected<void, std::string> {
+    return set_aside_to.empty() ? std::expected<void, std::string>() : SetAside(xsh_file, set_aside_to);
+  };
+  const auto after = [&] {
+    std::error_code remove_ec;
+    if (restoring) fs::remove(own_old, remove_ec);
+  };
+  if (auto written = CommitFile(cancel, xsh_file, AsText(out), before, after); !written) {
     result.error = written.error();
     return result;
   }
+  result.restored = restoring;
+  result.set_aside = !set_aside_to.empty();
   result.written = true;
   return result;
 }

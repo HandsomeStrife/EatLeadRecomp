@@ -2,6 +2,7 @@
 
 #include "shader_prep_job.h"
 
+#include <algorithm>
 #include <format>
 #include <mutex>
 #include <thread>
@@ -12,7 +13,7 @@ namespace eatlead::launcher {
 
 struct ShaderPrepJob::Shared {
   std::atomic<PrepState> state{PrepState::kIdle};
-  std::atomic<bool> cancel{false};
+  CancelToken cancel;
   std::atomic<uint64_t> steps_done{0}, steps_total{0};
   mutable std::mutex mutex;
   ShaderPrepReport report;
@@ -38,6 +39,7 @@ std::unique_ptr<GameSource> OpenGame(InstallKind kind, const fs::path& path, std
 PreparedStamp ExpectedStamp(const ShaderPrepPlan& plan) {
   PreparedStamp stamp;
   stamp.exe_version = plan.exe_version;
+  stamp.backend = std::string(ShaderBackendName(plan.backend));
   stamp.storage_version = PipelineStorageVersion(plan.backend);
   stamp.list_hash = ShippedListHash(plan.paths.shipped);
   stamp.game_manifest = plan.game_manifest;
@@ -45,7 +47,7 @@ PreparedStamp ExpectedStamp(const ShaderPrepPlan& plan) {
 }
 
 bool NeedsPreparation(const ShaderPrepPlan& plan) {
-  return !PreparedIsCurrent(ShaderState::Load(plan.paths.State()).prepared, ExpectedStamp(plan));
+  return !PreparedIsCurrent(PreparedStamp::Load(plan.paths.Prepared()), ExpectedStamp(plan));
 }
 
 std::string ShaderPrepReport::Summary() const {
@@ -68,7 +70,7 @@ ShaderPrepJob::ShaderPrepJob(ShaderPrepPlan plan) : plan_(std::move(plan)), shar
 
 ShaderPrepJob::~ShaderPrepJob() { Cancel(); }
 
-void ShaderPrepJob::Cancel() { shared_->cancel = true; }
+void ShaderPrepJob::Cancel() { shared_->cancel.Cancel(); }
 
 PrepState ShaderPrepJob::State() const { return shared_->state.load(); }
 
@@ -129,21 +131,22 @@ void ShaderPrepJob::Start() {
 
     ShaderRebuildResult rebuilt = RebuildShaderFile(recipes, source.get(), plan.paths.ShaderFile(), plan.backend,
                                                     &shared->cancel, step);
-    if (shared->cancel) return finish(PrepState::kCancelled);
+    if (shared->cancel.Cancelled()) return finish(PrepState::kCancelled);
     if (!rebuilt.error.empty()) {
       report.error = rebuilt.error;
       return finish(PrepState::kFailed);
     }
     report.shaders_rebuilt = rebuilt.rebuilt;
     report.shaders_dropped = rebuilt.dropped;
-    if (rebuilt.set_aside) report.log.push_back("shaders: set an old-format .xsh aside as .xsh.old");
+    if (rebuilt.set_aside) report.log.push_back("shaders: set another version's .xsh aside");
+    if (rebuilt.restored) report.log.push_back("shaders: took back this driver's own .xsh, set aside earlier");
     if (rebuilt.dropped) {
       report.log.push_back(std::format("shaders: {} of {} recipes didn't rebuild; their pipelines are created in play",
                                        rebuilt.dropped, recipes.size()));
     }
 
     for (const fs::path& file : lists) {
-      if (shared->cancel) return finish(PrepState::kCancelled);
+      if (shared->cancel.Cancelled()) return finish(PrepState::kCancelled);
       auto bytes = ReadWholeFile(file);
       if (!bytes) {
         report.error = bytes.error();
@@ -151,7 +154,7 @@ void ShaderPrepJob::Start() {
       }
       const ListMergeResult merged =
           MergePipelineList(*bytes, plan.paths.Shareable() / file.filename(), &shared->cancel);
-      if (shared->cancel) return finish(PrepState::kCancelled);
+      if (shared->cancel.Cancelled()) return finish(PrepState::kCancelled);
       if (merged.refused) {
         ++report.lists_refused;
         report.log.push_back(std::format("shaders: not using {}: {}", PathToUtf8(file.filename()), merged.error));
@@ -168,26 +171,27 @@ void ShaderPrepJob::Start() {
       step();
     }
 
-    // What the SDK can actually create from each list now (see ShouldWriteWarm): the shipped
-    // records and the player's own.
+    // What the SDK can actually create from each of this backend's lists now: the shipped records
+    // and the player's own (the runtime's warm rule, W7).
     PreparedStamp stamp = ExpectedStamp(plan);
     stamp.shaders_rebuilt = rebuilt.rebuilt;
     stamp.shaders_dropped = rebuilt.dropped;
+    const std::string_view api = plan.backend == ShaderBackend::kD3D12 ? "d3d12" : "vk";
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(plan.paths.Shareable(), ec)) {
       if (entry.path().extension() != ".xpso") continue;
       auto bytes = ReadWholeFile(entry.path(), 256ull << 20);
       if (!bytes) continue;
       const PipelineList list = ParsePipelineList(*bytes);
-      if (list.header_ok && list.version == list.format->version) {
-        stamp.pipelines_usable[std::string(list.format->path)] = CountUsable(list.records, rebuilt.shaders);
+      if (list.header_ok && list.version == list.format->version && list.format->api == api) {
+        const uint64_t usable = CountUsable(list.records, rebuilt.shaders);
+        stamp.pipelines_usable_by_path[std::string(list.format->path)] = usable;
+        stamp.pipelines_usable = std::max(stamp.pipelines_usable, usable);
       }
     }
     stamp.at = NowUtc();
-    if (shared->cancel) return finish(PrepState::kCancelled);
-    ShaderState state = ShaderState::Load(plan.paths.State());
-    state.prepared = std::move(stamp);
-    if (auto saved = state.Save(plan.paths.State()); !saved) {
+    if (auto saved = CommitFile(&shared->cancel, plan.paths.Prepared(), stamp.ToToml()); !saved) {
+      if (shared->cancel.Cancelled()) return finish(PrepState::kCancelled);
       report.error = saved.error();
       return finish(PrepState::kFailed);
     }

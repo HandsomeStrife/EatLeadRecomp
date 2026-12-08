@@ -129,6 +129,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_shaders.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
+  # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
+  target_include_directories(eatlead-launcher-tests SYSTEM PRIVATE ${EATLEAD_THIRDPARTY}/tomlplusplus)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)
   target_compile_definitions(eatlead-launcher-tests PRIVATE
                              EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")

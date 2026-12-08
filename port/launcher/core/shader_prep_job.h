@@ -1,10 +1,11 @@
 // eatlead launcher - the "Preparing shaders" job: rebuild the .xsh, merge the shipped lists,
-// stamp [prepared] (notes/precompile-interface.md §4)
+// write prepared.toml (notes/precompile-interface.md §4, and "Changes from the runtime" 1)
 //
 // Shaped like InstallJob (a worker thread, atomics for progress, a report), with one difference: it
-// never makes anyone wait for it. Its thread is detached, so the page's Skip, Quit or closing the
-// window go on at once even if a read from a slow drive has stalled; once cancelled it renames
-// nothing more into place and writes no stamp, so the next start prepares again.
+// never makes anyone wait for its reads. Its thread is detached, so the page's Skip, Quit or closing
+// the window go on even if a read from a slow drive has stalled. Cancel waits only for a rename
+// already under way (CancelToken); after it returns nothing more is renamed into place and no stamp
+// is written, so the next start prepares again.
 
 #pragma once
 
@@ -55,12 +56,13 @@ struct ShaderPrepReport {
 class ShaderPrepJob {
  public:
   explicit ShaderPrepJob(ShaderPrepPlan plan);
-  /** Cancels and returns at once; the worker finishes on its own. */
+  /** Cancels (see Cancel); the worker finishes on its own. */
   ~ShaderPrepJob();
   ShaderPrepJob(const ShaderPrepJob&) = delete;
   ShaderPrepJob& operator=(const ShaderPrepJob&) = delete;
 
   void Start();
+  /** Returns once no rename is under way; from then on the job commits nothing. */
   void Cancel();
   PrepState State() const;
   bool Finished() const;

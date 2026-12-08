@@ -5,6 +5,7 @@
 
 #include "core/wizard_model.h"
 #include "fixtures.h"
+#include "wizard_util.h"
 
 using namespace eatlead::launcher;
 
@@ -56,7 +57,7 @@ TEST(wizard_installs_from_an_image) {
   CHECK(wizard.TargetProblem().empty());
   CHECK(wizard.Space().known && wizard.Space().enough);
   CHECK(wizard.CanStart());
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   CHECK(wizard.Page() == WizardPage::kInstalling);
   CHECK(fs::exists(w.paths.InstallRecord()));  // Recorded before copying, for crash resume.
   TickWhile(wizard, WizardPage::kInstalling);
@@ -94,7 +95,7 @@ TEST(wizard_uses_a_folder_in_place) {
   TickWhile(wizard, WizardPage::kChecking);
   CHECK(wizard.Choice() == InstallChoice::kUseFolder);
   CHECK(wizard.Space().needed == 0);
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   TickWhile(wizard, WizardPage::kInstalling);
   CHECK(wizard.Page() == WizardPage::kDone);
   CHECK(wizard.Finish().empty());
@@ -112,7 +113,7 @@ TEST(wizard_plays_from_the_image_without_copying) {
   CHECK(wizard.Choice() == InstallChoice::kCopy);
   wizard.SetChoice(InstallChoice::kUseImage);
   CHECK(wizard.Choice() == InstallChoice::kUseImage);
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   TickWhile(wizard, WizardPage::kInstalling);
   CHECK(wizard.Page() == WizardPage::kDone);
   CHECK(wizard.Finish().empty());
@@ -136,7 +137,7 @@ TEST(wizard_never_installs_into_a_folder_with_other_files) {
   test::WriteBytes(documents / "Eat Lead" / "save.dat", test::Pattern(10, 2));
   // The UI's answer is cached for a couple of seconds, but Install always re-checks.
   wizard.SetTargetChoice(documents);
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   CHECK(wizard.Page() == WizardPage::kOptions);
   CHECK(!fs::exists(documents / "Eat Lead" / "default.xex"));
   // Next to the ISO is fine (a subfolder is made).
@@ -158,7 +159,7 @@ TEST(wizard_resumes_after_a_crash) {
     WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
     wizard.PickSource(w.image);
     TickWhile(wizard, WizardPage::kChecking);
-    wizard.StartInstall();
+    test::PressInstall(wizard);
     TickWhile(wizard, WizardPage::kInstalling);
     CHECK(wizard.Page() == WizardPage::kDone);
     // The player quits before pressing Play; then the marker is lost as in a crash mid-copy.
@@ -191,7 +192,7 @@ TEST(wizard_cancel_then_start_over_deletes_only_its_files) {
   wizard.PickSource(w.image);
   TickWhile(wizard, WizardPage::kChecking);
   const fs::path target = wizard.EffectiveTarget();
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   test::WriteBytes(target / "keep.txt", test::Pattern(5, 1));
   while (wizard.Job()->BytesDone() == 0 && !wizard.Job()->Finished()) std::this_thread::yield();
   wizard.Cancel();

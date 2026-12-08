@@ -1163,3 +1163,43 @@ hash and deltas, cancel before every commit, the lock, the job's failures and de
 *Mess cleaned up:* my first launch from the portable folder lacked the DLLs, and that left queued "eatlead.exe - System Error" boxes from
 `csrss` behind the lock screen. I closed them by sending `WM_COMMAND` from an elevated task in Dan's session. My clicks can't reach those
 boxes.
+
+**Review fixes (notes/review-precompile.md, 2026-12-08).**
+- **R1, the stamp contract with the runtime.** This now follows feature/precompile-runtime (a975549) and the interface note's "Changes from the
+  runtime implementation" 1.
+  - Preparation writes `<cache_root>/shaders/prepared.toml`: one `[prepared]` table with `version = 1`, `list_hash` (a string) and
+    `pipelines_usable` (one integer). It never reads or writes `warm.toml`.
+  - `shaders.state` and this side's `[warm]` model are gone (`WarmStamp`, `ColdReasonFor`, `ShouldWriteWarm`, `SaveWarm`). The runtime's
+    `precompile_model.*` is the only copy.
+  - **`pipelines_usable`** is the highest usable count among the lists of the backend in use. The SDK picks rtv or rov at launch, and both
+    lists come from the same shaders. When it errs, it errs on the side of the runtime showing its screen.
+  - The per-path counts are kept as `pipelines_usable_by_path`, for a runtime that knows its path.
+  - `shader_prepared_is_what_the_runtime_reads` reads the file with a line-for-line copy of the runtime's `LoadPreparedSummary`. Replace it
+    with the real function once both are on one branch.
+- **R2, Skip racing the last rename.**
+  - `CancelToken`: the cancel check, any set-aside, and the rename are one commit under a mutex, and `Cancel` takes the same mutex.
+  - So when Skip returns, nothing more is renamed into place.
+  - The temporary file is written before the lock, so Skip waits at most for a rename, never for a write.
+- **R3, the backend.**
+  - It is now `IGraphicsSystem::GetDriverName()` after `app.Init()` (the selected driver, with "any" resolved), not the platform. With no
+    driver, or with `gpu.xenos.store_shaders=false`, there is nothing to prepare.
+  - The backend is in the stamp, so switching drivers prepares again.
+  - An `.xsh` of the other backend is set aside as `445007EB.xsh.<version>.old`, and the backend's own set-aside file is taken back. So
+    switching drivers back and forth keeps the shaders each one met in play.
+- **R1 of the installer re-review, the space check on the UI thread.**
+  - The 2 s timer itself went in `e6a7656`. But pressing **Install** still recomputed the whole target check synchronously, about 11,000
+    `file_size` calls on the UI thread.
+  - `StartInstall` now only asks for fresh numbers. `Tick` starts the copy once the background check for that target is in, or drops the
+    press when the check shows a problem.
+  - Changing the target or the choice meanwhile cancels the press.
+- **Tests:** 111 launcher tests in all. The new ones:
+  - the runtime reading `prepared.toml`;
+  - stale on each input, the backend included;
+  - Skip mid-commit;
+  - switching drivers back and forth;
+  - Install never waiting on the UI thread;
+  - a pending install dropped when the target or choice changes.
+- **Mutation run:** 16 mutations of the new guards (the file and its keys, the version check, the backend as an input, taking an `.xsh` back
+  and setting one aside per version, Cancel waiting for a commit, the re-check under the lock, the stamp written outside the token, Install
+  on the UI thread, and a pending install surviving a target or choice change). All 16 are caught.
+- **Windows:** the `shader_`, `review_r1` and `wizard_` tests pass on Dan's PC (standalone launcher build, over SSH, no game run).

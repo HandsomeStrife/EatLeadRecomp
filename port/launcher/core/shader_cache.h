@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -39,7 +40,8 @@ struct ShaderCachePaths {
   fs::path root;     ///< <cache_root>/shaders
 
   fs::path Shareable() const { return root / "shareable"; }
-  fs::path State() const;
+  /** prepared.toml (shader_state.h). The runtime's warm.toml lives next to it. */
+  fs::path Prepared() const;
   fs::path Lock() const { return root / kPrepareLockName; }
   fs::path ShaderFile() const;
 };
@@ -49,6 +51,43 @@ ShaderCachePaths ShaderCachePathsFor(const fs::path& exe_dir, const fs::path& ca
 
 /** The GPU backend whose .xsh is being prepared: both use the same file name, with different versions. */
 enum class ShaderBackend { kD3D12, kVulkan };
+
+/** From IGraphicsSystem::GetDriverName() ("d3d12", "vulkan"); nullopt for no Xenos storage at all. */
+std::optional<ShaderBackend> ShaderBackendFromDriver(std::string_view driver_name);
+/** The name stamped in prepared.toml: "d3d12" or "vulkan". */
+std::string_view ShaderBackendName(ShaderBackend backend);
+
+/**
+ * Cancelling a job that renames files into the SDK's storage (review R2). The cancel check and the
+ * rename happen under one lock, and Cancel takes the same lock: once Cancel returns, nothing more is
+ * renamed into place, so a Skip can't race a last write while the title starts and opens the files.
+ * The lock covers only the check and the rename (and any set-aside); the slow part, writing the
+ * temporary file, happens before it.
+ */
+class CancelToken {
+ public:
+  /** Waits for a rename in progress (if any), then no further commit runs. */
+  void Cancel();
+  bool Cancelled() const { return cancelled_.load(); }
+  /** Runs the step unless cancelled, holding the lock throughout; "cancelled" when it didn't run. */
+  std::expected<void, std::string> Commit(const std::function<std::expected<void, std::string>()>& step);
+  /** Runs inside the lock, before each commit's step (tests hold a commit open with it). */
+  void SetCommitHookForTesting(std::function<void()> hook) { hook_ = std::move(hook); }
+
+ private:
+  std::mutex mutex_;
+  std::atomic<bool> cancelled_{false};
+  std::function<void()> hook_;
+};
+
+/**
+ * Replaces a file atomically, unless cancelled: the contents go to <file>.tmp first (synced), then
+ * `before` (a set-aside, say), the rename and `after` run as one commit of `cancel` (which may be
+ * null). On any failure or a cancel, the temporary file is removed and the target is untouched.
+ */
+std::expected<void, std::string> CommitFile(CancelToken* cancel, const fs::path& file, std::string_view contents,
+                                            const std::function<std::expected<void, std::string>()>& before = {},
+                                            const std::function<void()>& after = {});
 
 /**
  * A pipeline storage format the port knows. Until the SDK exposes them (open question W3), these
@@ -111,7 +150,7 @@ struct ListMergeResult {
  * player's own records first. Nothing is renamed into place once cancel is set.
  */
 ListMergeResult MergePipelineList(std::span<const uint8_t> shipped, const fs::path& player_file,
-                                  const std::atomic<bool>* cancel = nullptr);
+                                  CancelToken* cancel = nullptr);
 
 /** How a shader is rebuilt from the player's game files (open question W1: proposed format). */
 struct ShaderRecipe {
@@ -132,7 +171,8 @@ std::expected<std::vector<ShaderRecipe>, std::string> ParseRecipes(std::span<con
 std::vector<uint8_t> SerializeRecipes(const std::vector<ShaderRecipe>& recipes);
 
 struct ShaderRebuildResult {
-  bool set_aside = false;   ///< The old .xsh had another version and is now .xsh.old.
+  bool set_aside = false;   ///< The old .xsh had another version and is now .xsh.<version>.old.
+  bool restored = false;    ///< This backend's own .xsh, set aside by an earlier driver switch, is back.
   bool written = false;
   uint64_t rebuilt = 0;     ///< Recipes whose shader is in the file now (rebuilt or already there).
   uint64_t dropped = 0;     ///< Recipes that failed: missing file, short read, hash mismatch, XEX source.
@@ -143,12 +183,17 @@ struct ShaderRebuildResult {
 /**
  * Rebuilds the recipes' shaders into the .xsh, keeping every valid shader the player's file has.
  * Each rebuilt shader is checked against its hash and dropped when it differs.
+ * Both backends use the same file name with different versions (W4), so a file of the other
+ * backend is set aside as <xsh>.<its version>.old, and this backend's own set-aside file, if a
+ * driver switch left one, is taken back: switching drivers back and forth loses nothing.
  * `on_shader` is called after each recipe (progress).
  */
 ShaderRebuildResult RebuildShaderFile(const std::vector<ShaderRecipe>& recipes, GameSource* source,
                                       const fs::path& xsh_file, ShaderBackend backend,
-                                      const std::atomic<bool>* cancel = nullptr,
+                                      CancelToken* cancel = nullptr,
                                       const std::function<void()>& on_shader = {});
+/** Where RebuildShaderFile keeps an .xsh of another version. */
+fs::path SetAsideShaderFile(const fs::path& xsh_file, uint32_t version);
 
 /** Stored pipelines whose vertex and pixel shaders are all in `shaders`. */
 uint64_t CountUsable(const std::vector<PipelineRecord>& records, const std::set<uint64_t>& shaders);
