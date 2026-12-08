@@ -53,3 +53,21 @@
   - **Fix:** the input inside the window is remembered, and `DeviceSwitch::Settle(now)`, called every frame and on every prompt check, switches once the other device has been quiet for 250 ms. A device that keeps reporting (a held stick, held keys) still keeps the game.
   - **Tests:** `kbm_logic_test` covers a key 100 ms after the pad (no switch at 100 ms, a switch at 250 ms), a pad press 200 ms after a key, and a key tapped while the pad is held (never switches). Against the old `DeviceSwitch` two of these fail. `prompts.txt` gains a step that always hits the window: a pad press, then a key at once, with nothing in between. On the old build it failed 3 of 3 runs.
   - **With the fix:** K passed, then R 20 of 20 (load 30 to 39, higher than the failing runs), then O passed. In the new step the keyboard sheet comes back 0.28 to 0.36 s after the pad press, which is the pad press plus the 250 ms window: the deferred switch at work.
+
+## Fixed: abort on Vulkan once the "Optimising shaders" runtime writes warm.toml (I1, 2026-12-08)
+- **Symptom:** on main from PR #16, every Linux Vulkan launch aborted (exit 134) once the stored pipeline list had been created,
+  cold starts included. On Windows D3D12 the same moment logged `SIGABRT`, and closing the window then ended in `0xC0000409` with an
+  Application Error event and a crash dump.
+- **Cause:** a toml++ configuration mismatch, not a Vulkan or SDK bug, and not the precompile hold.
+  - PR #16's `eatlead_settings_menu.cpp` included toml++ with exceptions on, while every launcher file uses `TOML_EXCEPTIONS 0`.
+  - toml++ is header only, so the linker kept one copy of each inline function, built for one mode or the other.
+  - When the runtime's watcher wrote `warm.toml` (`WarmStamp::Save`), toml++'s formatter read a garbage length and asked the SDK's
+    allocator for 2^63 bytes. It threw, and the throw on that thread ended in `std::terminate`.
+  - Bisected first to 4cdc16f, then traced under gdb.
+- **Fix (fix/settings-exit-double-free):**
+  - `TOML_EXCEPTIONS=0` is a compile definition of every target that gets the toml++ headers.
+  - The settings menu reads its config back with the no-exceptions `parse_result`.
+- **Tests:**
+  - `port/tests/toml_config_test.sh` fails if a target with the headers lacks the definition, or a file sets another mode.
+  - `port/tests/headless/vulkan_exit_suite.sh` boots twice on Vulkan and requires exit 0. It fails 6/6 at 4cdc16f and passes after
+    the fix.

@@ -233,13 +233,13 @@ void SaveConfig() {
   if (kept.empty()) {
     return;
   }
-  toml::table root;
-  try {
-    root = toml::parse_file(file.string());
-  } catch (const toml::parse_error& error) {
-    REXLOG_WARN("settings_menu: cannot read back {}: {}", file.string(), error.description());
+  toml::parse_result parsed = toml::parse_file(file.string());
+  if (!parsed) {
+    REXLOG_WARN("settings_menu: cannot read back {}: {}", file.string(),
+                parsed.error().description());
     return;
   }
+  toml::table root = std::move(parsed).table();
   for (const auto& [name, text] : kept) {
     auto setting = REX_SETTINGS().Find(name);
     if (setting) {
