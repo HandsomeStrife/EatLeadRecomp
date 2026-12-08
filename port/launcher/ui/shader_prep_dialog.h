@@ -23,6 +23,8 @@ class ShaderPrepDialog final : public LatchedDialog {
   bool Draw(ImGuiIO& io) override;
   /** True once, after the player pressed Skip. */
   bool TakeSkip();
+  /** True once the player pressed Quit: the window fills the screen, so closing it isn't obvious. */
+  bool TakeQuit();
   void Close();
   bool Gone() const { return gone_.load(); }
   void OnClose() override { gone_ = true; }
@@ -32,6 +34,7 @@ class ShaderPrepDialog final : public LatchedDialog {
   const std::chrono::steady_clock::time_point started_;
   std::mutex mutex_;
   bool skip_ = false;
+  bool quit_ = false;
   bool closed_ = false;
   std::atomic<bool> gone_{false};
 };

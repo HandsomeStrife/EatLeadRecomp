@@ -53,7 +53,7 @@ std::string ShaderPrepReport::Summary() const {
     case PrepState::kFailed:
       return "The graphics couldn't be prepared now; the game prepares them as you play.";
     case PrepState::kCancelled:
-      return "Skipped. The graphics are prepared next time the game starts.";
+      return "Skipped. If anything still needs preparing, the game does it the next time it starts.";
     case PrepState::kDone:
       if (shaders_rebuilt == 0 && shaders_dropped == 0 && records_added == 0) return "Nothing to prepare.";
       if (shaders_dropped == 0) return std::format("{} shaders prepared.", shaders_rebuilt);

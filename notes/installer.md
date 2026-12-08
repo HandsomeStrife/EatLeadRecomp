@@ -1133,3 +1133,33 @@ hash and deltas, cancel before every commit, the lock, the job's failures and de
   - `updater_q1_no_swap_while_an_old_backup_remains` aborts the test binary with exit `0xC0000409`, so the tests after it don't run.
 - The UI layer (the page, the start-up dialog, the launcher wiring) was compiled against the SDK headers on Linux only.
   It hasn't been run in a window yet.
+
+**Real-window check on Dan's PC (2026-12-08 03:36-03:51, under the PC lock).**
+
+*Setup:*
+- The game was built from `D:\matt-hazard\wt-installer` with this branch's `port/launcher` placed over it. The old launcher is kept as
+  `port/launcher.installer-bak`.
+- It ran from a portable folder, `D:\matt-hazard\tmp\pwrun`: an image install of the ISO, and a `data/shaders/recipes.bin` of synthetic
+  recipes. These are random hashes at real offsets, so they hold no game bytes, never match, and make the job run for 14-41 s.
+
+*What worked:*
+- **Verify, then the page:** "Preparing the graphics" with a moving bar. **Skip** and its note appeared after 10 s. The page then went to
+  Done by itself, with the summary line and Play. `[prepared]` was written.
+- **Cache folder:** in portable mode the SDK's cache is `pwrun\user\cache`, so preparing from the SDK's own `cache_root` (W6) was needed.
+- **Start-up path:** with `shaders.state` deleted (as after an update), the "Preparing the graphics" dialog showed at 1.4 s, with a bar, and
+  Skip after 10 s. It finished and stamped, and then the game launched. Closing the window exited in 0.4 s.
+
+*Not yet tested: clicking Skip, Quit and Play.*
+- The PC was locked. The lock screen was in the foreground, so injected clicks went nowhere, while `PrintWindow` still captured the game
+  behind it.
+- The page logic itself is covered by the unit tests (`shader_page_offers_skip_so_a_stall_never_traps_the_player`). A real click needs Dan's
+  session unlocked.
+
+*Fixed after this check:*
+- The start-up dialog gained Quit. The window fills the screen, so closing it isn't obvious.
+- The Skip summary now reads "If anything still needs preparing, the game does it the next time it starts". The old wording claimed a
+  next-start preparation, but after a verify of an already prepared cache there's nothing left to prepare.
+
+*Mess cleaned up:* my first launch from the portable folder lacked the DLLs, and that left queued "eatlead.exe - System Error" boxes from
+`csrss` behind the lock screen. I closed them by sending `WM_COMMAND` from an elevated task in Dan's session. My clicks can't reach those
+boxes.

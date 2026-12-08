@@ -15,6 +15,11 @@ bool ShaderPrepDialog::TakeSkip() {
   return std::exchange(skip_, false);
 }
 
+bool ShaderPrepDialog::TakeQuit() {
+  std::lock_guard lock(mutex_);
+  return std::exchange(quit_, false);
+}
+
 void ShaderPrepDialog::Close() {
   std::lock_guard lock(mutex_);
   closed_ = true;
@@ -42,6 +47,9 @@ bool ShaderPrepDialog::Draw(ImGuiIO& io) {
             "while you play, and tries again next time.");
     if (Button("Skip")) skip_ = true;
   }
+  ImGui::Spacing();
+  ImGui::Separator();
+  if (Button("Quit")) quit_ = true;
   EndPanel();
   return true;
 }

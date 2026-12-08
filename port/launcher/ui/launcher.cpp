@@ -240,7 +240,7 @@ bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) 
   const auto started = std::chrono::steady_clock::now();
   bool closed = false;
   while (!job.Finished()) {
-    if (!app.RunFrame()) {
+    if (!app.RunFrame() || dialog.TakeQuit()) {
       closed = true;
       break;
     }
