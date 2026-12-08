@@ -55,7 +55,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Fast startup** | No long black screen while graphics are prepared (56 seconds down to about 1) | ✅ Done |
 | **Sharper image** | The game renders at double resolution and scales down to your screen, smoothing jagged edges | ✅ Done (2x is the default) |
 | **Sharper textures** | Floors and walls stay crisp into the distance (16x anisotropic filtering) | ✅ Done |
-| **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Working, 🔨 being polished |
+| **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Done |
 | **Keyboard button prompts** | On-screen prompts show your keyboard keys instead of Xbox buttons | 🔨 In progress |
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
@@ -65,8 +65,8 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | 🤔 Being investigated |
-| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 📋 Planned |
-| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | 🔨 In progress |
+| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 🔨 In progress |
+| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | 🔨 Built and reviewed, being added |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |
 | **Ambient occlusion** | Subtle contact shadows in corners and under objects, which the original didn't have | 📋 Planned |
 | **Better bloom and lighting** | Modernised glow and colour handling | 📋 Planned |
