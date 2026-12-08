@@ -24,6 +24,32 @@
 
 namespace eatlead::resume {
 
+// One pad's state, as the pad filter sees it (the walk's own presses go in after the filters).
+struct PadSample {
+  uint16_t buttons = 0;
+  uint8_t left_trigger = 0;
+  uint8_t right_trigger = 0;
+  int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+};
+
+// The player doing something: a new button press (not BACK, which is the bypass), a stick pushed
+// past a quarter, or a trigger pulled past the XInput threshold. Sticks and triggers count as they
+// cross (a resting stick's noise never does; one held from before does not repeat). A stick push
+// on the load prompt moves its cursor to NO, so it must stop the walk like a button
+// (notes/review-flow.md RL1).
+inline bool IsPlayerInput(const PadSample& previous, const PadSample& now) {
+  constexpr uint16_t kBack = 0x0020;
+  constexpr int kStick = 32767 / 4;
+  constexpr int kTrigger = 30;
+  auto pushed = [](int x, int y) { return x * x + y * y > kStick * kStick; };
+  auto active = [&](const PadSample& p) {
+    return (pushed(p.lx, p.ly) ? 1 : 0) | (pushed(p.rx, p.ry) ? 2 : 0) |
+           (p.left_trigger > kTrigger ? 4 : 0) | (p.right_trigger > kTrigger ? 8 : 0);
+  };
+  const uint16_t pressed = static_cast<uint16_t>(now.buttons & ~previous.buttons & ~kBack);
+  return pressed != 0 || (active(now) & ~active(previous)) != 0;
+}
+
 enum class Step : uint8_t {
   kOff,          // not running (setting off, no save, bypassed, finished, gave up, cancelled)
   kWaitTitle,    // for the title screen
@@ -94,16 +120,19 @@ class ResumeFlow {
       case Step::kWaitYesNo:
         if (Has(text, "DG_YesNo")) {
           Set(Step::kWaitLoad, now, "the load prompt is up, choosing YES", kButtonA, kSettleMs);
+          load_started_ = false;
         } else if (!Has(text, "DG_MemCardWait")) {
           GiveUp("gave up: not the load prompt, staying where it is");
         }
         return;
       case Step::kWaitLoad:
         // The game shows the prompt again as YES is taken, then the storage card and the loading
-        // screen.
-        if (pressed_ && !Has(text, "LoadScreen") && !Has(text, "DG_YesNo") &&
-            !Has(text, "DG_MemCardWait")) {
-          GiveUp("gave up: a dialog other than the loading screen after YES, staying where it is");
+        // screen. Anything else, also while the prompt settles before YES, ends it: YES would
+        // land on that dialog instead.
+        if (!Has(text, "LoadScreen") && !Has(text, "DG_YesNo") && !Has(text, "DG_MemCardWait")) {
+          GiveUp(pressed_ ? "gave up: a dialog other than the loading screen after YES, staying "
+                            "where it is"
+                          : "gave up: another dialog over the load prompt, staying where it is");
         }
         return;
       default:
@@ -112,7 +141,16 @@ class ResumeFlow {
   }
 
   void OnSaveOp(int op, int64_t now) {
-    if (step_ != Step::kWaitProfile || !pressed_) {
+    if (step_ == Step::kWaitLoad && pressed_ && op == 6) {
+      load_started_ = true;  // YES was taken: the save is being read
+      return;
+    }
+    if (step_ != Step::kWaitProfile) {
+      return;
+    }
+    if (!pressed_) {
+      // Before our A: the game acted on the menu without us.
+      GiveUp("gave up: a save op before the walk pressed anything on the menu, staying there");
       return;
     }
     if (op == 13 && ops_ == 0) {
@@ -180,9 +218,9 @@ class ResumeFlow {
     }
     const int64_t timeout = step_ == Step::kWaitLoad ? kLoadTimeoutMs : kStepTimeoutMs;
     if (pressed_ && step_ != Step::kWaitTitle && now - pressed_at_ > timeout) {
-      End(step_ == Step::kWaitLoad
-              ? "gave up: no map loaded after YES (a damaged save?), staying on the menu"
-              : "gave up: the menu did not answer in time");
+      End(step_ != Step::kWaitLoad ? "gave up: the menu did not answer in time"
+          : load_started_ ? "gave up: no map loaded after YES (a damaged save?), staying on the menu"
+                          : "gave up: the prompt closed without loading (NO?), staying on the menu");
     }
     return 0;
   }
@@ -231,6 +269,7 @@ class ResumeFlow {
   int64_t title_since_ = -1;
   int start_tries_ = 0;
   int ops_ = 0;
+  bool load_started_ = false;  // op 6 after YES
 };
 
 }  // namespace eatlead::resume

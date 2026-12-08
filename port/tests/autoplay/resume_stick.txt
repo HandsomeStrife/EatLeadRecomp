@@ -1,0 +1,8 @@
+# A stick push on the load prompt while it settles (it moves the cursor to NO): the walk must
+# take that as the player's input and stop, never pressing YES or NO itself.
+wait_for eatlead_resume: the load prompt is up 150
+wait 0.5
+stick L 1 0 0.3
+wait_for eatlead_resume: (cancelled|gave up|resumed) 20
+wait 5
+quit

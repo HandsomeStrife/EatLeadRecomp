@@ -136,9 +136,21 @@ headless new game (flow_suite.sh G); it names its map at offset 8 (`342be9db1b25
   storage card or the loading screen, or a step that takes too long (8 s, or 15 s for the map after YES). After YES the game has
   already taken over, so the worst case is the main menu (a damaged save).
 - **It never starts** when the setting is off, when no `Save*.sav` exists under `<user_root>/<profile>/445007EB/`, or when Shift
-  (keyboard) or BACK (any pad) is held before it presses START. It **cancels** when the player presses anything (a pad filter sees the
-  player's presses; the walk's own go in after the filters).
+  (keyboard) or BACK (any pad) is held before it presses START. It **cancels** when the player does anything: a button, a stick
+  pushed past a quarter or a trigger past the XInput threshold (`IsPlayerInput`; a pad filter sees the player's input, the walk's own
+  presses go in after the filters). Keys count too: kbm merges them into pad 0 before this filter.
 - Dialog names come from `eatlead_dialog_ops` and each op's own text (vtable slot 0x60), map opens from `game_state::AddMapCallback`.
+- **Review follow-ups (notes/review-flow.md RL1, RL2; fix/resume-rl1-rl2):**
+  - RL1: a stick push on the load prompt moved its cursor to NO and the walk then answered NO; sticks and triggers now cancel it like
+    buttons. After YES, a timeout without op 6 is logged as "the prompt closed without loading (NO?)", not as a damaged save.
+  - RL2: save ops on the main menu before the walk's first A now end it (the game acted without us), and a dialog other than the
+    prompt, the storage card or the loading screen ends it while the load prompt settles too, not only after YES.
+  - The suite gains P (the save without its profile file: the walk stops at op 14 on the real game, no New Game) and Y (a stick push
+    on the load prompt: cancelled, the prompt is never answered by the walk).
+  - RL3: the first version's commit message said 25 suite checks; it had 24. With P and Y it has 32.
+  - **Open (RL4):** with a damaged *profile* file the game shows its own corrupt-data message (`DG_SystemUIHandler`) after the first
+    A; the walk gives up there and presses nothing. Headless auto-answers it and the game then rewrites the profile and the save.
+    What that message says and what its default answer is needs one look on Windows before the setting is ever on by default.
 - **Tests:** `port/tests/resume_logic_test.cpp` (the walk, off / no save / bypass / cancel, a new profile stops before New Game, a
   damaged save gives up and presses nothing more, unexpected screens, timeouts and START retries; ten mutations of its guards all
   fail it). `port/tests/headless/resume_suite.sh` runs V O N C T B S on the real game: see port/tests/README.md.
