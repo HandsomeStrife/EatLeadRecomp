@@ -1318,3 +1318,62 @@ closing the window.**
 - Nothing deletes more than before, and every Inno path after YES shows a message.
 - U1 is the one case where unknown still turns into a silent success, and it's a one-line fix.
 - U2 should go in with it.
+
+## Re-review: PR #11 at 2af3352 (2026-12-08)
+
+**Method:** read the diff (tests only). Built the launcher tests from a scratch export: 79/79 pass. Ran the mutations below, all restored.
+
+**W1: closed.**
+- All five checks are now `CHECK(!x.has_value() && x.error().find(...) != npos)`. `.error()` is reached only when there is no value, so it
+  can't hit undefined behaviour.
+
+| Mutation | Result |
+|-|-|
+| W1a: q1's refusal says "xyzzy" instead of "backup" | **KILLED** (was: survived) |
+| M1: the backup refusal removed | KILLED, with a clean summary ("79 tests, 4 failures", exit 1). It segfaulted before |
+| "signed checksum" changed to "signed sum" | KILLED by all three checks that look for it |
+| "is missing from the package" changed to "is absent from the package" | **survived** (see W3) |
+
+**W2: closed.**
+- The test also checks that no file `C` appears in the target, and that the working folder's listing is unchanged across the job. That
+  catches both places a drive-relative write could land on Windows.
+- It still passes on Linux, where the names are ordinary.
+
+**W3. Low (new, older than this PR): the "missing" message check matches the file name.**
+- The test's extra manifest entry is named `missing.dll`, so any refusal that names the file contains "missing", whatever it says.
+- **Fix:** look for `"is missing from the package"`, or rename the entry, for example to `extra.dll`.
+
+### Verdict: PR #11 at 2af3352 - **merge**
+- W1 and W2 are closed, a regression can no longer crash the run, and the message checks now run.
+- W3 is a one-word follow-up.
+
+## Re-review: PR #13 at 148d4df (2026-12-08)
+
+**Method:** read the diff. Built the launcher tests from a scratch export: 83/83 pass, with the new permission test actually running (not
+root here). Ran the two mutations below, both restored.
+
+**U1: closed.**
+- A path now counts as gone only when `symlink_status` says "not found" with no error. Any other error, such as no permission, counts it
+  as left.
+- `uninstall_counts_files_it_cant_look_at_as_left` reproduces my probe: exit 13, at least 2 left, the files and `install.toml` kept.
+- It first *proves* the folder is unreadable, and skips (with a line saying so) as root or on Windows, where the permission bits don't
+  block. So it can't pass vacuously.
+- **Mutation:** with the old `fs::exists(status)` restored, the test is KILLED.
+- **Info:** on Windows it always skips, so a folder whose ACL refuses access is covered by the code (the same error path), but not by a
+  test there.
+
+**U2: closed.**
+- The journal and marker are removed last, and only when `left == 0`. So a partial delete leaves the folder recognisably ours, and
+  `uninstall_can_be_retried_after_a_partial_delete` shows the retry ends with code 0 and removes the marker, journal and record.
+- **Mutation:** with them always removed, the test is KILLED.
+- **Side effect:** if the leftover isn't really ours (something else standing at a game file's path), every retry ends with 13 again,
+  which is the honest answer.
+
+**U3: closed.**
+- Code 11 now says the files "are yours to keep", and the "you can delete them yourself" advice is left out for it.
+
+**No path deletes more than before:**
+- The same paths are removed.
+- The journal and marker are now kept in more cases, not fewer.
+
+### Verdict: PR #13 at 148d4df - **merge**

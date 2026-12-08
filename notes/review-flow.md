@@ -264,3 +264,86 @@ added.**
   - **G2** can only show up as a missed patch, meaning a 2 s load. Widening the scan to the other
     two physical views is cheap and closes it.
 - Do G1's check before the first playtest build ships with `pause_on_focus_loss` on by default.
+
+# Review: fix/skip-gate-under-load at 5c2b5c2 (2026-12-08)
+
+**Scope:**
+- `a233ba7`: skips suite D and E on autoplay, with windows bounded by markers
+- `5c2b5c2`:
+  - the skip timeouts also count pad polls
+  - the shared autoplay harness: a press lasts at least two pad reads, plus `press_until` and `set`
+  - the flow runs moved to autoplay scripts
+
+**Method:**
+- Read every changed line, and the SDK's `SettingsRegistry::SetText`.
+- Ran the unit tests and 10 mutations on a scratch export, plus a probe of my own against `SkipMachine`.
+- Built 5c2b5c2 in my scratch clone (-j4) and ran `autoplay_suite.sh`, `skips_suite.sh` and `flow_suite.sh`: **57 PASS, 0 failures.** No
+  run hit the harness's 10 s "did not read the pad" give-up.
+- Everything scratch was deleted afterwards. No worktree touched, Dan's PC not touched.
+
+## The gate still never skips without Y
+- Only `paused && idle && pressed & Y` enters `ClosingMenu`, and only `SkipPending` forces CinematicSkip's gates. The change touches
+  neither; it only makes the two timeouts longer.
+- **The new test `TestSlowFramesNeverSkipWithoutY` is a good one.** It runs 54 cases: START held, tapped and pressed twice, latched,
+  modal and no-pause, frames from 16 ms to 1.2 s, with stalling world ticks. None forces the gates, presses B or leaves the idle state.
+- **G6** (any button in the pause menu asks for a skip) is KILLED.
+
+## Can a stalled game hold a pending skip forever?
+- **In the same cutscene: yes, with no time bound now.** The timeout needs both 3 s *and* 180 polls. My probe: Y, then 60 s of world
+  ticks with no pad reads, and the skip is still pending and forced.
+  - That's harmless. It fires only when CinematicSkip next runs, and the player asked for it. If the game is fully stalled, nothing runs
+    anyway.
+  - When pad reads resume, the time bound is back in game time, as intended (`TestSlowGameKeepsYSkip`).
+- **Into the next cutscene: no, but the guard isn't tested (F1).**
+  - With the pad not read, only `OnWorldTick`'s "cutscene ended" check drops a pending skip. My probe confirms it does: the next cutscene
+    starts with nothing pending.
+  - **With that guard removed (G7), the pending skip carries into the next cutscene and skips it without Y,** and every committed test
+    still passes.
+  - Before this PR the 3 s clock also bounded it. Now that guard is the only one in the stalled-pad case.
+
+## The harness changes don't weaken the other suites
+- **`press` and `stick`** now last `max(the given time, 2 pad reads)`. On a normal machine that's the same duration; on a starved one it
+  is longer, never shorter.
+  - If the game stops reading for 10 s (a load), the press goes on with a warning, so a script can't hang.
+  - The FOV (`fov.txt`) and prompts (`prompts.txt`) scripts use only `press`, `wait`, `wait_for`, `key` and `marker`, so they can only
+    get more reliable. They aren't on this branch, so I couldn't run them here.
+- **`set`** uses the runtime-layer `SetText`, which fails on an unknown name (`Find`). The "unknown setting is a failure" claim holds,
+  except for a *removed* alias, which the registry accepts silently.
+- **`press_until`** presses again whenever the line doesn't come within `every`. So `every` must be longer than the menu's own latency,
+  or a slow menu gets a second press. Also, a matching line from *before* the press (since the previous `wait_for` mark) satisfies it at
+  once. Worth one line in `notes/autoplay.md`.
+
+## Mutation log (all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| G1 | pending timeout back to time only | KILLED |
+| G3 | closing timeout back to time only | KILLED |
+| G6 | any button in the pause menu asks for a skip | KILLED |
+| H1 | a press ignores pad reads | KILLED |
+| H2 | `press_until` presses once | KILLED |
+| H3 | a failed `set` isn't a failure | KILLED |
+| G2 | pending timeout counted in polls only | **survived** |
+| G4 | closing timeout counted in polls only | **survived** |
+| G5 | the poll count not reset on a state change | **survived** |
+| G7 | the world tick no longer drops a pending skip at the cutscene's end | **survived** (see F1) |
+
+## Findings
+**F1. Low/Medium (tests): the stalled-pad guard has no test.**
+- Add my probe as a unit test: Y → pending, then world ticks with no pad polls through the cutscene's end and into a new cutscene, then
+  polls resume, and `ForceSkip` must be false.
+
+**F2. Low (tests): the "and" in the timeouts isn't pinned.**
+- G2/G4 (polls only) would give up early if the game polled the pad more than 60 times a second.
+- G5 (no reset) would count the polls from before Y, which turns the timeouts back into time only.
+- **Fix:** add a fast-poll case (for example 4 polls a frame) where the skip must survive 3 s, and one with many polls before Y where it
+  must still survive on a slow machine.
+
+**F3. Info:** document `press_until`'s re-press and mark behaviour (above).
+
+## Verdict: fix/skip-gate-under-load at 5c2b5c2 - **merge**
+- It can never skip without Y (54 slow-frame cases), and Y now survives a starved machine.
+- A pending skip can't leak into another cutscene, by the world-tick guard. My probe confirms it, but F1 should make that a committed
+  test.
+- The harness changes only make presses more robust, and the three suites here pass 57/57.
+- F1 and F2 are test additions and can follow.

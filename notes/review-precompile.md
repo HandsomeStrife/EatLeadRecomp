@@ -255,3 +255,79 @@ changes.
   - All 11 mutations of the model are killed.
   - The pad Skip needs one real check, and a fix if it's dead.
   - Merge R1's fix on the wizard side before or together with this.
+
+---
+
+# Re-review: PR #12, feature/precompile-wizard at 115ab15, together with feature/precompile-runtime a975549 (2026-12-08)
+
+**Method:**
+- Read `800551e` and the notes.
+- Built the launcher tests from a scratch export of 115ab15: 112/112 pass.
+- **Cross-branch check:** I added the runtime's own `core/precompile_model.{h,cpp}` from a975549 to that export's core library, plus one
+  test of mine. It runs the wizard's real job, then reads its output with the runtime's real `LoadPreparedSummary`.
+- Ran 7 mutations, all restored. The export was deleted afterwards.
+
+## Does the runtime read what the wizard writes, field for field? **Yes.**
+
+| | Wizard (115ab15) writes | Runtime (a975549) reads |
+|-|-|-|
+| file | `ShaderCachePaths::Prepared()` = `<cache_root>/shaders/prepared.toml` | `REX_PATHS().cache_root / "shaders" / "prepared.toml"` |
+| table | `[prepared]`, `version = 1` | `["prepared"]` (version not checked, which is harmless) |
+| `list_hash` | string, `ShippedListHash` | string, compared as an opaque value |
+| `pipelines_usable` | integer: the maximum over **this backend's** paths | integer, clamped to at least 0 |
+| `warm.toml` | never touched | the runtime's own |
+
+- Both sides take the cache root from `REX_PATHS().cache_root` (W6).
+- **My cross-branch test passes.** The runtime's reader sees `list_hash 18845c964b1ac3bf` = the wizard's = `ShippedListHash(shipped)`, and
+  `pipelines_usable 2` = the wizard's.
+- And with that value, the runtime's `ShouldWriteWarm(Done, total 0)` refuses to stamp warm. **So W7 works end to end.**
+- **Info:** the repo's own check (`RuntimeLoadPreparedSummary` in `test_shaders.cpp`) is a copy of the runtime's reader. Once both PRs are
+  on main, replace it with the real `LoadPreparedSummary`, as my test did, so a change on either side breaks a test.
+- Using the maximum over paths is the safe side: when it's wrong, the runtime keeps showing its screen rather than stamping a cold cache
+  warm.
+
+## The fixes
+**R1: closed.**
+- Only `prepared.toml` is written, through `CommitFile`. The `[warm]` half and `shaders.state` are gone.
+- Only this backend's lists count toward `pipelines_usable` (`list.format->api == api`).
+
+**R2: closed.**
+- `CancelToken::Commit` holds one mutex across the cancel check, the set-aside, the rename and the cleanup. `Cancel` takes the same mutex,
+  so once it returns, nothing more is renamed.
+- The slow part (writing the synced temporary file) is outside the lock. So Skip waits for at most one rename in flight, never for a
+  stalled read.
+- `shader_skip_never_races_the_last_rename` holds a commit open with the test hook.
+
+**R3: closed.**
+- The backend comes from the selected driver (`GetDriverName()`, and nothing with `store_shaders=false`), and it's in the stamp, so a
+  driver switch triggers preparation.
+- The other backend's `.xsh` is set aside under its own version (`.xsh.<version>.old`). This backend's own set-aside is merged back, then
+  removed, in the same commit.
+- `shader_rebuild_switching_drivers_back_and_forth_loses_nothing` covers the round trip.
+
+**The space check moved off the UI thread: fine.**
+- Install records a request, and `Tick` starts the copy once a fresh background check for that target is in.
+- A change of target or choice clears the request, and the UI thread never waits.
+
+## Mutation log (all restored)
+
+| # | Mutation | Result |
+|-|-|-|
+| R2a | `Cancel` without the lock | KILLED (`shader_skip_never_races_the_last_rename`) |
+| R2b | `Commit` ignores cancel | KILLED |
+| R3a | the stamp ignores the backend | KILLED |
+| R3b | this backend's set-aside never restored | KILLED |
+| R3c | the other backend's file deleted, not set aside | KILLED |
+| R1a | `pipelines_usable` left at 0 | KILLED (by mine and by `shader_job_prepares_and_stamps`) |
+| R1b | the other backend's lists counted | KILLED |
+
+## Findings
+**R5. Low: there's one `.old` per version, so a skipped switch can still replace older shaders.**
+- If the player switches driver and that start doesn't prepare (Skip, or another copy holding the lock), the SDK starts a fresh file. The
+  next preparation then sets that file aside over the older `.old` of the same version.
+- That costs only lazily rebuilt shaders, and the normal switch round trip (prepared each time) loses nothing.
+- **Fix, if wanted:** merge into an existing `.old` instead of replacing it.
+
+## Verdict: PR #12 at 115ab15 - **merge** (with feature/precompile-runtime, after the runtime's pad check, RT1)
+- R1-R3 are closed, all 7 mutations are caught, and the two branches agree field for field in real code.
+- Afterwards, switch the repo's cross-check onto the runtime's real reader.
