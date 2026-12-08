@@ -97,13 +97,17 @@ std::string DiscRelative(const std::string& path) {
 }
 
 // What console op 0 ("quit to dashboard") does: launch data = XLNI_DASH_ARCADE, then RequestExit.
-// Runs on the game's main thread, from a hook.
+// Runs on the game's main thread, from a hook. The call runs on the hook's registers, which the op
+// that follows still needs, so they are put back (RequestExit is a leaf today, but r3, CR and CTR
+// would not survive a non-leaf).
 void QuitGame(PPCContext& ctx, u8* base, const char* source) {
   if (!g_quit_requested.exchange(true)) {
     REXLOG_INFO("eatlead_quit: quit to desktop requested ({})", source);
   }
   std::memcpy(base + kLaunchData, kDashArcade, sizeof(kDashArcade));
+  const PPCContext saved = ctx;
   sub_82093630(ctx, base);
+  ctx = saved;
 }
 
 // Dialog ops (eatlead_dialog_ops). Show: the last dialog shown is the one a DG_YesNo answer belongs

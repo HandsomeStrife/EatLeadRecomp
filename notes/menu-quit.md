@@ -339,3 +339,16 @@ factory; the reader stream is one shared object, so `sub_82098860` records which
   (headless: pause > Options > Controller Layout, show and hide logged), port unit tests all pass
   (`EATLEAD_IMGUI_DIR` pointed at the installed SDK's include folder, as the worktree has no submodule checkout),
   the "any YES quits" mutation again fails the native pause Quit check, and the Windows autoplay check above.
+
+### Review follow-up (notes/review-quit.md, 2026-12-08)
+- **Q1:** `port/tests/headless/quit_suite.sh` covers the debug quit (exit 0), the debug relaunch (stock prompt, still
+  running), main menu YES / NO / B, pause Quit to Desktop YES / NO, the pause menu's own Quit (back to the main menu),
+  the Controller Layout show through the glyphs' listener, the 7 served files against `quit_outputs.sha256` (stored
+  hashes, no game data; they equal the Python reference's output), and the reuse of written files. All pass.
+  Mutations: the `OnTitleExit` guard reduced to "normal exit" fails E (4 checks); "any YES quits" fails U (2 checks).
+- **Q2:** rebased onto main with PR #10: `eatlead_dialog_ops` is the only definer of the two hooks; the glyphs and quit
+  are listeners. The Controller Layout route (C) and `prompts_suite.sh` pass.
+- **Q3:** `QuitGame` saves the hook's registers around RequestExit and puts them back.
+- **Q4:** the stamp now holds a fingerprint of each source (size and an FNV-1a hash of 16 blocks of 64 KB, about 7 MB
+  read instead of 107 MB), plus the outputs' sizes and the two watched object positions. A matching stamp with the
+  outputs present skips reading and patching (log: "patched menu data already written"); anything else rebuilds.

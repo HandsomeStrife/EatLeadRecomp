@@ -15,6 +15,7 @@
 #include <tuple>
 #include <fstream>
 #include <span>
+#include <sstream>
 #include <string_view>
 #include <vector>
 
@@ -512,6 +513,36 @@ std::string ReadText(const std::filesystem::path& path) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+// A cheap fingerprint of a disc file: its size and an FNV-1a hash of 16 blocks of 64 KB spread
+// over it (the whole file when smaller). About 7 MB for the 7 sources instead of 107 MB, so a
+// start with the patched copies already written skips reading and patching them.
+rex::Result<std::string> Fingerprint(rex::filesystem::IFileSystem& fs, const std::string& rel) {
+  const std::string path = "game:\\" + rel;
+  auto opened = fs.Open(path, {});
+  if (!opened) {
+    return rex::Err<std::string>(rex::ErrorCategory::kIO,
+                                 std::format("cannot open {}: {}", path, opened.error().message));
+  }
+  const u64 size = opened->file->GetInfo().size;
+  constexpr u64 kBlock = 64 * 1024;
+  constexpr u64 kBlocks = 16;
+  u64 hash = 0xCBF29CE484222325ull;
+  Bytes block;
+  for (u64 i = 0; i < kBlocks; ++i) {
+    const u64 at = size <= kBlock * kBlocks ? i * kBlock : (size - kBlock) * i / (kBlocks - 1);
+    if (at >= size) break;
+    block.resize(static_cast<size_t>(std::min(kBlock, size - at)));
+    auto read = opened->file->Read(block, at);
+    if (!read || *read != block.size()) {
+      return rex::Err<std::string>(rex::ErrorCategory::kIO, std::format("cannot read {}", path));
+    }
+    for (u8 byte : block) {
+      hash = (hash ^ byte) * 0x100000001B3ull;
+    }
+  }
+  return std::format("{}:{:016x}", size, hash);
+}
+
 }  // namespace
 
 rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem::path& cache_dir) {
@@ -530,16 +561,50 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
   for (const LanguageStrings& s : kStrings) {
     sources.push_back({std::format("Games\\{}\\0000000100000001.loc", s.folder), {}});
   }
+  // The stamp names the sources' fingerprints; the stamp file adds the outputs' sizes and the two
+  // object positions the runtime watches, so a matching stamp with every output present needs no
+  // reading or patching at all.
   std::string stamp = kPatchVersion;
+  for (Source& src : sources) {
+    auto print = Fingerprint(fs, src.rel);
+    if (!print) {
+      return fail(print.error().message);
+    }
+    stamp += std::format(" {}={}", src.rel, *print);
+  }
+  const std::filesystem::path stamp_path = built.dir / "stamp.txt";
+  auto output_path = [&built](const std::string& rel) {
+    std::string path = rel;
+    std::replace(path.begin(), path.end(), '\\', '/');
+    return built.dir / path;
+  };
+  {
+    std::istringstream stored(ReadText(stamp_path));
+    std::string line;
+    u32 main_menu = 0, pause = 0;
+    bool reusable = std::getline(stored, line) && line == stamp &&
+                    (stored >> main_menu >> pause) && main_menu != 0 && pause != 0;
+    for (const Source& src : sources) {
+      u64 size = 0;
+      std::error_code ec;
+      reusable = reusable && (stored >> size) &&
+                 std::filesystem::file_size(output_path(src.rel), ec) == size && !ec;
+    }
+    if (reusable) {
+      built.main_menu_show_dialog = main_menu;
+      built.pause_show_dialog = pause;
+      REXLOG_INFO("eatlead_quit: patched menu data already written ({})", built.dir.string());
+      return built;
+    }
+  }
+
   for (Source& src : sources) {
     auto read = ReadDisc(fs, src.rel);
     if (!read) {
       return fail(read.error().message);
     }
     src.data = std::move(*read);
-    stamp += std::format(" {}={}", src.rel, src.data.size());
   }
-
   try {
     built.main_menu_show_dialog = PatchFrontEnd(sources[0].data);
     built.pause_show_dialog = PatchGame(sources[1].data);
@@ -550,18 +615,16 @@ rex::Result<Built> Build(rex::filesystem::IFileSystem& fs, const std::filesystem
     return fail(std::format("the disc data is not the expected retail version ({})", e.what));
   }
 
-  const std::filesystem::path stamp_path = built.dir / "stamp.txt";
-  if (ReadText(stamp_path) == stamp) {
-    return built;
-  }
   for (const Source& src : sources) {
-    std::string rel = src.rel;
-    std::replace(rel.begin(), rel.end(), '\\', '/');
-    if (!WriteFile(built.dir / rel, src.data)) {
-      return fail(std::format("cannot write {}", (built.dir / rel).string()));
+    if (!WriteFile(output_path(src.rel), src.data)) {
+      return fail(std::format("cannot write {}", output_path(src.rel).string()));
     }
   }
-  std::ofstream(stamp_path, std::ios::binary | std::ios::trunc) << stamp;
+  std::ofstream out(stamp_path, std::ios::binary | std::ios::trunc);
+  out << stamp << "\n" << built.main_menu_show_dialog << " " << built.pause_show_dialog << "\n";
+  for (const Source& src : sources) {
+    out << src.data.size() << "\n";
+  }
   REXLOG_INFO("eatlead_quit: wrote patched menu data to {}", built.dir.string());
   return built;
 }
