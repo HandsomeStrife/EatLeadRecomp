@@ -126,9 +126,14 @@ Small edits outside the new files:
   variant, with the front-end map served from the disc. The menu that turns the quit rows off therefore stays
   reachable.
 - **Checked:**
-  - **Headless:** O (main menu > Options > 8 × Down > A: the panel opens, one `DG_Options` show besides ours, B back
-    to Options); P (the same from the pause menu in a level); N (quit items off: no quit rows, no patched map, the
-    row still opens the panel).
+  - **Headless:** O (main menu > Options > 8 × Down > A: the panel opens and the op is consumed, B back to Options);
+    P (the same from the pause menu in a level); N (quit items off: no quit rows, no patched map, the row still
+    opens the panel).
+  - **O and P hold A to open the panel and hold B to close it** (review SR1, SR2). They check that the held A isn't
+    taken inside the panel and that `eatlead_dialog_ops` logs the consume. After the close they press UP and A: a
+    Controller Layout show proves that Options is still up with PC Settings focused. Each of these mutations turns
+    O red: the listener not consuming, the hook not skipping a consumed op, no drain after close (B leaks), and no
+    nav reset on open (A taken). An unconsumed op re-shows Options and loses the focus.
   - **Lavapipe:** the list scrolls to Gamma / Controller Layout / PC Settings inside the frame, with the game's
     "Adjust / Select" footer. PC Settings takes the bright focus plate, and the panel opens over Options.
 - **Retail rows below the new one:** Quit suite C navigated to Controller Layout with 8 × Down, relying on the list
@@ -140,3 +145,6 @@ Small edits outside the new files:
 - A D3D12 look at the panel and at the Options row on the PC (the session was locked at every attempt).
 - Translations: a native speaker's check.
 - `eatlead_kbm.prompt_font` (a file path) is not in the menu.
+- **Repeat under a stall (review SR3, not fixed):** the panel's direction repeat counts wall-clock hold time, so a
+  1 s frame hitch with RIGHT held steps twice (R once failed this way under load). Cap it at one step per poll, or
+  restart the repeat timer after a long gap.
