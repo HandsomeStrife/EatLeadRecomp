@@ -14,12 +14,37 @@ class EatleadSettings final : public rex::SettingOwner {
  public:
   EatleadSettings() : SettingOwner("eatlead") {}
 
+  // Every setting here shows in the settings menu: the help text is its description, Allowed lists
+  // the choices, and kRequiresRestart marks the ones the game only reads at boot.
+
   // The engine's own 60Hz mode (settings field +0x10, read by ApplyFrameRate 0x820A19F0 and by
   // CreateDevice at 0x8214EC00). 30 is the retail behaviour, kept for A/B comparison.
-  REX_SETTING(i32, fps, 60, "Game frame rate: 60 (engine's 60Hz mode) or 30 (retail)",
-              rex::Allowed("30", "60"), rex::kLockedInGame);
+  REX_SETTING(i32, fps, 60,
+              "Frame rate. 60 runs the engine's own 60 Hz mode; 30 is the original console "
+              "behaviour. Applies after a restart",
+              rex::Allowed("30", "60"), rex::kRequiresRestart);
   REX_SETTING(bool, log_frame_stats, false,
-              "Log ticks per frame, the guest present interval and fps about once a second");
+              "Write ticks per frame, the present interval and fps to the log about once a second");
+  // See notes/qol-flow.md.
+  REX_SETTING(bool, skip_intro, true,
+              "Skip intro movies: boot straight to the title screen without the Legal, D3, VCS/VE "
+              "and Dolby movies. Applies after a restart",
+              rex::kRequiresRestart);
+  REX_SETTING(bool, always_skippable_cutscenes, true,
+              "Skippable cutscenes: in a cutscene press START, then Y to skip it; movies skip "
+              "with A or START. Off keeps the original rules, where only some cutscenes skip");
+  // See notes/qol-flow.md, "Flow".
+  REX_SETTING(bool, no_min_load_time, true,
+              "Faster level loads: drop the 2 second minimum the game holds every loading screen. "
+              "Applies after a restart",
+              rex::kRequiresRestart);
+  REX_SETTING(bool, no_save_message_hold, true,
+              "Faster saves: drop the 1 second the game holds the saving message after the save "
+              "is done");
+  REX_SETTING(bool, pause_on_focus_loss, true,
+              "Pause when the window loses focus: opens the game's pause menu when you switch to "
+              "another window during play (also when you click another monitor). Muting is the "
+              "separate apu.mute_unfocused setting");
 };
 
 EatleadSettings& Settings();

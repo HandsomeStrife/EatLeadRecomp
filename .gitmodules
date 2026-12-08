@@ -1,0 +1,4 @@
+[submodule "rexglue-sdk"]
+	path = third_party/rexglue-sdk
+	url = https://github.com/HandsomeStrife/rexglue-sdk.git
+	branch = eatlead/main

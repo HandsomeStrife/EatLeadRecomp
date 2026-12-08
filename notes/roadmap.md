@@ -18,4 +18,9 @@
 | Crate decal flicker | gfx | matt-hazard-gfx | investigating |
 | HD/4K quality pass | gfx | matt-hazard-gfx | planning |
 
+| Save state / resume (nice to have) | saves | matt-hazard-kbm | investigating |
+
+| In-game PC Settings menu exposing EVERY port option (Dan requirement) | menu/UI | matt-hazard-menu (after quit) | queued |
+
 Rule: only one worker edits port/src at a time. Implementations are serialised; investigations can run in parallel.
+| Shader stalls + modern visual techniques | gfx | matt-hazard-shaders | researching |

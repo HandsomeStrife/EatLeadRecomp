@@ -15,3 +15,10 @@
 - KBM mode requested (raw mouse aim, rebinding, KB glyphs). Design in notes/kbm.md (matt-hazard-kbm).
 - QoL features requested: list to be agreed with Dan.
 - Dan couldn't skip the in-engine Sonny Tang cutscene: find the skip button and gating, and make skipping always available (QoL).
+- First-run pop-in: lazy pipeline compilation (744 pipelines). Fix: precompile in the install wizard / at boot from a shipped pipeline list (matt-hazard-installer).
+- Jagged edges at 1x (no AA): test resolution scale 2x (SSAA). Screenshot notes/screens/aniso16-jaggies.png (local only).
+- aniso 16x + ROV: Dan confirms textures look much better, no flicker.
+- KBM raw mouse aim: accepted by Dan (2026-12-07). Fixed: pitch-limiter false ceiling (a guard worse than the hole), and zoom-transition easing eating mouse deltas.
+- Depth-bias A/B (2026-12-07): RTV + shader offset fixes the TOFU labels at 1x and 2x; startup pipelines 3573 in 0.3 s (1x) / 1.0 s (2x) vs ROV 836 in 56 s. Shipping default: RTV + fix.
+- Hard self-shadow line on objects (e.g. the tub lids): present on ROV 1x and 2x too, so pre-existing (original look or shared emulation inaccuracy). Backlog: shadow shader replacement.
+- Follow-ups from the flow re-review (merged PR #6): G1 confirm the focus pause never fires on the death or level-end screens (die in level 1 with the game-state log on, alt-tab, check the gameplay camera writes 0/s); G2 the confined load-wait scan could in principle miss the value on some maps (falls back to the normal 2 s wait, logged).

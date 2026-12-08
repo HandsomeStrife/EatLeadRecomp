@@ -219,3 +219,255 @@ Building blocks (all found statically; nothing is implemented):
 - **Check with Dan first:** does Y already do anything in the pause menu? If it does, pick another free button (X or RB) and say so in the prompt.
 - Effort: about 1.5 days (pause latch + skip trigger + menu close half a day, overlay half a day, testing on the Sonny Tang scene half a day).
   Risk: medium. The menu-close injection is the fragile part; verify it doesn't select a menu item instead.
+- **Dan, 2026-12-07:** Y does nothing in the pause menu, so Y is free and the prompt is "Y  Skip cutscene". Still open: which button resumes
+  from the pause menu (START or B). That is the input the hook injects to close the menu before firing the skip.
+- **Dan, 2026-12-07:** both START and B resume from the pause menu. Inject **B**: it only ever closes the menu, whereas START toggles pause, so
+  a mistimed START could reopen the menu or pause again right after the skip. Design is settled; it is waiting for a go to implement in port/src.
+
+## Implementation (feature/skips, 2026-12-07)
+
+### Settings (all registered, all shown in the settings overlay)
+| Setting | Type / values | Default | When it applies | Description (help text) |
+|-|-|-|-|-|
+| `eatlead.fps` | i32, `30` or `60` | 60 | after a restart (`kRequiresRestart`; was `kLockedInGame`, which refused every in-game write) | Frame rate. 60 runs the engine's own 60 Hz mode; 30 is the original console behaviour |
+| `eatlead.log_frame_stats` | bool | false | immediately | Write ticks per frame, the present interval and fps to the log about once a second |
+| `eatlead.skip_intro` | bool | true | after a restart (the movies only play at boot) | Skip intro movies: boot straight to the title screen without the Legal, D3, VCS/VE and Dolby movies |
+| `eatlead.always_skippable_cutscenes` | bool | true | immediately | Skippable cutscenes: START, then Y in a cutscene; movies skip with A or START |
+| `eatlead_cutscenes.debug_log_hooks_s` | i32, 0-3600 | 0 | immediately, `kDebugOnly` (hidden in Release menus) | Debug: log hook hit counts every N seconds |
+
+### `port/src/eatlead_skip_intro.cpp`
+- `REX_HOOK_RAW(sub_8225D958)` (PlayMovie). With `skip_intro` on, a movie named Legal, D3_Logo, VCS_VE_Logo or Dolby (case-insensitive) returns 1,
+  "played to the end", without opening the file. The "Intro Movies" script then moves to its next node, and the title screen comes up about 1 s after boot
+  instead of about 30 s. Every other movie (Attract, Intro, story movies) plays normally. Each movie that does play is logged with PlayMovie's result.
+- Nothing else sits between boot and the title screen: the world tick starts about 1 s after the four skips.
+
+### `port/src/eatlead_cutscenes.cpp` (+ `.h`)
+- **Movies:** a mid hook at 0x8225D9AC (PlayMovie, after its pause check) forces the `skippable` argument (r17) to 1, so PlayMovie's own skip
+  (A or START, pressed, after 1.5 s) works for every movie. A mid hook at 0x8225DCA4 (the loop's skip check) shows "A / START  Skip" once it's allowed.
+- **In-engine cutscenes** (START, then Y):
+  - a mid hook in the world tick at 0x8225E068 latches "paused" (r11);
+  - a mid hook after each pad poll at 0x820AE72C (r29 = XINPUT_STATE, r30 = user) watches the active pad. It does not touch the XInputGetState wrapper 0x82268C50,
+    which the KBM work owns. When a cutscene is running (`[0x824FA3E8+[0x824FA3F0]*4]+0xF8`) and the game is paused (latched, or no world tick
+    for more than 150 ms), a fresh Y press → OR B into the state for 2 polls (closes the pause menu) → state ClosingMenu → once the world tick reports
+    unpaused → SkipPending;
+  - while SkipPending, mid hooks in CinematicSkip 0x8225F3A8 force the per-cinematic skippable byte (0x8225F434, r11) and the skip input
+    (0x8225F4AC, r11). The game's own 1.5 s minimum stays. The fast-forward starts at 0x8225F520, which logs "skipping cinematic … (Y)" and returns to Idle;
+  - timeouts: the menu must close within 2 s, and the skip must start within 3 s, else it gives up and logs that. Without a request of ours nothing is forced,
+    so START keeps opening the pause menu, and content-skippable cutscenes keep their retail START skip (logged "retail START").
+- **Prompt:** an ImGui dialog (`IUISystem::AddDialog`, no inputs, bottom right). In the pause menu during a cutscene: "Y  Skip cutscene". For 4 s after a
+  cutscene starts or after any button press in it: "START, then Y  Skip cutscene" (or "START  Skip cutscene" for content-skippable ones).
+
+### Verification (Linux, headless, null GPU; scripts in the session scratchpad `skiptest/`)
+- Suite, 12 assertions, all PASS:
+  - defaults: four "skipped movie" lines, no intro movie plays, **Attract still plays** (about 64 s idle), and the world-tick and pad-poll hooks run;
+  - `skip_intro=false`: nothing skipped, Legal plays and returns 1, and with cutscenes on, the retail-unskippable Legal is forced skippable;
+  - both off: Legal keeps `skippable false (retail false)`.
+- Mutation tests, each guard broken, rebuilt and re-run, then restored byte-identical:
+
+  | Mutation | Caught by |
+  |-|-|
+  | drop the `skip_intro` setting check | KILLED (4 checks) |
+  | skip every movie (drop the name filter) | KILLED ("Attract still plays") |
+  | drop the `always_skippable_cutscenes` check in the movie hook | KILLED (2 checks) |
+  | drop the movie forcing | KILLED (1 check) |
+
+- **Not provable headless:** the in-engine path's later stages. The CinematicSkip hooks (skippable gate, trigger, skip started) report 0 hits on the
+  front end, because there is no cinematic. The pause latch and the Y → B → skip sequence need a real cutscene with a pad. Mutating the
+  "only while SkipPending" guards would survive this suite. That's the most important thing to check on Dan's PC: START in the Sonny Tang cutscene
+  must still open the pause menu, and Y must close it and show the "Skipping..." screen. The log should show
+  `Y in the pause menu → pause menu closed → skipping cinematic … (Y) → skip started`.
+
+## Review fixes (feature/skips, 2026-12-07; notes/review-skips-installer.md section 1)
+- **State machine moved to `port/src/eatlead_cutscenes_logic.h`** (header only, no SDK). The hooks in `eatlead_cutscenes.cpp`
+  only read the game and feed it.
+- **S1 (tests):** the tests are committed, see `port/tests/README.md`.
+  - `run_unit_tests.sh`: 13 state-machine tests.
+  - `headless/skips_suite.sh`: 22 checks.
+  - New runs D/E drive a new game into level 1 with synthetic pad presses. Its opening in-engine cutscene is a real test bed:
+    START pauses, Y closes the menu and skips (`skipping cinematic … (Y)`).
+  - **The reviewer's mutation** (gate hook `if (Enabled())`) now goes red: `D: the skippable gate stays shut until Y` and
+    `E: the skippable gate is never forced without Y` (the gate was forced on every frame).
+  - Note: in this cutscene START itself still pauses with the mutation, because the pause flag stops CinematicSkip before it reads START.
+    The regression hits cutscenes where START doesn't pause, so the test checks the gate itself.
+  - Logic mutations, all KILLED by the unit tests:
+    - ForceSkip without the request
+    - no timeout in the pad poll
+    - no reset in the pad poll when the setting is off
+    - a hitch counting as a pause
+    - hints during the skip
+  - The world tick's reset-when-off is a duplicate of the pad poll's, so mutating it changes nothing (equivalent mutant).
+- **S2:** timeouts are checked first, in both the world tick and the pad poll. A ClosingMenu that didn't close expires after 2 s even in a
+  modal menu loop, and a later unpause can't fire it.
+- **S3:** with the setting off, both hooks reset the machine (state, pending B presses, hints). Turning it back on fires nothing old.
+- **S4:** a gap in the world tick counts as a pause only if it is at least 500 ms long *and* START was pressed just before it
+  (within 250 ms of the last tick). A streaming hitch plus Y does nothing.
+- **S5:** the cine manager pointer must be committed, readable guest memory before `+0xF8` is read. An index above 1 is logged once.
+- **S6:** no hint while a request is in flight, or for the rest of a cutscene once its skip started (retail or ours).
+- **S7:** A really does skip movies. Headless, the synthetic A press 1.5 s+ into `Intro.wmv` returned 2 (skipped), checked in run D.
+  So "A / START  Skip" stays.
+- **Pad injection** (`eatlead_pad_inject.cpp`, new): presses are ORed into the polled XINPUT_STATE at 0x820AE72C. The cutscene hook moved one
+  instruction later, to 0x820AE730 (same r29/r30), so it sees injected presses like real ones. It is used by the tests
+  (`eatlead_debug.pad_script`, debug only) and later by the flow features.
+- Still required before merge: the Windows check in the Sonny Tang cutscene, as the review says.
+## Flow (feature/flow, 2026-12-07)
+
+### Settings (registered, with help text for the PC Settings menu)
+| Setting | Type | Default | Applies | Description |
+|-|-|-|-|-|
+| `eatlead.no_min_load_time` | bool | true | after a restart | Faster level loads: drop the 2 second minimum the game holds every loading screen |
+| `eatlead.no_save_message_hold` | bool | true | immediately | Faster saves: drop the 1 second the game holds the saving message after the save is done |
+| `eatlead.pause_on_focus_loss` | bool | true | immediately | Pause when the window loses focus (opens the game's pause menu) |
+| `apu.mute_unfocused` (SDK) | bool | **true** (port default, title layer) | immediately | Mute while the window does not have focus. The port only changes the default; config/CLI still win |
+| `eatlead_debug.pad_script` | string | "" | `kDebugOnly` | Synthetic pad presses `"secs:button,..."` (from feature/skips' eatlead_pad_inject) |
+| `eatlead_debug.log_game_state` | bool | false | `kDebugOnly` | Log map loads and pause changes |
+| `eatlead_focus.debug_fake_focus_loss_s` | i32 0-3600 | 0 | `kDebugOnly` | Act as if focus was lost N s after the first frame |
+
+### `eatlead_game_state.cpp/.h` (shared state, for the flow features)
+Its own mid hooks, at addresses no other feature uses:
+- 0x8225E06C (world tick, r31 = paused): paused flag and world-tick heartbeat.
+- 0x8225DBD0 (PlayMovie loop head): movie heartbeat.
+- 0x82268A50 (CreateFileA body; the quit feature's REX_HOOK_RAW calls it): current map (`maps\<hash>.map`) and map-open callbacks.
+- Synthetic presses (the focus pause's START) go through `eatlead_pad_inject` (feature/skips), which also runs the debug
+  `eatlead_debug.pad_script`. (Before the rebase onto the reviewed skips, game_state had its own copy at the converter, 0x820AE758.)
+- Reads the cine manager the same way the cutscene feature does. The front end map is `maps\ce314ea5f3f1f99e.map`.
+
+### a) Load waits (`eatlead_load_waits.cpp`)
+- **LoadingMapMinTime.** In memory the variable is a script object:
+  - the 0x24-byte name `LoadingMapMinTime`
+  - `+0x24` name hash `00112149`
+  - `+0x28` type id `1103E121 83615D92`
+  - `+0x50` the float value (2.0)
+
+  There are 2 copies (0xF5D8D5C0 and 0xF97E0D30 in a headless boot). **The game resets one copy to 2.0 on every map load**,
+  so the patch scans committed guest pages (`BaseHeap::QueryProtect`, about 0.2 s) on the first frame and on every map open, and writes 0.0
+  only where the name, hash, type and the value 2.0 all match.
+- **Save message hold.** `REX_HOOK_RAW(sub_8216C8C0)` returns 0.0 instead of 1.0 for the minimum the save/profile worker spins in 0x821672B0.
+- **Measured** (headless, same build, setting on vs off):
+
+  | | on | off |
+  |-|-|-|
+  | LoadMap → Intro movie (map `3e7adf58…`) | 1.22-1.48 s | 3.08-3.12 s |
+  | Intro skip → level 1 HUD (map `342be9db…`) | 2.28 s | 3.45 s |
+  | save worker spin wait | 0.000 s | 0.98-1.00 s |
+
+### b) Focus (`eatlead_focus.cpp`)
+- **Pause:** a frame callback watches `IUISystem::IsFocused()`. Focus lost → pause pending. When it is pending and it is safe, the port presses START once
+  (2 polls), and the game's own pause menu opens. Safe means:
+  - in a level (not the front end map)
+  - the world tick is running (not loading, not a modal loop)
+  - not already paused
+  - no movie
+  - not in a cutscene the content marks skippable, where START would skip
+
+  Focus regained before it was safe → nothing happens. The player resumes from the pause menu.
+- **Mute:** the SDK already does it (`apu.mute_unfocused` → `IAudioSystem::SetFocused`). The port makes it default on, at the title layer.
+- **KBM pointer capture: no code needed, checked in the SDK and feature/kbm.**
+  - On `kFocusLost`, `InputSystem` clears focus, so `IsActive()` is false and `GetPointerModeToApply()` returns `kFree`.
+  - `UISystem` runs `RefreshCapture()` on every focus event, which frees the pointer.
+  - On `kFocusGained` the same path re-applies the `requested_mode` that feature/kbm last set with `SetPointerMode` (`kLocked` while KBM is active).
+  - feature/kbm itself drops input while unfocused (`UiAllowsInput`: `IsFocused && !IsExclusiveInputActive`).
+  - One interaction for the KBM owner: after a focus pause the pause menu is open, and KBM decides whether the pointer is locked in menus (kbm.md 7.2).
+
+### c) Resume on launch: NOT implemented, blocked on a question for Dan
+What headless runs showed (the debug pad script drives the menus; dialog names logged from ShowDialog 0x82259630 → 0x822459A8):
+- Boot → `DG_Splash`.
+- START → save op 12, `DG_AutosaveMessage`, then `DG_MainMenu` (items **New, Continue, Options**; Play Demo and AI TEST are debug).
+- The first A on the main menu → `DG_MemCardWait` and save ops 13 + 3 (with a save) or 13 + 14 (first run: creates `Profile1` and `Save1.sav`).
+  The menu stays on New.
+- New + A → `DG_YesNo` (overwrite?) with a save, or `DG_Difficulty` without one. A → save ops 6 + 1, load screen, map `3e7adf58b645e78e`
+  (Intro movie, `DG_Tutorial`), then `342be9db1b25fc10` (level 1, `DG_HUD`, `DG_BackgroundSave`, game save ops 0 + 5).
+- **Continue never takes focus.** Down from New goes straight to Options (and up from Options back to New), both with a save made headless in
+  level 1 and with **a read-only copy of Dan's current save** (`run\user`, copied at 20:48). Pressing down before the storage check is ignored.
+  So Continue looks disabled on this port. A likely cause is that the profile/save check behind it runs at START (op 12), before
+  a storage device is picked (the first A, op 13). That would also mean Dan can't Continue on Windows.
+- Next step: **ask Dan whether Continue is selectable on his main menu.**
+  - If it is, the headless storage state differs from Windows: log the ops when Dan presses Continue (the logging hooks are ready).
+  - If it isn't, it's a port bug to fix first (likely in the storage/profile flow). Resume-on-launch would then sit on the fixed Continue path, with
+    `eatlead.resume_on_launch` default off as asked.
+
+### Verification (Linux, headless, null GPU)
+- `flowsuite.sh`: 14 checks over 4 runs, all PASS. The runs are:
+  - level with defaults and focus loss
+  - everything off
+  - front end with focus loss
+  - player paused first
+
+  The level path goes New → difficulty → Intro (skipped with A) → level 1, about 25 s after boot.
+- The feature/skips suite (12 checks) also passes on this build.
+- Guard mutations, all KILLED, with every file restored byte-identical:
+
+  | Mutation | Caught by |
+  |-|-|
+  | focus "in a level" guard removed | START pressed on the front end |
+  | focus setting check removed | the off run's log |
+  | "already paused" guard removed | an extra START unpauses the player |
+  | min-load setting check removed | patched while off, fast load |
+  | save-hold setting check removed | no 1 s hold while off |
+  | min-load value check broken | not patched, slow load |
+
+- The load-time and save-hold numbers come from a temporary probe that is **not committed**. It logged LoadMap, ShowDialog and the
+  spin-wait time. It's kept in the session scratchpad as `eatlead_probe.cpp`. Without it, the committed code still logs every patch and focus decision.
+- **One unexplained headless hang:** in about 30 boots, one stopped after the front end load screen, before `DG_Splash`, with
+  `no_min_load_time=false` (so no scan was running). The rerun and 6 more boots were fine. Watch for it. It may predate these changes.
+
+### Flow after the rebase onto the reviewed skips (2026-12-07)
+- `game_state` no longer has its own pad hook or debug script. Presses (the focus START) go through `eatlead_pad_inject` (skips).
+- **Boot cost fixed.** The LoadingMapMinTime scan used to run on both front-end map opens during boot (0.6 s + 1.1 s on the
+  loader thread, which delayed the title screen by about 1.7 s). It now skips the front end map (its script has no minimum load time)
+  and the first-frame scan, and it scans 0xE0000000+ first, where both copies live, falling back to the full range only when nothing is
+  found. A scan now takes about 65 ms. Each level's map open still patches every copy before that load's wait: the new-game map
+  loads in 0.83 s, against 2.67 s with the setting off.
+- The save-hold measurement no longer needs the temporary probe. With `eatlead_debug.log_game_state`, a hook on the worker's
+  wait (0x821672B0) logs `save message held N s`.
+- **Tests are in the repo:** `port/tests/headless/flow_suite.sh` has 15 checks, all PASS (see port/tests/README.md). The skips suite (22) and the unit tests
+  also pass on this branch.
+- **Guard mutations against the in-repo suite:**
+  - KILLED:
+    - focus "in a level"
+    - focus "already paused"
+    - min-load setting
+    - save-hold setting
+    - the min-load value check
+  - SURVIVED: the focus setting *re-check* while a pause is pending. It only matters when the setting is turned off during a pending pause,
+    which a headless run can't do, because settings can't change mid-run. It is a defensive guard with no test.
+
+### Review fixes (notes/review-flow.md, 2026-12-07)
+- **F1:** `game_state::ActiveCineManager()` / `Readable()` check that the manager range up to the controller (+0xF8) is committed
+  and readable before reading it. The cutscene skip uses the same function, so there is no second copy.
+- **F2:**
+  - The focus pause now needs the **player camera to have run in the last 150 ms**, or an in-engine cutscene the content
+    doesn't let START skip (START pauses there).
+  - The camera signal is a mid hook on the camera-variable-9 store inside gcValCameraVariable's setter (state +0x110,
+    0x82259A98), where the player camera script writes every gameplay frame. Measured headless: 60-61/s in gameplay; 0 in the
+    level-1 cutscene, the pause menu and both tutorial popups. The front end's camera also writes it, which is why the "in a level" check stays.
+  - So a death or mission-end screen, which has no player camera, can't get a START, even though I couldn't reach one to test.
+  - The tutorial popups pause the game, so they were already safe.
+- **F3:** only the physical view at 0xE0000000+ is scanned (always host-mapped). A miss is logged and retried at the next map open,
+  and the low virtual heaps are never scanned.
+- **F4:** the value's page is checked for read and write in every case.
+- **F5:** the unreachable re-check is removed.
+- **F6:** the decision and the pending rules moved to `eatlead_focus_logic.h`, with `port/tests/focus_logic_test.cpp`. The setting text
+  says it also pauses when you click another monitor.
+- **Tests:**
+  - Unit tests: cutscenes + focus, all pass.
+  - `flow_suite.sh`: **21 checks**. The new runs are **T** (focus lost on the tutorial popup: no START) and **G** (focus lost in gameplay after the
+    popups: START, then paused). All pass.
+  - `skips_suite.sh`: 22, all pass.
+  - Logic mutations, all KILLED by the unit tests:
+    - no camera gate
+    - skippable cutscene ignored
+    - already-paused ignored
+    - pending not cleared on focus regain
+    - setting ignored
+
+### F2 PC check (Dan's PC, 2026-12-07 23:20, feature/flow at 8449ab9, run by matt-hazard-fps)
+- **Build:** `git archive 8449ab9` → `D:\matt-hazard\wt-flow-port`, built against the depth-bias SDK (0 warnings). Shipping defaults.
+- **Runs:** a fresh user folder, scripted pad presses, under `pc.lock` (taken and released, game closed after each run). Focus loss was
+  simulated with `eatlead_focus.debug_fake_focus_loss_s`, because Dan is away and nobody can alt-tab. Only the focus source differs from a real alt-tab.
+
+| Run | Screen when focus is lost | Log | Screenshot | Result |
+|-|-|-|-|-|
+| flowT | the post-cutscene "It's a Tutorial!" popup (game paused) | `focus: lost, pause pending`, no `pressed START` | popup unchanged, no pause menu | PASS |
+| flowG | level 1 gameplay, after both popups | `focus: lost, pause pending` → same frame `pressed START to pause (maps\342be9db…)` → `game_state: paused` | the game's Pause Menu over the level ("Find the manager's office…") | PASS |
+
+- **Not reachable by script:** the death screen and the level-end screen. They're covered by the player-camera gate in principle, not by a run.
