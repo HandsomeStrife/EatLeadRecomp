@@ -374,7 +374,8 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
     return {};
   }
   g_view.emplace(title.GetGuestMemory().GetView());
-  pad::AddFilter(PadFilter);
+  // First, so the keyboard and mouse layer sees the script's pad as a pad.
+  pad::AddFilter(PadFilter, /*first=*/true);
   g_sink_guard = new rex::ScopeGuard(REX_LOGGER().AddSink(g_sink));
   {
     // The sink replays the kept lines on AddSink; waits start from here.

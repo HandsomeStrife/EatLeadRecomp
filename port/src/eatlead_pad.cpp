@@ -63,12 +63,20 @@ void Write(u8* base, u32 state, const Gamepad& pad) {
 
 }  // namespace
 
-void AddFilter(Filter filter) {
-  const size_t index = g_filter_count.load();
-  if (index < kMaxFilters) {
-    g_filters[index] = filter;
-    g_filter_count.store(index + 1);
+void AddFilter(Filter filter, bool first) {
+  const size_t count = g_filter_count.load();
+  if (count == kMaxFilters) {
+    return;
   }
+  if (first) {
+    for (size_t i = count; i > 0; --i) {
+      g_filters[i] = g_filters[i - 1];
+    }
+    g_filters[0] = filter;
+  } else {
+    g_filters[count] = filter;
+  }
+  g_filter_count.store(count + 1, std::memory_order_release);
 }
 
 }  // namespace eatlead::pad

@@ -160,8 +160,28 @@ The player camera "brain" script (around string offset 455440 of `strings Games/
 (main) or `+0x49F0`, through 0x822505B8. The current state is `cam + cam->[+0x20]*0x240 - 0x210`, a stack of 0x240-byte states.
 Variable enum to state offset (read/write): 3→+0x70, 4→+0x74, 5→+0x78, 6→+0x190, 7→+0x194, 9→+0x110, 10→+0x114,
 11→+0xB0, 12→+0xDC, 16→+0xE4, 17→+0x98, 18→+0x138, ... Read-only: 0-2 = camera position vector, 13-15 = +0x60/+0x64/+0x68.
-**[P] 3/4/5 = Heading/Pitch/Roll (degrees) at state+0x70/+0x74/+0x78.** The enum names live in data, not the exe, so this
-needs one runtime check.
+~~[P] 3/4/5 = Heading/Pitch/Roll at state+0x70/+0x74/+0x78~~ **Wrong, see 3.2.** Writing +0x70 moves the camera
+*around* Matt (an orbit/position angle), not the aim.
+
+### 3.2 Phase 0 result (2026-12-07, runtime, Dan's PC) [V]
+
+- Every gameplay frame the camera script **reads** camera vars **26 / 27** (state **+0x100 / +0x104**, current heading /
+  pitch in degrees) and **writes** vars **9 / 10** (state **+0x110 / +0x114**, wanted heading / pitch). Both pairs hold the
+  same values after the frame. Vars 3/4/5 (+0x70..) are never touched by the player camera.
+- **Heading grows to the left** (mouse right lowers it) and wraps at ±180. Pitch grows upward.
+- One-frame write test (F8/F9 add 5° to +0x100/+0x110 or +0x104/+0x114 at InputTick): the view turns exactly as if the
+  stick had turned it, **and it stays**. So the script takes its baseline from the camera state: **Tier B works by writing
+  the camera state before the script runs** (at InputTick 0x821116B0). Recoil, cover rotation and the script's pitch clamp
+  still run on top, because the script still runs `CalcHeading` with zero stick input.
+- Stick aim (Tier A) measured gain at sensitivity 3 × 0.022 / turn rate 240: about 0.01°/count after the script's curve.
+- Aim assist: in the first sessions no `ConstCamera.AimAssist*` constant was read through `gcValEntityConstant` at all
+  (other ConstCamera constants were: HeadingSpeedScale, PitchSpeedScale, ZoomScale, Zoomed*SpeedScale). Either no target
+  came into the assist window or the shipped `UpdateAimAssist` takes its early return. The zeroing hook stays in place;
+  `assist_zeroed` in the debug log counts any hits.
+- Controller Layout (screenshot `notes/screens/kbm-controller-layout.png`): LS move, L3 crouch in cover, LB sprint, LT zoom,
+  RT fire, RB reload, Y point to cover, B change cover / adjacent cover / vault, A enter/exit cover / move around cover,
+  X interact (also picks up / swaps guns, and melee: melee kills are smart objects used through `Input_UseSO`),
+  START pause, R3 aim/camera side, d-pad cycle weapon (two directions) and fire / ice upgrades.
 
 ## 4. Mouse aim design
 
@@ -209,6 +229,28 @@ own script variable (then it must be written there)? Resolve it in Phase 0 by:
 - dumping the camera script with the engine's own pretty-printers. Every script op has a ToString vfunc (for example
   0x821EB0A0 prints `Input.%s( ... )`), so walking the `GetInputHeading`, `CalcHeading`, `UpdateAimAssist` and
   `HandleHPAcceleration` function bodies to the log gives readable script source without writing a `.gam` parser.
+
+### 4.5 Stuck-aim bug in the first raw build (fixed)
+
+The first raw-aim build had a pitch limiter that learned the game's pitch limits from the script pulling the pitch back
+two frames running. The camera script nudges pitch in normal play too, so it "learned" limits such as an upper limit of
+-13.8 deg, then kept them alive while the player pushed into them: the log showed 4177 counts of upward mouse with the
+pitch unchanged. It cleared once the push stopped or zoom moved the pitch, which is the "stuck, then fixed itself" Dan
+saw. The limiter is gone. Raw aim adds each frame's turn to the game's current heading/pitch (never a heading of its own),
+so the script's clamps apply after the write; the only port-side stop is +/-89 deg. The pointer stayed locked throughout
+(not a capture problem). Debug aids kept: a log line whenever the game undoes a raw turn, camera-state switches, and F10
+(with debug_log) dumps the last 120 frames of deltas and angles.
+
+### 4.6 Zoom transitions (fixed by carrying the turn)
+
+F10 dumps of zoom in/out: the camera pushes a second state (+0x240) for about 11 frames, pops it, and then blends for
+about half a second toward a target of its own, pulling the view back roughly 60% of the way each frame. Raw turns made
+then were mostly eaten (the short "stick" going into and out of aim). `TransitionCarry` (eatlead_kbm_logic.h) opens a
+window on a camera-state switch or a zoom toggle and, each frame, adds back what the game took from the last write,
+capped at what was written; the window closes after three frames in which the game keeps the write (or 1.5 s). Outside
+these windows nothing is carried, so the game's pitch clamp (+/-50 deg normally, -86 in one context) still wins. Not
+found yet: where the blend keeps its target. Camera vars 0/1 (the camera object's orientation at cam+0x10/+0x14) are
+read much more often while zoomed and are the first candidate if the carry is not enough.
 
 ### 4.4 Tier C (alternative): script-function override
 
@@ -312,6 +354,47 @@ conflicts are checked per pad button (`BindingConfig::conflict_mask/shares_with`
 Switching is live: the next frame reads `kbm_active`. Prompts that are cached as built text update the next time they
 are built. The worst case is a prompt showing the old device until it is re-shown, which is acceptable.
 
+### 7.2b What was built instead (phase 4, 2026-12-07)
+
+Static RE replaced the per-tag plan above with something simpler that covers every prompt at once:
+
+- **All button prompts draw from one 256x256 texture, `UI_Buttons_X360`** (texture record `ui_x360buttons`, inline in
+  `Games/0000000100000001.gam`). 22 sprite records point into it (`UI_Button1..4`, `UI_ButtonBack/Confirm`,
+  `UI_ButtonStart1/2`, `UI_ButtonL1/L2/L3`, `R1/R2/R3`, `LStick/RStick`, `Dpad*`), each with a pixel size and a UV rect
+  (the rect table is in `eatlead_glyph_sheet.h`). No map has another button sheet; `UI_ButtonBorder_*` is menu frame art.
+- **Texture format:** 32-bit, Xenos 2D tiled, texel bytes **B, A, R, G**; mips 256 / 128 / 64 / 32 at +0 / +0x40000 /
+  +0x50000 / +0x54000, packed tail at +0x55000, block 0x56000 bytes, starting 0x60 after the record name.
+- **Runtime (`eatlead_glyphs.cpp`):** the texture is found through the game's own asset table (`0x82420300`,
+  `u32[0x10000]` indexed by id & 0xFFFF, the object's name inline at +8): the object `ui_x360buttons` holds the texture
+  fetch constant (at +0x94 on the PC: `82000002 F7BBB086 001FE0FF ...`, i.e. tiled, 8:8:8:8 with an 8in32 swap, base
+  `0xF7BBB000` in the 0xE0000000 view, 256x256, mips at base + 0x40000). The fetch constant is read again once a second,
+  so a level load that moves the texture is followed. The original is taken from memory the first time it is seen
+  (nothing is read from the disc: the disc copy is stored in a different byte layout from the one in memory, which is
+  why a first version that searched memory for the disc bytes never matched). Texels in memory are A, B, G, R bytes.
+  A copy is written only when it holds exactly the game's sheet or exactly what we last wrote (`Classify`/`ShouldWrite`,
+  tested), re-checked (first and last 4 KB) right before the write. Writes go through `GuestMemory::CopyTo`, so the
+  GPU's write watch re-uploads the texture (seen working on the PC).
+- **The keyboard and mouse sheet (`eatlead_glyph_sheet.cpp`)** is drawn at runtime on a worker thread from the live
+  bindings (`kbm::CurrentGlyphSet`, rebuilt when they change): keycaps (light face, dark outline, depth skirt, gloss), a
+  mouse with the bound button lit for LMB/RMB/MMB, a wheel arrow for wheel bindings, one "WASD" cap for the left stick, a
+  mouse with arrows for the right stick, two caps for the d-pad pair sprites. Labels use stb_truetype (the copy in the
+  SDK's ImGui) with a system bold sans font loaded at runtime (`eatlead_kbm.prompt_font`, default Segoe UI / Arial / DejaVu
+  Bold), or a built-in 5x7 pixel font. A pad binding with no key keeps its pad glyph.
+- **Switching:** follows the KBM device switch (`PromptsWantKbm`); `eatlead_kbm.prompt_icons=false` keeps pad prompts.
+- **Controller Layout screen:** a single pad picture, so it gets a keyboard and mouse controls panel (ImGui, no inputs,
+  a system font) over the picture while it is shown in KBM mode. The screen is recognised by hooking
+  `gcDoUIShowDialog::Execute` 0x82259630 (vtable 0x820137A0) and reading each op's own debug text (vtable slot 0x60):
+  `<Initiator>.Show( DG_ControllerLayout`. Hide ops print no dialog name (`<Initiator>.Hide(`), so the panel closes on
+  B / BACK / START as the game sees them (keys merged) or on the next Show of another dialog. The panel dialog exists
+  only while shown. Reached in game through Pause > Options > Controller Layout (9th item).
+- **PC test (2026-12-08, autoplay):** tutorial cards and HUD hints show WASD, the mouse, SPACE and R in KBM mode and the
+  pad's glyphs after a pad press, and keys again after a checkpoint restart; menu prompts show [SPACE] Select and
+  [WASD] Adjust; the Controller Layout's own "Cover Actions" list shows E / SPACE / Q; the panel is drawn when the screen
+  opens and closes on BACK. The panel itself is an overlay, so the harness's screenshots (the game's frontbuffer) do not
+  show it; its drawing is confirmed by its log line.
+- Tests: `port/tests/glyph_sheet_test.cpp` (tiling, byte order, mips, tail kept, labels, sheet drawing, write guard),
+  run by `port/tests/run_unit_tests.sh` (`glyph_sheet_test --preview` writes a preview of the sheet).
+
 ### 7.3 Menus
 
 - **Keyboard:** works through the pad layer with no extra code. Arrows/WASD go to the d-pad (menu elements 36-39, with the
@@ -385,3 +468,24 @@ Phases 0-4 come to about 2.5-3.5 weeks. A playable MVP (phases 0-2) takes about 
 - **Two-player / user index.** KBM is user 0 only. The game polls all 4 pads. Leave users 1-3 untouched.
 - **SDK KBM driver.** Keep `hid.mnk_mode=false` in the shipped config. If someone enables it, the SDK will also feed the keyboard
   as a pad and double-apply. Detect it and warn in the log.
+
+## 12. Review fixes (notes/review-kbm.md, 2026-12-07)
+
+- **B1, raw aim only in gameplay:** the camera variable getter hook counts reads of the main camera's current heading
+  (var 26, camera source type 0/1); the camera script does that every gameplay frame. Raw aim writes only on a frame
+  after such a read (`GameplayCameraGate`, `ShouldWriteCamera`, tested), and a refused frame's motion is dropped (with
+  `debug_log`, a line says so). The state block is also checked committed and writable first. The pointer is locked
+  only within 0.5 s of gameplay, so menus, the pause screen and movies have a free pointer and send no motion at all.
+- **B2:** raw aim ignores the game's Invert Aim Pitch (it bypasses the stick input the option inverts); the
+  `invert_y` text now says so. Reading the game's option is open (its storage is not located).
+- **B3:** the zoom carry treats "the game held the angle exactly still while undoing the write" as a clamp and
+  carries nothing, so no turn banks against the pitch limit; tests for that and for the 1.5 s window under a
+  constant pull (K4).
+- **B4:** the aim-assist and Controller Layout op caches are valid only while the op's first 0x48 bytes are
+  unchanged, so a reused op is classified again.
+- **B5:** the first and last 4 KB of a sheet copy are re-checked right before the write; no scan while prompts stay on
+  the pad and nothing of ours is in memory.
+- **B6:** a stick moving more than a tenth between polls counts as pad use (gentle pad aim takes the game back).
+- **B7:** the stick aim text says faster movement is clipped; the pointer lock now follows §6 (gameplay only).
+- **Merge of feature/autoplay:** KBM's key injection is now a filter on the shared pad chain (`eatlead_pad.cpp`)
+  instead of its own hook on 0x82268C50; the autoplay filter runs first so scripted pad input counts as a pad.

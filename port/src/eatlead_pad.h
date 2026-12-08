@@ -23,7 +23,8 @@ struct Gamepad {
 // order added and must be cheap.
 using Filter = void (*)(uint32_t user, Gamepad& pad, bool& connected);
 
-// Adds a filter. Call during start-up (OnInit / OnTitleLaunch), not while the game runs.
-void AddFilter(Filter filter);
+// Adds a filter, after the others or (first = true) before them. Call during start-up (OnInit /
+// OnTitleLaunch), not while the game runs.
+void AddFilter(Filter filter, bool first = false);
 
 }  // namespace eatlead::pad

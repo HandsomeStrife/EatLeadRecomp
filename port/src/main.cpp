@@ -16,6 +16,8 @@
 #include "eatlead_cutscenes.h"
 #include "eatlead_focus.h"
 #include "eatlead_game_state.h"
+#include "eatlead_glyphs.h"
+#include "eatlead_kbm.h"
 #include "eatlead_load_waits.h"
 #include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
@@ -82,6 +84,7 @@ class EatleadApp : public rex::app::TitleApp {
       REX_TRY_VOID(settings.SetText(rex::SettingLayer::kTitle, name, value));
     }
     REX_TRY_VOID(settings.Register(eatlead::quit::Settings()));
+    REX_TRY_VOID(settings.Register(eatlead::kbm::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::cutscenes::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
@@ -111,12 +114,15 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::load_waits::Install();
     eatlead::focus::Install(GetUI());
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
-    return {};
+    eatlead::glyphs::InitUi(GetUI());
+    return eatlead::kbm::Init(GetInput(), GetUI());
   }
 
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     REX_TRY_VOID(TitleApp::OnTitleLaunch(title));
     REX_TRY_VOID(eatlead::autoplay::OnTitleLaunch(title));
+    REX_TRY_VOID(eatlead::glyphs::OnTitleLaunch(title));
+    eatlead::kbm::OnTitleLaunch(title);
     return eatlead::quit::OnTitleLaunch(title);
   }
 
@@ -124,6 +130,7 @@ class EatleadApp : public rex::app::TitleApp {
   // waiting autoplay script here too, or its thread holds the shutdown open.
   void OnShutdown() override {
     eatlead::autoplay::Stop();
+    eatlead::kbm::Shutdown();
     TitleApp::OnShutdown();
   }
 

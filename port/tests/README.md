@@ -9,7 +9,11 @@ Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers t
 (`eatlead_cutscenes_logic.h`): START alone never forces the skip, Y in the pause menu does, and the timeouts,
 setting changes, hitches and hint rules from the feature/skips review. `autoplay_script_test.cpp` covers the autoplay
 script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
-(notes/autoplay.md). A test that needs a port `.cpp` lists it on a `// test-sources:` line.
+(notes/autoplay.md). `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
+gameplay-camera gate, the zoom carry) and `glyph_sheet_test.cpp` the button-prompt sheet (tiling, texel order, mips,
+drawing, the write guard); it needs `imstb_truetype.h` from the SDK's ImGui (`EATLEAD_IMGUI_DIR`, default the
+submodule's `thirdparty/imgui`, or `<SDK prefix>/include`). A test that needs a port `.cpp` lists it on a
+`// test-sources:` line.
 
 ## Autoplay scripts (any build, Linux or Windows)
 `--eatlead.autoplay=<script>` drives the game from a text script with timed pad, key and mouse input, waits on log
