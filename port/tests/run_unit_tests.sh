@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds and runs the header-only unit tests (no SDK, no game data). Exit code = failing tests.
+# Builds and runs the header-only unit tests and the *_test.sh scripts (no SDK, no game data).
+# Exit code = failing tests.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 src=$here/../src
@@ -12,5 +13,8 @@ for test in "$here"/*_test.cpp; do
     echo "BUILD FAILED: $name"; fails=$((fails + 1)); continue
   fi
   "$out/$name" || fails=$((fails + 1))
+done
+for test in "$here"/*_test.sh; do
+  "$test" || { echo "FAILED: $(basename "$test")"; fails=$((fails + 1)); }
 done
 exit $fails

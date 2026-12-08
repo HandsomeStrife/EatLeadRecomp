@@ -9,6 +9,11 @@ Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers t
 (`eatlead_cutscenes_logic.h`): START alone never forces the skip, Y in the pause menu does, and the timeouts,
 setting changes, hitches and hint rules from the feature/skips review.
 
+It then runs the `*_test.sh` scripts. `sdk_version_check_test.sh` configures `port/CMakeLists.txt` against fake SDK
+prefixes and checks which SDK versions the build accepts (`port/cmake/EatleadSdkVersion.cmake`): the pinned base plus at
+least our patch count, nothing else unless `EATLEAD_ALLOW_UNPATCHED_SDK=ON`. It needs CMake 3.25+ (`CMAKE=<path>` if the
+one on `PATH` is older) and a C++ compiler.
+
 ## Headless game tests (Linux, about 5 minutes)
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
 disc at `<repo>/game/disc` (or `EATLEAD_GAME_ROOT`). Logs go to `${EATLEAD_TEST_OUT:-/tmp/eatlead-tests}/<run>/all.log`.
