@@ -1057,3 +1057,143 @@ redacted in the install path.
   traded a hang for a non-modal window, and that opens state races the modal design never had.
 - **Before playtesters uninstall:** run the full GUI uninstall once on a freshly rebooted PC, with
   the prompts, and fix Q9 so a refusal is visible.
+
+---
+
+## Re-review 4: Q8 at 1bab05a (2026-12-08)
+
+**Scope:** `1bab05a`, "the wizard is modal while a file picker is open; drop stale picks".
+
+**Build:** the clean export in `inst4/`, refreshed to 1bab05a. **78 tests, 0 failures.**
+
+### Q8: closed
+
+- **The model:**
+  - `SetTargetChoice` now only works on the Options page.
+  - A picker result carries a `PickToken` (the page, plus a count of every page change), so a
+    result is dropped if the wizard has moved on, **or has gone round and come back to the same
+    page**. Every page assignment now goes through `SetPage`, so the count can't be bypassed.
+  - My mutations of both guards are killed: T1, the token ignores the change count
+    (`review_q8_picks_apply_only_where_they_were_opened`), and T2, `SetTargetChoice` works on any
+    page (`review_q8_a_late_target_pick_cant_move_an_install`).
+- **The UI:**
+  - While a pick is open, the page is drawn inside `BeginDisabled`, and missed clicks and latched
+    Enter are blocked.
+  - A dropped file waits until the pick ends.
+  - A notice offers "Show it" (restores the dialog and brings it forward) and "Close it"
+    (`WM_CLOSE` to the dialog, which cancels it).
+- **Leaving:**
+  - Closing the window, Quit, or the model finishing all post `WM_CLOSE` and leave without
+    waiting.
+  - The detached thread owns its `PickerThread` through a `shared_ptr`, so nothing dangles.
+- **The normal path clears the modal state:**
+  - Choose, or cancel, or "Close it", and the future becomes ready.
+  - Then `ApplyPick` runs, and its `std::exchange` always clears `open_pick_`, even for an empty
+    path or a dropped pick.
+- **If the picker thread throws:** the exception leaves a `std::thread` function, which calls
+  `std::terminate`. That's a crash, not a stuck state.
+
+### New finding
+
+**Q12. Low/Medium: if the picker never shows a window, the wizard is stuck with no way out except
+closing the window.**
+- This is exactly the original bug's failure mode: owned by the game window, `Show` never returned
+  **and no dialog appeared**. The cause is still unknown (re-review 3).
+- **If anything like it recurs:**
+  - `PickerWindow()` finds no visible window on that thread, so "Close it" and "Show it" silently
+    do nothing.
+  - The future never becomes ready.
+  - **Quit is disabled too:** `DrawFooter()` (the Quit link) is drawn inside the
+    `BeginDisabled(picking)` block.
+  - The player sees a greyed-out wizard whose two live buttons do nothing. Only closing the game
+    window gets out.
+- This is a guard that blocks the normal path in the one case it was written for.
+- **Fix:**
+  - Leave the footer's Quit enabled while picking. The inner loop already handles `Quit()`.
+  - Make "Close it" abandon the pick when there is no picker window: clear `open_pick_` and stop
+    waiting on the future.
+    - A late result is then dropped by the existing rule (`ApplyPick` sees no open pick).
+    - The detached thread still owns its shared state.
+  - Optionally, after about 5 s with no picker window, show "The file window didn't open. Type or
+    paste the path instead" and abandon the pick automatically.
+
+### Verdict: Q8 - **closed; merge after Q12**
+
+- The stale-pick rules are right and tested, and the modal state clears on every path where the
+  picker actually runs.
+- Q12 is small: re-enable Quit, and let "Close it" abandon a pick that never opened. It keeps the
+  modal guard from turning a picker failure into a dead wizard.
+- **Pending:** a quick check of the conflict resolutions once the author merges main into the
+  branch, when you tell me.
+
+---
+
+## Final check: feature/installer at a7619eb (2026-12-08)
+
+### (a) The merge of origin/main, `1918d20`
+
+**Nothing of main's was dropped.**
+- I compared the merge with its main parent (`c750ddc`), leaving out the installer's own areas
+  (`port/launcher`, `release`, `docs`, `notes/installer.md`).
+- Only seven files differ, and all of them only **add** to main:
+  - `.gitignore`: the release and secret patterns
+  - `CHANGELOG.md`, `LICENSE`, and the disc manifest under `port/data/`
+  - `port/CMakeLists.txt`: `add_subdirectory(launcher)`
+  - `README.md`: the PLAYTEST.md link
+  - `port/src/main.cpp`
+- **The only lines removed anywhere:**
+  - the old "a guide will be added in PLAYTEST.md" README sentence, replaced by the link;
+  - `REX_TITLE_APP(EatleadApp)`, now `REX_TITLE_APP_MAIN(EatleadApp, eatlead::launcher::Main)`.
+
+**`main.cpp` is a correct union:**
+- **OnConfigure** keeps, in order:
+  - main's built-in graphics defaults (`kTitleSettingDefaults` at the title layer)
+  - the quit, cutscenes, pad_inject, game_state and focus-debug registrations
+  - `focus::OnConfigure` (mute default)
+  - then `launcher::Configure`
+  - then `eatlead::Settings()`
+- **OnInit** keeps the check that every default names a registered setting, and the cutscene,
+  load-wait and focus installs.
+- `launcher::Main` calls `app.Init`, so all of that still runs. The headless suites pass
+  `--title.game_root` on the command line, so they take the launcher's dev-mode path and skip the
+  wizard.
+
+**Checked at runtime:**
+- Built a7619eb from the fresh clone (the submodule SDK at `65a50da`) at -j2.
+- Booted it headless with the null driver and `--title.game_root`:
+  - **no "built-in defaults name settings…" error**
+  - main's intro skip ran ("skipped movie Legal / D3_Logo / VCS_VE_Logo")
+  - a clean exit on SIGINT
+- `notes/installer.md` (the branch's V8 version) and the merged `.gitignore` are as described.
+
+### (b) Q12 at `a7619eb`: closed, and not a new trap
+
+- **The rules live in `core/pick_wait`, with no ImGui, and are tested:**
+  - Quit is drawn **outside** the disabled block, and the waiting loop honours it.
+  - "Close it" always ends the wait (`PickWait::Close` resets it), and sends `WM_CLOSE` too when
+    a picker window exists.
+  - After 5 s with no picker window, the notice offers the path box, and a typed path ends the
+    wait (`Abandon`).
+  - Once the wait is ended, the picker's late result is dropped, because `Finish` returns no
+    token.
+- **On Windows,** the waiting loop leaves as soon as `ObservePicker` reports the wait has ended.
+  The detached picker thread is left to finish on its own, holding its own shared state.
+- **The edge cases resolve safely:**
+  - A picker that returns in the same frame as "Close it" has its result dropped.
+  - A slow picker whose window appears after the 5 s hides the help again, and "Show it" comes
+    back.
+  - A second pick gets its own thread and window lookup.
+  - "Report a problem" waits for the picker; Quit doesn't.
+- **The leftover is cosmetic:** an abandoned picker that does eventually appear can still be used,
+  and its choice is silently ignored. The player can always pick again.
+- **Tests:** 79 tests, 0 failures. My W1 ("Close" keeps waiting), W2 (no path box after the grace
+  period) and W3 (`Finish` ignores an abandoned pick) are all killed by
+  `review_q12_a_picker_without_a_window_never_traps_the_player`.
+
+### Verdict: feature/installer (PR #2) at a7619eb - **merge**
+
+- The merge kept everything of main's, the built-in defaults still register (checked at runtime),
+  and Q12 closes the last trap with tested rules.
+- **Still on the PC list, not merge blockers:**
+  - the full GUI uninstall after a reboot, with its prompts;
+  - making a refused `--delete-game-files` visible (Q9).

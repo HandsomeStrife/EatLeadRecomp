@@ -227,3 +227,78 @@ when prompts are off.**
   gate). They need the SDK and the game. That's why B1's fix should move its decision into the
   logic header, where it can be tested.
 - **Scripts:** `mut_kbm.py` and `kbm/probe_carry{,2,3}.cpp` in this session's scratchpad.
+
+---
+
+## Re-review: PR #3, feature/kbm at 5598201 (2026-12-08)
+
+**Scope:**
+- `e8cb7fc`: the review fixes for B1 to B7, plus the merge of feature/autoplay
+- `efb32b1`: merges autoplay's sink fix
+- `655e998`: prompts through the asset table, Controller Layout close, clean shutdown
+- `5598201`: logging and notes
+
+**Method:** a scratch export. `run_tests.sh`: kbm_logic, glyph_sheet, autoplay_script and
+frame_capture, **all pass**. 3 mutations of my own. Dan's PC not touched.
+
+### B1: fixed
+- **The gate:**
+  - Raw aim writes the camera only when `ShouldWriteCamera(kbm_active, raw_aim,
+    gameplay_camera_ran)` passes.
+  - The signal is `GameplayCameraGate`: the main camera's read of variable 26 (the current
+    heading), counted in the existing `sub_822597E0` hook and taken once per InputTick.
+  - The pause menu, movies, loading and cutscenes have no player camera, so they write nothing,
+    and their mouse motion is dropped rather than saved up.
+- **Memory:** the state block is checked writable at +0x100 and +0x117 (`TryTranslateVirtual`
+  with `kMemoryProtectWrite`) before any write.
+- **The pointer** is locked only within 500 ms of gameplay. Menus, pause and movies get a free
+  pointer, which also settles the old B7 note.
+- **Tests:** G1 (gate ignored) and G2 (`TakeFrame` never resets) are both killed, by "paused frames
+  never write the camera" and "the view has not turned after a pause with the mouse moving".
+- The PC pause check passed, per the author.
+- **Small leftover:** `CameraState()` still reads `[0x824FA410]` and the stack index without a
+  check, every frame. That covers `record_state` in `BuildFrame`, so debug or not. It's a read
+  only, and the guest heap stays mapped, but routing it through the same `TryTranslateVirtual`
+  check would make every access consistent.
+
+### B2: fixed
+- `invert_y` now says: "Raw aim ignores the game's Invert Aim Pitch option, so use this; with
+  stick aim it applies on top of the game's option". Accurate.
+- **Also fixed in passing:**
+  - B4: the constant cache is now keyed by the op's first 0x48 bytes too, so reused memory is
+    classified again.
+  - B6: `IsPadInUse` counts a stick change of more than a tenth. G3 is killed.
+
+### Keyboard input on the shared pad hook: no regressions found
+- **What moved:** KBM's `REX_HOOK_RAW(sub_82268C50)` is gone, and its key merge is now a filter on
+  `eatlead_pad`'s chain. Autoplay's filter is added first (`first = true`), so KBM's device switch
+  treats a script's pad as a pad, which is consistent.
+- **The packet number:** it is now bumped by the chain per user. Before, KBM did it for user 0
+  only, with the same rule.
+- **Skips and flow aren't affected:**
+  - The skip and the focus pause inject at `0x820AE72C` (`eatlead_pad_inject`, a mid hook in
+    PollAllPads, **after** the wrapper returns). That's a different site from the wrapper hook, so
+    there's no codegen conflict when this branch merges main.
+  - The order stays wrapper (autoplay, then KBM, then glyphs) → pad_inject → the cutscene poll hook
+    at `0x820AE730`.
+  - So KBM still never sees the focus pause's synthetic START as pad use, and the cutscene skip
+    still sees injected presses.
+  - **Not built here,** because the branch predates skips and flow on main. Re-run the skips and
+    flow headless suites after the merge with main, as a check.
+- **The connection state** matches the old behaviour: the SDK's idle pad keeps user 0 connected.
+
+### New finding, carried from the autoplay merge
+
+**B8. Medium: shutdown can hang while an autoplay script waits.**
+- This is `notes/review-autoplay.md` A1. This branch merged that code.
+- `main.cpp`'s `OnShutdown` calls `kbm::Shutdown()` but not `autoplay::Stop()`. `Stop()` runs
+  only on a title exit, which closing the window isn't.
+- I reproduced the hang on 2c5de9a: over 5 minutes after SIGINT with a `wait_for` pending.
+- **Fix:** add `eatlead::autoplay::Stop();` to `OnShutdown`, before `kbm::Shutdown()`.
+- It only matters while autoplay is on, but it is the same file and the same one-liner as A1's fix.
+
+### Verdict: PR #3 at 5598201 - **merge after B8** (or with autoplay's A1 fix brought in)
+
+- B1 and B2 are closed with tests that catch their mutations, and the move onto the shared pad
+  chain keeps every injection path in its old order.
+- After the merge with main, run the skips and flow suites once.
