@@ -53,3 +53,40 @@
   - **Fix:** the input inside the window is remembered, and `DeviceSwitch::Settle(now)`, called every frame and on every prompt check, switches once the other device has been quiet for 250 ms. A device that keeps reporting (a held stick, held keys) still keeps the game.
   - **Tests:** `kbm_logic_test` covers a key 100 ms after the pad (no switch at 100 ms, a switch at 250 ms), a pad press 200 ms after a key, and a key tapped while the pad is held (never switches). Against the old `DeviceSwitch` two of these fail. `prompts.txt` gains a step that always hits the window: a pad press, then a key at once, with nothing in between. On the old build it failed 3 of 3 runs.
   - **With the fix:** K passed, then R 20 of 20 (load 30 to 39, higher than the failing runs), then O passed. In the new step the keyboard sheet comes back 0.28 to 0.36 s after the pad press, which is the pad press plus the 250 ms window: the deferred switch at work.
+
+## Abort at exit on Vulkan once stored pipelines are created, since PR #16 (I1, 2026-12-08)
+- **Reported** in the integration review (notes/review-precompile.md, I1) as "an abort at exit on Vulkan whenever the precompile hold
+  creates pipelines". **Bisected since: the hold and the precompile SDK aren't the trigger. PR #16 (PC Settings menu, 4cdc16f) is.**
+- **Symptom:** a Vulkan start that creates the stored pipeline list (any cache with a `.xpso`) aborts when the game exits.
+  - The message is `double free or corruption (!prev)`: SIGABRT on the main thread during teardown, in `librexgpu-xenos-vulkan` →
+    the Vulkan driver's `free`, exit 134.
+  - It happens with a quit through the game (`eatlead_quit.debug_quit_after_s`) and with SIGINT alike.
+  - It happens on RADV (the box's AMD GPU) and on lavapipe.
+- **Measurements:** Linux, Vulkan, 51-pipeline list seeded, SIGINT at 15 s or a quit 5 s after the menu, real exit codes.
+
+  | Build | Hold | Result |
+  |-|-|-|
+  | old port + SDK 65a50da (before precompile) | none | 0 (3/3), 51 created |
+  | port e225e7d + SDK 202ead1 | on / off | 0 / 0 (2/2 each) |
+  | port e225e7d + SDK 306e250 libraries | on | 0 (2/2) |
+  | integrate/sdk-pin-2 16bb9ff + SDK f0c1a4a | on | 0 |
+  | main 5fc6aa7 (after the integration and PR #4) | on | 0 (2/2) |
+  | main 6e59f2e (+ PR #19) | on | 0 (2/2) |
+  | **main 4cdc16f (+ PR #16, PC Settings menu)** | on / off | **134 (2/2) / 134** |
+  | 4cdc16f, `gpu.xenos.store_shaders=false` | on | 0 (2/2) |
+  | main 2ee3fc0 exe + SDK 202ead1 libraries | off | 134 (2/2), the reviewer's swap |
+
+- **So:**
+  - Making `precompile_hold_title` default to on only with D3D12 does **not** avoid it: hold off still aborts.
+  - The headless suites run `gpu.driver=null`, so they never create Vulkan pipelines and don't hit it.
+  - Linux players with a warm cache do, on every exit.
+  - D3D12 is unaffected as far as measured (Windows runs of the integration build exit 0, but none with PR #16 yet).
+- **Leads:**
+  - PR #16 adds an ImGui font at `settings_menu::InitUi` (`AddFontFromFileTTF`), and panel drawing through the overlay.
+  - The double free is in the Vulkan backend's teardown, so suspect a UI/immediate-drawer resource (the font atlas texture, or a
+    descriptor or pipeline the overlay owns) destroyed twice, or after its device. That would also explain why it needs Vulkan work at
+    startup to show.
+  - **Next:** reproduce under ASan, or with `MALLOC_CHECK_=3` and gdb (`handle SIGSEGV nostop pass` is needed, the recompiled guest
+    uses SIGSEGV), at 4cdc16f vs 6e59f2e. Then check whether a D3D12 warm start with PR #16 exits 0.
+- An unpushed, parked change makes the hold D3D12-only, with a test (local branch `wip/hold-d3d12-only` in the hold-default worktree).
+  It isn't needed for this bug.
