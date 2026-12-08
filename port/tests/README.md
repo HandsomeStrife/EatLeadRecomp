@@ -103,6 +103,10 @@ port/tests/headless/vulkan_exit_suite.sh    # R then W; needs a Vulkan device (a
 Unlike the others this runs the real Vulkan driver, since the stored pipeline list only exists there. R boots on a fresh
 cache, which writes the list, and quits 5 s after the front end; W boots on the same cache, so the list is created at
 startup, and quits the same way. Both must exit 0; W must create the list, write `warm.toml` and log no abort (I1).
+It prints the Vulkan device it ran on (`VK_ICD_FILENAMES` picks one; on this server the default is the AMD GPU). On lavapipe
+alone the game also aborts in its teardown after the quit, a separate open bug (notes/bugs.md, LP1). That abort is reported
+`KNOWN` and not counted, but only when everything matches it: lavapipe, after the logged quit, a glibc heap error, the crash
+stack in the SDK's Vulkan backend, and none of I1's signs (`bad_alloc`, `out of memory`, `terminate`).
 
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
 running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a,70:lt/240"` presses pad
