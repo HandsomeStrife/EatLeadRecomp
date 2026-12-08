@@ -1192,7 +1192,7 @@ boxes.
   - `StartInstall` now only asks for fresh numbers. `Tick` starts the copy once the background check for that target is in, or drops the
     press when the check shows a problem.
   - Changing the target or the choice meanwhile cancels the press.
-- **Tests:** 111 launcher tests in all. The new ones:
+- **Tests:** 112 launcher tests in all. The new ones:
   - the runtime reading `prepared.toml`;
   - stale on each input, the backend included;
   - Skip mid-commit;
