@@ -107,9 +107,36 @@ Small edits outside the new files:
   - Keyboard driving under lavapipe is unreliable on this box (load 50-80, a few frames per second, so presses fall
     between polls). Navigation and capture are therefore tested headless with autoplay.
 
+## The Options row (feature/settings-options-row)
+- **Where:** "PC Settings" is the last row of the game's Options (`DG_Options`). The main menu and the pause menu
+  both show that one dialog, so one `.gam` patch serves both.
+- **How it is built:** `eatlead_quit_data.cpp` `PatchOptions` clones Controller Layout, the only button row.
+  - **Behaviour:** the clone keeps the row's look, focus handlers and select sound. Its A handler's 1.9 MB inline
+    evaluation (the controller picture) becomes the pause Options row's `ShowDialog(DG_Options)`, 0x1BC bytes.
+  - **Handle and counts:** new slot 28 (`0x5177001C`). The slot count goes 28 → 29, `Group_Main` 10 → 11 rows, and
+    the instance size +4 KB (0x9384 → 0xA384).
+  - **Links:** Controller Layout's next and the scroll list's bottom filler's previous now point at the new row.
+  - **Label:** `DG_MainMenu` table entry 14, in 5 languages.
+  - **Version:** patch version eatlead-quit-8. The output is byte-identical to the Python reference (7 files, and the
+    6 of the no-quit variant), and `quit_outputs.sha256` is updated.
+- **At run time:** the menu data records the row's op while it loads. `eatlead_dialog_ops` listeners can now consume
+  an op; `eatlead_settings_menu` consumes that ShowDialog and opens the panel, so the game shows nothing and Options
+  stays up with the row focused. Quit and the glyphs never consume.
+- **`eatlead_quit.menu_items=false`:** the data is still served, with PC Settings only. That is the "-noquit"
+  variant, with the front-end map served from the disc. The menu that turns the quit rows off therefore stays
+  reachable.
+- **Checked:**
+  - **Headless:** O (main menu > Options > 8 × Down > A: the panel opens, one `DG_Options` show besides ours, B back
+    to Options); P (the same from the pause menu in a level); N (quit items off: no quit rows, no patched map, the
+    row still opens the panel).
+  - **Lavapipe:** the list scrolls to Gamma / Controller Layout / PC Settings inside the frame, with the game's
+    "Adjust / Select" footer. PC Settings takes the bright focus plate, and the panel opens over Options.
+- **Retail rows below the new one:** Quit suite C navigated to Controller Layout with 8 × Down, relying on the list
+  stopping at the last row. It now uses 7.
+- **Title defaults:** `gpu.xenos.precompile_hold_title` (added to `kTitleSettingDefaults` in the PR #16 merge) has
+  no row, so the menu neither shows nor resets it.
+
 ## Open
-- The Options row (after PR #4): clone Controller Layout's row in `DG_Options`, recognise its ShowDialog op, and let
-  a dialog-op listener consume it (`dialog_ops` listeners need a "consumed" result). Check `NumItems`.
-- A D3D12 look at the panel on the PC: font size, plates, the French and German lengths.
+- A D3D12 look at the panel and at the Options row on the PC (the session was locked at every attempt).
 - Translations: a native speaker's check.
 - `eatlead_kbm.prompt_font` (a file path) is not in the menu.

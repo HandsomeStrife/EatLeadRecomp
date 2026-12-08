@@ -7,7 +7,8 @@
 #   M  main menu Quit Game, YES: exit 0        N  ... NO: keeps running       K  ... B: keeps running
 #   P  pause Quit to Desktop, YES: exit 0      Q  ... NO: keeps running
 #   U  the pause menu's own Quit, YES: back to the main menu, no quit
-#   C  pause > Options > Controller Layout still reaches the glyphs' dialog listener
+#   C  pause > Options > Controller Layout (7 down from the top; PC Settings is the row after it)
+#      still reaches the glyphs' dialog listener
 #   H  the 7 served files match quit_outputs.sha256
 #   F  a second start reuses the written files (no reading or patching)
 set -u
@@ -64,7 +65,7 @@ for t in ${*:-D E M N K P Q U C H F}; do case $t in
      n=$(grep -cE "eatlead: loading maps.ce314ea5f3f1f99e" "$out/U/all.log")
      if [ "$n" -ge 2 ]; then pass U "it goes back to the main menu (front end loads $n)"; else
        fail U "it goes back to the main menu (front end loads $n)"; fi ;;
-  C) "$here/run_game.sh" C 85 "--eatlead_debug.pad_script=$LEVEL,34:start,38:a,43:down,45:down,47:down,49:down,51:down,53:down,55:down,57:down,60:a,66:b" \
+  C) "$here/run_game.sh" C 85 "--eatlead_debug.pad_script=$LEVEL,34:start,38:a,43:down,45:down,47:down,49:down,51:down,53:down,55:down,60:a,66:b" \
        --eatlead_kbm.debug_log=true
      check "the Controller Layout show reaches the glyphs" C has "eatlead_glyphs: show op .*ControllerLayout"
      check "no crash" C lacks "crash report" ;;
