@@ -41,15 +41,22 @@ class DeviceSwitch {
  public:
   static constexpr int64_t kHysteresisMs = 250;
 
+  // The device used last takes over once the other has been quiet for kHysteresisMs. Input inside
+  // that window is remembered, not dropped: a key pressed just after a pad press switches to the
+  // keyboard 250 ms after the pad went quiet (Settle), not only at the next key.
   void OnKbmInput(int64_t now_ms) {
     last_kbm_ms_ = now_ms;
-    if (!kbm_ && now_ms - last_pad_ms_ >= kHysteresisMs) {
-      kbm_ = true;
-    }
+    Settle(now_ms);
   }
   void OnPadInput(int64_t now_ms) {
     last_pad_ms_ = now_ms;
-    if (kbm_ && now_ms - last_kbm_ms_ >= kHysteresisMs) {
+    Settle(now_ms);
+  }
+  // Every frame, so a switch held back by the hysteresis happens when it runs out.
+  void Settle(int64_t now_ms) {
+    if (!kbm_ && last_kbm_ms_ > last_pad_ms_ && now_ms - last_pad_ms_ >= kHysteresisMs) {
+      kbm_ = true;
+    } else if (kbm_ && last_pad_ms_ > last_kbm_ms_ && now_ms - last_kbm_ms_ >= kHysteresisMs) {
       kbm_ = false;
     }
   }

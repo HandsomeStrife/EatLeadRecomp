@@ -739,6 +739,7 @@ void BuildFrame(u8* base, u32 ticks) {
   }
   {
     std::lock_guard lock(g_switch_mutex);
+    g_switch.Settle(NowMs());
     frame.kbm_active = usable && g_switch.IsKbm(mode);
   }
   g_kbm_active.store(frame.kbm_active, std::memory_order_relaxed);
@@ -982,6 +983,7 @@ KbmSettings& Settings() {
 
 bool PromptsWantKbm() {
   std::lock_guard lock(g_switch_mutex);
+  g_switch.Settle(NowMs());
   return g_switch.IsKbm(CurrentMode());
 }
 
