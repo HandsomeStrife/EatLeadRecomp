@@ -114,6 +114,58 @@ fps = 60
      Do not skip MSAA draws: that could disable the fix on the very labels it exists for.
 6. **Release** the lock and close the game. Record the result here and in review-sdk.md D4.
 
+### MSAA edge check: result (2026-12-08, Dan's PC): **pass, no change needed**
+**1. The game never draws a biased decal into an MSAA target.**
+- The stored RTV pipeline lists record each pipeline's host MSAA sample count, depth function, bias and pixel shader modification. I decoded them
+  (`PipelineStoredDescription`, 72 bytes, MSVC layout: every bit-field enum is `u32`) from four caches on the PC: the shared list, `rtvfix-1x`,
+  `rtvfix-2x` and `skipcheck`. Each holds 3600-3620 pipelines.
+- **Polygon-offset pipelines:** 41-47 of them (25-26 pixel shaders), **all 1x**. Every one is `GEQUAL`, with depth write off and the
+  fixed-function bias zeroed, exactly as the patch intends. That check also confirms the decoding.
+- **MSAA pipelines in the whole game:** 4, all 4x and all without a bias: `ALWAYS` depth fills with depth write on, three of them with no pixel
+  shader. Every pipeline with a guest bias is 1x.
+- **So the risk can't happen.** On a 1-sample target the pixel-rate `SV_Depth` is the one sample's depth, at the pixel centre, which is exactly what
+  per-sample evaluation gives. The game's deferred shaders reference `veMSAASampleOffset`. Whatever those shaders do with it, none of their
+  pipelines is a biased draw on a host MSAA target.
+- **Coverage:** these caches hold what Dan and the workers have played: the front end and level 1 in several places. A later level could add an
+  MSAA decal pipeline, so re-run the decoder (below) on the shipped pipeline list before release.
+
+**2. Close-up captures confirm it (1x, frame captured by the autoplay harness from the game's own output).**
+- **Setup:**
+  - Launcher: `tmp\launch-d4.ps1` through the `matt-hazard-d4` task. It takes the lock and closes the game.
+  - Game: a snapshot of the depth-bias + autoplay build, `D:\matt-hazard\wt-d4`.
+  - Save: `run\user-d4`, a copy of the autoplay saves.
+  - Each run gets its own seeded cache root.
+- **Location:** not the TOFU shelf, which needs a route through combat that a blind script couldn't find in three tries. Instead, the crates at the
+  start of level 1's alley, a few steps in. Their biohazard symbols and "FRAGGIE" labels are biased decals: with the fix off, half of the right
+  crate's symbol vanishes, and the label breaks up. The camera looks at them straight on, then down at a grazing angle onto the crate top, then
+  turned.
+- **Runs:**
+  - `crates-fix`: RTV with the fix.
+  - `crates-off`: RTV without the fix.
+  - `crates-rov`: ROV (per-sample depth), the reference.
+  - Same script for each. 0 autoplay failures.
+- **Pixel difference against ROV in the label regions** (mean grey level, and pixels off by more than 48):
+
+  | Region | fix vs ROV | off vs ROV |
+  |-|-|-|
+  | Left biohazard (straight on) | 0.1, 0 | 0.1, 0 |
+  | Right biohazard (straight on) | 0.1, 0 | 1.9, 0 (half the symbol missing) |
+  | "FRAGGIE" label (grazing) | 0.3, 9 | **23.2, 5678** |
+  | Biohazard pair (grazing) | 0.1, 0 | 5.7, 0 |
+
+  - At 200-400% zoom, the fix's label outlines and the seams between their triangles match ROV, with no speckle or broken edge pixels.
+  - The 9 pixels on the grazing label are the same order as two captures of the fix 0.3 s apart (90 pixels: animation and lighting).
+  - A turned view (`c1`) differs by a one-pixel camera offset over the whole crop, edges and floor grain alike. That's timing, not decals.
+  - The captures stay in the session scratchpad (game content).
+- **Not run:** 2x captures. The pipeline list says the 2x run's decal pipelines are 1x too, and the harness captures the guest frontbuffer at
+  1280x720 anyway.
+
+**Follow-up:** none needed for the shipping defaults. If a future level adds an MSAA decal pipeline, the fix is the one in step 5 (sample-rate
+shading for the three polygon-offset modes when `msaa_samples != 1`). The decoder is a 20-line Python script. Each 72-byte record follows a
+12-byte header:
+- `pixel_shader_modification` is the u64 at byte 32, and its bits 46-48 are the depth-stencil mode (4-6 = polygon offset).
+- The u32 at byte 48 holds host MSAA in bits 11-12 (samples = 1 << value) and the depth function in bits 14-16.
+
 ## Verified on Linux (headless)
 The D3D12 backend can't run or even build on Linux: the Linux game uses Vulkan, and the DXBC translator is compiled only into the D3D12 module.
 **So "pipelines are built" and "the modification is applied to the biased draws" can only be shown on Windows.** Here is everything short of that.
