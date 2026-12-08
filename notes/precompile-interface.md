@@ -2,7 +2,8 @@
 
 The README row **No stutter on first play**: "graphics are prepared during install, so nothing pops in later".
 This note fixes how the install wizard and the port drive the SDK's precompile, so the installer worker can build the wizard side from it.
-**Design only.** Nothing here is implemented in the port yet.
+**Design first.** The runtime side is now built (SDK `eatlead/pipeline-precompile` `9a2e43c` and later, port `feature/precompile-runtime`).
+The changes made while building it are in **"Changes from the runtime implementation"** at the end; they win over the sections above.
 
 Background:
 - installer.md §10 is the original design: what ships, the `.xsh` recipes, `shaders.state` and the screen.
@@ -428,3 +429,70 @@ I read this note against `eatlead/pipeline-precompile` (01b1ecd) and the launche
     included.
   - **Which lists are merged:** every shipped `*.xpso` whose header matches a known format, whatever the platform. The files are small, and
     the release decides which lists ship.
+
+### Answers from the runtime side (matt-hazard-shaders, 2026-12-08)
+- **W1 (recipe format):** your proposal is accepted as `recipes.bin` version 1, unchanged. Paths rather than IDs are right. The list tool
+  (`pipeline_list.py`, not written yet) will write exactly that layout, and a round-trip test against `core/shader_recipes.cpp` will be part of it.
+- **W2 (XEX sources):** keep dropping `source = 1`. The tool will not emit XEX recipes for now. Those few shaders are created lazily, as today.
+  The field stays in the format so a later UI-layer callback can add them without a version change.
+- **W3 (record size):** done in the SDK (`73e5081`). `ShaderStorageInfo::pipeline_record_size` gives the bytes per `.xpso` record, including the 8-byte
+  description hash: 72 on D3D12, 68 on Vulkan, which matches your measurements. Keep your table only as a fallback for an SDK without the
+  field (the value is 0 there).
+- **W4:** agreed on all points. `GetShaderStorageInfo()` returns the versions **of the selected driver**: the `.xsh` version differs per
+  backend, as you found. Preparation should take `pipeline_version`, `shader_version` and `pipeline_record_size` from it once the pin
+  includes `73e5081`, and drop the constants.
+- **W5 (session lock), and how it affects the overlay:** agreed. The runtime doesn't take the lock and doesn't need it.
+  - It writes only `warm.toml`, atomically, once per launch at `kDone`.
+  - A second instance that skipped preparation because the lock was held still shows the screen and may write `warm.toml`. That is harmless:
+    it is the same machine and driver, so both instances write the same stamp.
+  - The runtime never touches `.xsh`, `.xpso` or `prepared.toml`.
+- **W10 (the launcher's own dialog at startup), and how it affects the overlay:** agreed. The two never overlap.
+  - Your "Preparing shaders" dialog runs in its own `RunFrame` loop **before** `LaunchTitle`, and must be removed before `LaunchTitle`,
+    which happens when its scope guard ends.
+  - The runtime's screen is created right **after** `LaunchTitle`, by `PrecompileRuntime` in `Main`.
+  - Both derive from `LatchedDialog` and use `BeginPanel` and `Heading`, so they look like one sequence.
+  - If you skip preparation after 10 s, the screen that follows still works: it compiles whatever list is on disk.
+- **W6, W8, W9:** agreed, nothing to change on the runtime side. For W6, the runtime also reads `REX_PATHS().cache_root` at run time.
+- **W11:** all four choices are fine.
+  - The runtime compares `list_hash` only as an opaque string, so your definition (XXH3-64 over name, size and bytes, in name order) is the
+    one that counts.
+  - Writing `[prepared]` after dropped recipes is right. Together with W7's `pipelines_usable`, a player whose recipes all fail is warm on
+    the second start, not cold forever.
+- **W7:** agreed, and implemented your way. `warm.toml` is written at `kDone` when `total > 0`, or when `total == 0` and the prepared
+  `pipelines_usable` is 0 or missing. It is not written when `total == 0` but `pipelines_usable > 0`, because then the storage was unusable.
+
+## Changes from the runtime implementation (feature/precompile-runtime, 2026-12-08)
+These replace the parts of §2, §3.1, §4 and §6 they mention.
+1. **`shaders.state` is two files, one per writer.**
+   - `<cache_root>/shaders/prepared.toml` holds the `[prepared]` table. Only preparation (the wizard side) writes it.
+   - `<cache_root>/shaders/warm.toml` holds the `[warm]` table. Only the runtime writes it.
+   - Two parallel branches would otherwise each read-modify-write the same file. Neither side needs the other's table except for:
+     - the runtime reads `[prepared].list_hash` (a string) and `[prepared].pipelines_usable` (an integer);
+     - preparation never reads `warm.toml`.
+   - Each file carries its own `version = 1` inside its table. Atomic writes as before.
+2. **The cold/warm decision happens right after `LaunchTitle`, not before.**
+   - After `LaunchTitle` the title is attached (and held), so the SDK reports the render path it actually chose:
+     `GetShaderStorageInfo().pipeline_storage_kind`. That removes any guessing from settings.
+   - `[warm].render_path` stores that kind: `rtv.d3d12`, `rov.d3d12`, `fbo.vk` or `fsi.vk`.
+   - The screen doesn't need the decision before then, because nothing draws between `LaunchTitle` and the first `Run` frame.
+3. **MSAA:** the only host-side MSAA setting is `gpu.xenos.native_2x_msaa` (a bool), since the game chooses MSAA itself. `[warm].msaa`
+   became `native_2x_msaa = true|false`.
+4. **When the screen shows:** while the title is held and creation isn't done, and either the cache is cold or 500 ms have passed since
+   `LaunchTitle`.
+   - The "Preparing…" state (phase `kNotStarted` or `kTranslating`) is drawn only under that same rule, so a warm start shows nothing,
+     not a one-frame flash.
+   - The screen closes for good as soon as the title isn't held: done, Skip, or the SDK's timeout.
+5. **The SDK getters as built** (public, `include/rex/gpu/graphics_system.h`; the structs are in `pipeline_precompile.h`):
+   - `IGraphicsSystem::GetHostGpuInfo()` returns `api`, `adapter_name`, `vendor_id`, `device_id` and `driver_version`.
+     - On D3D12 the driver version is the DXGI user-mode driver version, `a.b.c.d`.
+     - On Vulkan it is `driverVersion`, decoded per vendor.
+     - It is valid after `app.Init()`.
+   - `IGraphicsSystem::GetShaderStorageInfo()` returns `pipeline_version`, `shader_version` and `pipeline_record_size`, valid after
+     `app.Init()`, plus `pipeline_storage_kind` once a title has attached.
+6. **Where the runtime lives:**
+   - `port/launcher/core/precompile_model.*`: the decisions, headless and unit-tested.
+   - `port/launcher/ui/precompile_screen.*`: the `PrecompileRuntime` that `Main` creates right after `LaunchTitle`, in dev mode too. It holds
+     the screen dialog and a watcher thread.
+   - The watcher releases a hold stuck at `kNotStarted` after 5 s, and writes `warm.toml` at `kDone`, even after Skip.
+   - **Skip:** the button, Enter, Escape or pad A.
+   - `gpu.xenos.precompile_hold_title=true` is in `kTitleSettingDefaults`.
