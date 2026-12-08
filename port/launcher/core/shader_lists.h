@@ -39,8 +39,8 @@ std::expected<size_t, std::string> ReadShaderStorage(std::span<const uint8_t> by
 
 /**
  * Where each shader lies in the game files: byte for byte, or (vertex shaders) with a few dwords
- * patched, recorded as XOR deltas. Only a candidate whose first four dwords match and that differs
- * in at most half its dwords is taken, and every recipe is rebuilt and hash-checked before it is
+ * patched, recorded as XOR deltas. Only a candidate whose first four dwords match and whose deltas
+ * RecipeDeltaProblem accepts is taken, and every recipe is rebuilt and hash-checked before it is
  * returned. XEX images are not searched (the launcher can't read them, W2).
  */
 struct RecipeSearch {
@@ -81,8 +81,17 @@ ShippedListsBuild BuildShippedLists(const std::vector<fs::path>& cache_files, Ga
  * - Each list has a known format at the version the port expects, every record verifies and the
  *   file is exactly its records; recipes.bin reads back byte for byte; every listed pipeline's
  *   shaders have a recipe.
- * - With `game`: every recipe rebuilds and hash-checks, and no staged file contains a 32-byte run
- *   of any rebuilt shader's microcode.
+ * - recipes.bin's deltas are within RecipeDeltaProblem's limits (ParseRecipes), and every recipe is
+ *   for a shader a shipped pipeline uses.
+ * - With `game`: every recipe rebuilds and hash-checks, no recipe lies over a run of zeros (where its
+ *   deltas would be the microcode itself), and no staged file contains a 32-byte run of any rebuilt
+ *   shader's microcode.
+ *
+ * The limit (review RS3): the microcode scan knows only the shaders the recipes rebuild. Microcode of
+ * a shader without a recipe (one the generator couldn't place) in a staged file isn't found. Today
+ * that is covered by refusing any .xsh and allowing nothing in data/shaders but the lists and
+ * recipes.bin, each read back byte for byte. Anything else derived from the game that is ever staged
+ * needs its own check here, or a scan against the generator's input .xsh files.
  */
 std::vector<std::string> AuditShippedShaders(const fs::path& stage, GameSource* game);
 

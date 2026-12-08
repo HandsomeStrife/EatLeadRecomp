@@ -15,8 +15,17 @@ screen then has the driver compile every listed pipeline before the game starts 
 offset, a size, and for vertex shaders the XOR of the few dwords the game patches at load). **Never** shader microcode (`.xsh`):
 these files hold none, and the release audit proves it.
 - `audit-stage --game` reads every file back exactly.
+- It refuses deltas that could carry microcode (review RS1). Over a run of zeros a delta *is* the microcode dword, so it refuses:
+  - deltas on a pixel shader;
+  - more than 32 deltas in a recipe, or deltas in more than a quarter of its dwords (today's maximum is 20, or 22%);
+  - a recipe for a shader no shipped pipeline uses;
+  - a recipe that points at a run of zeros.
+  The first two are in `ParseRecipes`, so the wizard refuses such a file too, and the generator never writes one.
 - It rebuilds each recipe from the disc and refuses any staged file that contains a 32-byte run of any of those shaders.
 - It refuses any `.xsh`.
+- **Its limit (review RS3):** the scan only knows the shaders the recipes rebuild. Microcode of a shader the generator couldn't place
+  wouldn't be found in a staged file. Today nothing else can carry it: `.xsh` files are refused, and `data/shaders` may hold only the
+  lists and `recipes.bin`. Anything else derived from the game that is ever staged needs its own check (`AuditShippedShaders`).
 
 ## Regenerating
 After a play-test round (more coverage), or when the SDK's pipeline storage version changes. `release.ps1` stops on a version

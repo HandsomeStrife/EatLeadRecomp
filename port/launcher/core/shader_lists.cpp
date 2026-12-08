@@ -51,21 +51,31 @@ void ApplyDeltas(std::vector<uint8_t>& ucode, const ShaderRecipe& recipe) {
   }
 }
 
-/** Reads and rebuilds one recipe from the game, exactly as RebuildShaderFile does; empty on failure. */
-std::vector<uint8_t> Rebuild(const ShaderRecipe& recipe, GameSource& game) {
+/** The bytes a recipe points at in the game files, before its deltas; empty when they can't be read. */
+std::vector<uint8_t> ReadRecipeRun(const ShaderRecipe& recipe, GameSource& game) {
   const SourceFile* file = recipe.source == ShaderRecipe::Source::kDiscFile ? game.Find(recipe.path) : nullptr;
   const uint64_t size = uint64_t(recipe.dword_count) * 4;
   if (!file || recipe.dword_count == 0 || recipe.byte_offset > file->size || size > file->size - recipe.byte_offset) {
     return {};
   }
-  std::vector<uint8_t> ucode(size);
-  if (!game.Read(*file, recipe.byte_offset, ucode.data(), ucode.size())) return {};
+  std::vector<uint8_t> run(size);
+  if (!game.Read(*file, recipe.byte_offset, run.data(), run.size())) return {};
+  return run;
+}
+
+/** Rebuilds one recipe from its run, exactly as RebuildShaderFile does; empty on failure. */
+std::vector<uint8_t> Rebuild(const ShaderRecipe& recipe, std::vector<uint8_t> ucode) {
+  if (ucode.empty()) return {};
   for (const auto& [dword, value] : recipe.xor_deltas) {
     if (dword >= recipe.dword_count) return {};
   }
   ApplyDeltas(ucode, recipe);
   if (HashXxh3_64(ucode) != recipe.ucode_hash) return {};
   return ucode;
+}
+
+std::vector<uint8_t> Rebuild(const ShaderRecipe& recipe, GameSource& game) {
+  return Rebuild(recipe, ReadRecipeRun(recipe, game));
 }
 
 /** A cheap first test of an 8-byte key before the map lookup. */
@@ -152,17 +162,20 @@ RecipeSearch FindShaderRecipes(const std::map<uint64_t, StoredShader>& shaders, 
             const uint32_t stored = Le32(shader.ucode.data() + d * 4);
             if (disc != stored) deltas.emplace_back(uint32_t(d), disc ^ stored);
           }
-          if (!deltas.empty() && (shader.type != 0 || deltas.size() > dwords / 2)) continue;
+          ShaderRecipe recipe;
+          recipe.ucode_hash = hash;
+          recipe.type = shader.type;
+          recipe.source = ShaderRecipe::Source::kDiscFile;
+          recipe.dword_count = uint32_t(dwords);
+          recipe.path = file.path;
+          recipe.byte_offset = start + pos;
+          recipe.xor_deltas = std::move(deltas);
+          // The same limits ParseRecipes enforces, so the audit never meets a recipe made here.
+          if (!RecipeDeltaProblem(recipe).empty()) continue;
           Best& current = best[hash];
-          if (deltas.size() >= current.diffs) continue;
-          current.diffs = deltas.size();
-          current.recipe.ucode_hash = hash;
-          current.recipe.type = shader.type;
-          current.recipe.source = ShaderRecipe::Source::kDiscFile;
-          current.recipe.dword_count = uint32_t(dwords);
-          current.recipe.path = file.path;
-          current.recipe.byte_offset = start + pos;
-          current.recipe.xor_deltas = std::move(deltas);
+          if (recipe.xor_deltas.size() >= current.diffs) continue;
+          current.diffs = recipe.xor_deltas.size();
+          current.recipe = std::move(recipe);
         }
       }
       if (start + kChunk >= file.size) break;
@@ -341,6 +354,20 @@ std::vector<std::string> AuditShippedShaders(const fs::path& stage, GameSource* 
     }
   }
   if (uncovered) problems.push_back(std::format("data/shaders: {} pipelines name a shader with no recipe", uncovered));
+  // A recipe no shipped pipeline uses has no reason to ship; it could only carry something else.
+  std::set<uint64_t> used;
+  for (const PipelineList& list : lists) {
+    for (const PipelineRecord& record : list.records) {
+      used.insert(record.VertexShader());
+      if (record.PixelShader() != 0) used.insert(record.PixelShader());
+    }
+  }
+  for (const ShaderRecipe& recipe : recipes) {
+    if (!used.contains(recipe.ucode_hash)) {
+      problems.push_back(std::format("data/shaders/recipes.bin: shader {} is used by no shipped pipeline",
+                                     Hex(recipe.ucode_hash)));
+    }
+  }
 
   if (!game) return problems;
   // Every 32-byte run of every shader, at dword steps, skipping runs of fewer than 4 distinct dwords
@@ -351,7 +378,14 @@ std::vector<std::string> AuditShippedShaders(const fs::path& stage, GameSource* 
   std::vector<std::vector<uint8_t>> ucodes;
   ucodes.reserve(recipes.size());
   for (const ShaderRecipe& recipe : recipes) {
-    std::vector<uint8_t> ucode = Rebuild(recipe, *game);
+    std::vector<uint8_t> run = ReadRecipeRun(recipe, *game);
+    if (!run.empty() && std::ranges::all_of(run, [](uint8_t b) { return b == 0; })) {
+      // Over zeros, the deltas are the shader's microcode itself.
+      problems.push_back(std::format("data/shaders/recipes.bin: shader {} lies over a run of zeros",
+                                     Hex(recipe.ucode_hash)));
+      continue;
+    }
+    std::vector<uint8_t> ucode = Rebuild(recipe, std::move(run));
     if (ucode.empty()) {
       problems.push_back(std::format("data/shaders/recipes.bin: shader {} doesn't rebuild from the game files",
                                      Hex(recipe.ucode_hash)));

@@ -4,6 +4,7 @@
 #include "test.h"
 
 #include <cstring>
+#include <format>
 #include <map>
 #include <set>
 
@@ -72,6 +73,7 @@ struct World {
   std::vector<uint8_t> ps;          // byte for byte at an odd offset
   std::vector<uint8_t> vs;          // the file's bytes with two fetch dwords patched
   std::vector<uint8_t> vs_far;      // patched in more than half its dwords: not taken
+  std::vector<uint8_t> vs_many;     // patched in 11 of 40 dwords, over a quarter: not taken
   std::vector<uint8_t> ps_patched;  // a pixel shader that differs: pixel shaders are never patched
   std::vector<uint8_t> nowhere = test::Pattern(64, 99);
   std::vector<uint8_t> in_xex;      // only in default.xex, which isn't searched
@@ -79,6 +81,7 @@ struct World {
   explicit World(const std::string& name) : root(test::TempDir(name)) {
     test::FileMap files = test::FakeGame();
     for (const auto& [path, data] : files) test::WriteBytes(root / "game" / path, data);
+    test::WriteBytes(root / "game" / "Maps/Z.map", std::vector<uint8_t>(4096, 0));  // padding, as real files have
     auto source = FolderSource::Open(root / "game");
     CHECK(source.has_value());
     game = std::move(*source);
@@ -88,6 +91,8 @@ struct World {
     vs[14 * 4 + 2] ^= 0x01;
     vs_far.assign(map.begin() + 4000, map.begin() + 4000 + 40);
     for (size_t d = 4; d < 10; ++d) vs_far[d * 4] ^= 0xFF;
+    vs_many.assign(map.begin() + 5000, map.begin() + 5000 + 160);
+    for (size_t d = 4; d < 15; ++d) vs_many[d * 4] ^= 0xFF;
     ps_patched.assign(map.begin() + 6000, map.begin() + 6000 + 80);
     ps_patched[10 * 4] ^= 0x01;
     const std::vector<uint8_t>& xex = files.at("default.xex");
@@ -97,7 +102,7 @@ struct World {
   std::map<uint64_t, StoredShader> Shaders() const {
     std::map<uint64_t, StoredShader> out;
     for (const auto& [type, ucode] : std::vector<std::pair<uint8_t, std::vector<uint8_t>>>{
-             {1, ps}, {0, vs}, {0, vs_far}, {1, ps_patched}, {1, nowhere}, {1, in_xex}}) {
+             {1, ps}, {0, vs}, {0, vs_far}, {0, vs_many}, {1, ps_patched}, {1, nowhere}, {1, in_xex}}) {
       out[Hash(ucode)] = {type, ucode};
     }
     return out;
@@ -131,6 +136,42 @@ struct World {
   }
 };
 
+/**
+ * A recipe saying `ucode` lies in `file` (at `path`) at `offset`: every dword that differs becomes a
+ * delta, as a forger or a broken generator would write it.
+ */
+ShaderRecipe Claim(const std::vector<uint8_t>& file, const std::string& path, size_t offset, uint8_t type,
+                   const std::vector<uint8_t>& ucode) {
+  ShaderRecipe recipe;
+  recipe.ucode_hash = HashXxh3_64(ucode);
+  recipe.type = type;
+  recipe.dword_count = uint32_t(ucode.size() / 4);
+  recipe.path = path;
+  recipe.byte_offset = offset;
+  for (size_t d = 0; d < ucode.size() / 4; ++d) {
+    uint32_t a, b;
+    std::memcpy(&a, file.data() + offset + d * 4, 4);
+    std::memcpy(&b, ucode.data() + d * 4, 4);
+    if (a != b) recipe.xor_deltas.emplace_back(uint32_t(d), a ^ b);
+  }
+  return recipe;
+}
+
+/** `dwords` dwords of Maps/A.map at `offset`, with the dwords from 4 on in `patched` flipped. */
+std::vector<uint8_t> Patched(const World& w, size_t offset, size_t dwords, size_t patched) {
+  std::vector<uint8_t> ucode(w.map.begin() + offset, w.map.begin() + offset + dwords * 4);
+  for (size_t d = 4; d < 4 + patched; ++d) ucode[d * 4] ^= 0xA5;
+  return ucode;
+}
+
+bool Parses(const ShaderRecipe& recipe) { return ParseRecipes(SerializeRecipes({recipe})).has_value(); }
+
+/** Why ParseRecipes refuses a file holding just this recipe, or empty. */
+std::string Refusal(const ShaderRecipe& recipe) {
+  const auto parsed = ParseRecipes(SerializeRecipes({recipe}));
+  return parsed ? std::string() : parsed.error();
+}
+
 bool Has(const std::vector<std::string>& problems, const std::string& text) {
   for (const std::string& p : problems) {
     if (p.find(text) != std::string::npos) return true;
@@ -162,9 +203,9 @@ TEST(shader_recipes_are_found_exact_or_with_vertex_fetch_patches) {
   const ShaderRecipe& vs = by_hash.at(Hash(w.vs));
   CHECK(vs.byte_offset == 2000 && vs.type == 0 && vs.xor_deltas.size() == 2);
   CHECK(vs.xor_deltas[0].first == 13 && vs.xor_deltas[1].first == 14);
-  // Too many patches, a patched pixel shader, nowhere, and only in the XEX: no recipe.
+  // Too many patches (over half, and over a quarter), a patched pixel shader, nowhere, and only in the XEX: no recipe.
   const std::set<uint64_t> missing(search.not_found.begin(), search.not_found.end());
-  CHECK(missing == std::set<uint64_t>({Hash(w.vs_far), Hash(w.ps_patched), Hash(w.nowhere), Hash(w.in_xex)}));
+  CHECK(missing == std::set<uint64_t>({Hash(w.vs_far), Hash(w.vs_many), Hash(w.ps_patched), Hash(w.nowhere), Hash(w.in_xex)}));
   // What the wizard does with them gives back the very shaders.
   const fs::path xsh = w.root / "rebuilt" / "445007EB.xsh";
   const ShaderRebuildResult rebuilt = RebuildShaderFile(search.recipes, w.game.get(), xsh, ShaderBackend::kD3D12);
@@ -255,4 +296,71 @@ TEST(shader_audit_refuses_microcode_and_bad_lists) {
   problems = AuditShippedShaders(s2, nullptr);
   CHECK(Has(problems, "no pipeline list") && Has(problems, "no recipes.bin"));
   (void)kDxro;
+}
+
+// Review RS1: microcode stored as deltas -----------------------------------------------------------
+
+TEST(shader_recipes_carry_only_a_few_vertex_fetch_deltas) {
+  World w("lists_delta_limits");
+  const std::string a = "Maps/A.map";
+  // A quarter of the dwords is the limit (the shipped recipes reach 22%).
+  CHECK(Parses(Claim(w.map, a, 2000, 0, Patched(w, 2000, 40, 10))));
+  const ShaderRecipe over_quarter = Claim(w.map, a, 2000, 0, Patched(w, 2000, 40, 11));
+  CHECK(Refusal(over_quarter).find("more than a quarter") != std::string::npos);
+  // At most 32, however long the shader.
+  CHECK(Parses(Claim(w.map, a, 1000, 0, Patched(w, 1000, 200, 32))));
+  const ShaderRecipe over_count = Claim(w.map, a, 1000, 0, Patched(w, 1000, 200, 33));
+  CHECK(Refusal(over_count).find("33 deltas, more than 32") != std::string::npos);
+  // None on a pixel shader, not even one.
+  CHECK(Parses(Claim(w.map, a, 3000, 1, Patched(w, 3000, 40, 0))));
+  const ShaderRecipe pixel = Claim(w.map, a, 3000, 1, Patched(w, 3000, 40, 1));
+  CHECK(Refusal(pixel).find("pixel shader") != std::string::npos);
+}
+
+TEST(shader_audit_refuses_microcode_stored_as_deltas) {
+  World w("lists_audit_forged");
+  const ShippedListsBuild build = BuildShippedLists(w.Cache(), *w.game);
+  const fs::path stage = w.Stage(build);
+  const fs::path dir = stage / "data" / "shaders";
+  const std::vector<uint8_t> list = test::ReadBytes(dir / "445007EB.rtv.d3d12.xpso");
+  const std::vector<uint8_t> recipes = test::ReadBytes(dir / "recipes.bin");
+  CHECK(AuditShippedShaders(stage, w.game.get()).empty());
+  const std::vector<uint8_t> zeros(4096, 0);
+  // Ships the build plus `extra` recipes, each named by a pipeline unless `listed` is false.
+  const auto ship = [&](const std::vector<ShaderRecipe>& extra, bool listed = true) {
+    std::vector<PipelineRecord> records = ParsePipelineList(list).records;
+    std::vector<ShaderRecipe> all = ParseRecipes(recipes).value_or(std::vector<ShaderRecipe>{});
+    for (const ShaderRecipe& recipe : extra) {
+      if (listed) records.push_back(Pipeline(Hash(w.vs), recipe.ucode_hash, uint32_t(100 + records.size())));
+      all.push_back(recipe);
+    }
+    test::WriteBytes(dir / "445007EB.rtv.d3d12.xpso", List(records, kDxrt, Version(kDxrt)));
+    test::WriteBytes(dir / "recipes.bin", SerializeRecipes(all));
+    return AuditShippedShaders(stage, w.game.get());
+  };
+
+  // The reviewer's forged file: a pixel shader claimed to lie over a run of zeros, every non-zero
+  // dword stored as a delta. Over zeros each delta is the microcode, and the rebuilt shader hashes
+  // right, so before RS1 the audit passed it.
+  const std::vector<uint8_t> secret = test::Pattern(111 * 4, 77);
+  const ShaderRecipe forged = Claim(zeros, "Maps/Z.map", 512, 1, secret);
+  CHECK(forged.xor_deltas.size() > 100);
+  CHECK(!Parses(forged));
+  std::vector<std::string> problems = ship({forged});
+  CHECK(Has(problems, "data/shaders/recipes.bin: recipe " + std::format("{:016x}", forged.ucode_hash)));
+  // The same, but within every delta limit (a mostly-zero shader): the zero run alone refuses it.
+  std::vector<uint8_t> sparse(160, 0);
+  for (size_t d = 0; d < 40; d += 4) std::copy_n(secret.begin() + d * 4, 4, sparse.begin() + d * 4);
+  const ShaderRecipe over_zeros = Claim(zeros, "Maps/Z.map", 512, 0, sparse);
+  CHECK(Parses(over_zeros) && over_zeros.xor_deltas.size() == 10);
+  CHECK(Has(ship({over_zeros}), "shader " + std::format("{:016x}", over_zeros.ucode_hash) + " lies over a run of zeros"));
+  CHECK(ship({over_zeros}).size() == 1);
+  // A recipe that rebuilds fine but no shipped pipeline uses: refused, with or without the game.
+  const ShaderRecipe unused = Claim(w.map, "Maps/A.map", 3000, 1, Patched(w, 3000, 40, 0));
+  problems = ship({unused}, false);
+  CHECK(problems.size() == 1 && Has(problems, std::format("shader {:016x} is used by no shipped pipeline",
+                                                          unused.ucode_hash)));
+  CHECK(Has(AuditShippedShaders(stage, nullptr), "used by no shipped pipeline"));
+  // The same recipe named by a pipeline is fine: each refusal above is for its own reason.
+  CHECK(ship({unused}).empty());
 }
