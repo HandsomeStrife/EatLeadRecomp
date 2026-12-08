@@ -51,6 +51,11 @@ class EatleadSettings final : public rex::SettingOwner {
   REX_SETTING(std::string, autoplay, "",
               "Test harness: path of an autoplay script to run at launch (empty: off)",
               rex::kLockedInGame);
+  // See notes/fov-subtitles.md.
+  REX_SETTING(i32, fov, 60,
+              "Field of view: the gameplay camera's horizontal FOV in degrees (60 is the original). "
+              "Zoom keeps its magnification; cutscenes and menus keep theirs",
+              rex::Range{50, 110});
 };
 
 EatleadSettings& Settings();

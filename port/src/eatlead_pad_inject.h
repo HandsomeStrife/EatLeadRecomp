@@ -13,8 +13,10 @@ class PadInjectSettings final : public rex::SettingOwner {
  public:
   PadInjectSettings() : SettingOwner("eatlead_debug") {}
 
-  // "seconds:button,..." counted from the first pad poll; buttons are a b x y start back lb rb up
-  // down left right. Drives the menus in the headless tests (port/tests/README.md).
+  // "seconds:button[/polls],..." counted from the first pad poll; buttons are a b x y start back
+  // lb rb up down left right, plus lt rt (triggers fully pressed) and ls_up/ls_down/ls_left/
+  // ls_right, rs_up/... (sticks fully pushed). A press lasts 2 polls unless
+  // "/polls" holds it longer. Drives the headless tests (port/tests/README.md).
   REX_SETTING(std::string, pad_script, "",
               "Debug: synthetic pad presses, e.g. \"3:start,6:a\" (seconds after the first poll)",
               rex::kDebugOnly);

@@ -66,7 +66,12 @@ Drives `port/tests/autoplay/prompts.txt` (main menu: a key, a pad press, a key).
 | R | A on G, forward on I | the sheet is drawn with the rebound keys and differs from K's |
 | O | `eatlead_kbm.prompt_icons=false` | the fetch constant is never changed, nothing is allocated |
 
+```
+port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
+```
+
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
-running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a"` presses pad
-buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`). The level path timings assume a fresh
+running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a,70:lt/240"` presses pad
+buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`); `lt`/`rt` are the triggers, `ls_up` and so on
+the sticks, and `/polls` holds a press. The level path timings assume a fresh
 user folder; `EATLEAD_SEED_USER` copies in an existing one.

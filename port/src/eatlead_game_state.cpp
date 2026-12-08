@@ -39,12 +39,13 @@ constexpr char kFrontEndMap[] = "maps\\ce314ea5f3f1f99e.map";
 
 constexpr auto kTickWindow = std::chrono::milliseconds(150);
 
+// Written on the guest main thread. Atomic: the FOV hook reads them from the camera update.
+std::atomic<bool> g_paused = false;
+std::atomic<Clock::time_point> g_last_gameplay_camera{};
 // Guest main thread.
-bool g_paused = false;
 Clock::time_point g_first_frame{};
 Clock::time_point g_last_world_tick{};
 Clock::time_point g_last_movie_frame{};
-Clock::time_point g_last_gameplay_camera{};
 u32 g_camera_writes = 0;  // debug: per-second count
 Clock::time_point g_camera_count_since{};
 // Written by the loader thread (file opens), read by the game thread.
@@ -91,7 +92,7 @@ bool WorldTicking() {
 }
 
 bool GameplayCameraActive() {
-  return Clock::now() - g_last_gameplay_camera < kTickWindow;
+  return Clock::now() - g_last_gameplay_camera.load() < kTickWindow;
 }
 
 bool MoviePlaying() {
@@ -188,10 +189,9 @@ REX_MIDASM_HOOK(EatleadStateWorldTick, (u32 paused)) {
   if (g_first_frame == Clock::time_point{}) {
     g_first_frame = now;
   }
-  const bool was_paused = g_paused;
-  g_paused = (paused & 0xFF) != 0;
-  if (g_paused != was_paused) {
-    Log(g_paused ? "paused" : "unpaused");
+  const bool now_paused = (paused & 0xFF) != 0;
+  if (g_paused.exchange(now_paused) != now_paused) {
+    Log(now_paused ? "paused" : "unpaused");
   }
   g_last_world_tick = now;
 
