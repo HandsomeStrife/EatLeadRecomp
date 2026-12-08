@@ -496,3 +496,52 @@ These replace the parts of §2, §3.1, §4 and §6 they mention.
    - The watcher releases a hold stuck at `kNotStarted` after 5 s, and writes `warm.toml` at `kDone`, even after Skip.
    - **Skip:** the button, Enter, Escape or pad A.
    - `gpu.xenos.precompile_hold_title=true` is in `kTitleSettingDefaults`.
+7. **The storage kind arrives a moment after `LaunchTitle`, not at it** (SDK `202ead1`).
+   - The SDK publishes `pipeline_storage_kind` through the precompile tracker when the stored list starts loading (`kTranslating`).
+   - The first version read it from the render-target cache, which the GPU thread creates. Right after `LaunchTitle` that was missing
+     in four of six Windows launches, and the read was a data race.
+   - The runtime's watcher thread now makes the cold/warm decision as soon as the kind appears, typically within tens of ms. Until then the
+     screen counts the launch as warm, so it only shows by the 0.5 s rule.
+8. **The screen never asks for exclusive input.** This works around an SDK deadlock, and is not a design choice.
+   - `InputSystem::GetState` on a guest thread holds the input lock while it waits for the UI thread (`RunOnUIThread` in
+     `GetDeviceRevision`).
+   - The UI thread's `SyncOverlayBlock` → `ReleaseUIBlock` takes the same lock.
+   - So an exclusive dialog that closes while the guest polls its first pad state freezes the game. That happened on 3 of 3 Windows cold
+     launches and about 2 of 12 Linux ones, and it was caught under gdb.
+   - The title is held while the screen shows, so there is nothing to block.
+   - **Any other exclusive overlay that opens or closes while the game polls input can hit the same deadlock.** Worth an SDK fix.
+9. **The hold-start race:** the SDK sets `title_held` only once its launch-gate thread waits. So "not held" closes the screen only after a
+   hold has been seen, or after 2 s.
+
+## Runtime test results (2026-12-08)
+- **Unit:** 12 `precompile_*` tests in `port/launcher/tests`, 91 launcher tests in all.
+  - **Mutation-checked:** dropping each reason, the 0.5 s safety net, closing on release, the hold-start grace, the stuck-hold release, and
+    both warm-write rules each turn a test red.
+  - The tracker's storage kind is checked too, by the SDK tracker checks in the scratchpad.
+- **Linux, Vulkan on RADV (headless Xvfb, 51-pipeline list):**
+  - first launch: screen with "First launch", then `warm.toml`;
+  - second launch: warm, no screen;
+  - edited driver version: "Graphics driver updated";
+  - debug Skip at 200 ms: the title starts, and `warm.toml` is written later;
+  - `store_shaders=false`: nothing;
+  - hold off: no screen, `warm.toml` written.
+  - After the fix: ten first launches and six under gdb, all running and quitting normally.
+- **Windows, D3D12, RTX 4070 SUPER, driver 32.0.15.9186 (under the PC lock, the game quits 15 s after the menu):**
+
+  | Run | Reason | Screen | Hold | Creation (3618) | Exit |
+  |-|-|-|-|-|-|
+  | rt-first (fresh cache, no `warm.toml`) | First launch | shown | 239 ms | 113 ms | 0 |
+  | rt-warm | warm | no | 236 ms | 111 ms | 0 |
+  | rt-driver (stamp edited) | Graphics driver updated | shown | 232 ms | 106 ms | 0 |
+  | rt-skip (debug Skip after 150 ms) | First launch | shown, skipped at 3519 of 3618 | 233 ms | 111 ms (finished in play) | 0 |
+  | rt-cold5x (scale 5x) | First launch | shown | 239 ms | 111 ms | 0 |
+  | rt-warm5x | warm | no | 237 ms | 109 ms | 0 |
+
+  - The getters report `rtv.d3d12`, storage version `20261127`, 72-byte records and shader version `20201219`.
+  - The driver version comes from DXGI.
+  - An earlier run whose creation took 756 ms was captured mid-screen: "First launch", the bar at 18 % then 66 %, "664 of 3618 · About
+    5 s left" and Skip, all drawn correctly over D3D12.
+  - **The driver's own cache was warm in every run**, even at 5x, so creation took about 110 ms. A truly cold driver compile (a clean NVIDIA
+    cache) is still unmeasured: clearing that cache is a system change.
+  - With a warm driver cache, a "cold" stamp shows the screen for about 60 ms, which is about one frame at the screen's update rate. If
+    that reads as a flicker, a short minimum delay for cold launches is a one-line change in `EvaluateScreen`.
