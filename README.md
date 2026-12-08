@@ -13,7 +13,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 
 **Playtesting? Follow the step-by-step guide with pictures: [PLAYTEST.md](PLAYTEST.md).**
 
-> **Status: not released yet.** The first playtest build is being prepared. The steps below are how it will work.
+> **Status: not released yet.** The installer is built and tested; the first playtest release is being prepared.
 
 **What you need**
 - A Windows 10 or 11 PC (64-bit) with a reasonably modern graphics card (anything from the last ~8 years should be fine).
@@ -61,7 +61,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
 | **Quit button** | A *Quit Game* option in the main menu and pause menu (the original had none) | 🔨 In progress |
 | **PC Settings menu** | Change every option here from inside the game, with no files to edit | 📋 Planned |
-| **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | 🔨 In progress |
+| **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Built (first release pending) |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | 🤔 Being investigated |
