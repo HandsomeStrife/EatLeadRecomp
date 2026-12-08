@@ -27,6 +27,21 @@ constexpr u32 kXInputLeftTrigger = 6;    // then u8 bLeftTrigger, u8 bRightTrigg
 // Script-only pseudo buttons for the triggers (fully pressed), above the 16 XINPUT button bits.
 constexpr u32 kLeftTrigger = 1u << 16;
 constexpr u32 kRightTrigger = 1u << 17;
+// Sticks pushed fully in one direction: left stick up/down/left/right, then the right stick.
+constexpr u32 kLeftStickUp = 1u << 18;
+constexpr u32 kLeftStickDown = 1u << 19;
+constexpr u32 kLeftStickLeft = 1u << 20;
+constexpr u32 kLeftStickRight = 1u << 21;
+constexpr u32 kRightStickUp = 1u << 22;
+constexpr u32 kRightStickDown = 1u << 23;
+constexpr u32 kRightStickLeft = 1u << 24;
+constexpr u32 kRightStickRight = 1u << 25;
+constexpr u32 kXInputThumbLX = 8;  // then i16 sThumbLX, sThumbLY, sThumbRX, sThumbRY
+
+void PushStick(u8* state, u32 offset, i16 value) {
+  state[offset] = static_cast<u8>(static_cast<u16>(value) >> 8);
+  state[offset + 1] = static_cast<u8>(value);
+}
 
 std::atomic<u32> g_buttons{0};
 std::atomic<int> g_polls{0};
@@ -52,6 +67,10 @@ u32 ButtonByName(std::string_view name) {
       {"start", 0x0010}, {"back", 0x0020}, {"lb", 0x0100},   {"rb", 0x0200},
       {"a", 0x1000},     {"b", 0x2000},    {"x", 0x4000},    {"y", 0x8000},
       {"lt", kLeftTrigger}, {"rt", kRightTrigger},
+      {"ls_up", kLeftStickUp},       {"ls_down", kLeftStickDown},
+      {"ls_left", kLeftStickLeft},   {"ls_right", kLeftStickRight},
+      {"rs_up", kRightStickUp},      {"rs_down", kRightStickDown},
+      {"rs_left", kRightStickLeft},  {"rs_right", kRightStickRight},
   };
   for (const Entry& e : kButtons) {
     if (e.name == name) {
@@ -146,6 +165,20 @@ REX_MIDASM_HOOK(EatleadPadInject, (u32 state, u32 user)) {
   }
   if (inject & kRightTrigger) {
     b[kXInputLeftTrigger - kXInputButtons + 1] = 0xFF;
+  }
+  u8* s = b - kXInputButtons;  // the XINPUT_STATE itself
+  constexpr i16 kFull = 32767;
+  if (inject & (kLeftStickUp | kLeftStickDown)) {
+    PushStick(s, kXInputThumbLX + 2, (inject & kLeftStickUp) ? kFull : -kFull);
+  }
+  if (inject & (kLeftStickLeft | kLeftStickRight)) {
+    PushStick(s, kXInputThumbLX, (inject & kLeftStickRight) ? kFull : -kFull);
+  }
+  if (inject & (kRightStickUp | kRightStickDown)) {
+    PushStick(s, kXInputThumbLX + 6, (inject & kRightStickUp) ? kFull : -kFull);
+  }
+  if (inject & (kRightStickLeft | kRightStickRight)) {
+    PushStick(s, kXInputThumbLX + 4, (inject & kRightStickRight) ? kFull : -kFull);
   }
   g_polls.fetch_sub(1);
 }
