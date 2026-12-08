@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <string>
 #include <thread>
 #include <algorithm>
@@ -14,6 +15,8 @@
 #include "core/install_job.h"
 #include "core/install_state.h"
 #include "core/probe.h"
+#include "core/game_source.h"
+#include "core/shader_lists.h"
 #include "miniz.h"
 #include "updater/minisign.h"
 #include "updater/update_manifest.h"
@@ -34,7 +37,11 @@ int Usage() {
       "  eatlead-disc-tool verify-sig <key.pub> <file> <file.minisig>  check a minisign signature\n"
       "  eatlead-disc-tool make-update <staged dir> <package.zip> <version> <min_from> <channel>\n"
       "                    <notes.md> <out update.toml> [--url=https://...] [removed paths...]\n"
-      "  eatlead-disc-tool audit-stage <staged dir>      refuse game data in a release (exit 1)\n"
+      "  eatlead-disc-tool audit-stage <staged dir> [--game <iso|folder>]\n"
+      "                    refuse game data in a release (exit 1); with --game, also rebuild every\n"
+      "                    shipped shader recipe and refuse any staged run of its microcode\n"
+      "  eatlead-disc-tool shader-lists <out dir> <iso|folder> <cache file or folder>...\n"
+      "                    build the shipped pipeline lists and recipes.bin from play-test caches\n"
       "  eatlead-disc-tool exe-version <eatlead.exe>     the version an exe was built as\n",
       stderr);
   return 2;
@@ -312,7 +319,50 @@ int ExeVersion(const fs::path& exe) {
   return 0;
 }
 
-int AuditStage(const fs::path& staged) {
+int ShaderLists(char** argv, int argc) {
+  const fs::path out_dir = PathFromUtf8(argv[2]);
+  auto game = OpenSource(PathFromUtf8(argv[3]));
+  if (!game) return 1;
+  std::vector<fs::path> caches;
+  for (int i = 4; i < argc; ++i) {
+    const fs::path path = PathFromUtf8(argv[i]);
+    std::error_code ec;
+    if (fs::is_directory(path, ec)) {
+      for (auto it = fs::recursive_directory_iterator(path, ec); it != fs::recursive_directory_iterator(); ++it) {
+        const std::string ext = ToLowerAscii(PathToUtf8(it->path().extension()));
+        if (it->is_regular_file() && (ext == ".xpso" || ext == ".xsh")) caches.push_back(it->path());
+      }
+    } else {
+      caches.push_back(path);
+    }
+  }
+  std::sort(caches.begin(), caches.end());
+  std::printf("%zu cache files\n", caches.size());
+  const ShippedListsBuild build = BuildShippedLists(caches, *game);
+  for (const auto& list : build.lists) {
+    std::printf("%s: %zu lists (%zu of another version not used), %zu pipelines, %zu shipped\n", list.name.c_str(),
+                list.files, list.older_files, list.seen, list.kept);
+  }
+  std::printf("shaders: %zu named, %zu in no cache, %zu not in the game files, %zu recipes shipped\n",
+              build.shaders_needed, build.shaders_missing.size(), build.shaders_not_found.size(), build.recipes);
+  if (build.files.empty()) {
+    std::fprintf(stderr, "error: nothing to ship\n");
+    return 1;
+  }
+  std::error_code ec;
+  fs::create_directories(out_dir, ec);
+  for (const auto& [name, bytes] : build.files) {
+    auto written = WriteFileAtomic(out_dir / name, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+    if (!written) {
+      std::fprintf(stderr, "error: %s\n", written.error().c_str());
+      return 1;
+    }
+    std::printf("wrote %s (%zu bytes)\n", name.c_str(), bytes.size());
+  }
+  return 0;
+}
+
+int AuditStage(const fs::path& staged, const fs::path& game_path) {
   const DiscManifest& manifest = BuiltinManifest();
   std::unordered_set<std::string> disc_hashes;
   for (const ManifestFile& file : manifest.Files()) {
@@ -345,8 +395,18 @@ int AuditStage(const fs::path& staged) {
       ++problems;
     }
   }
+  std::unique_ptr<GameSource> game;
+  if (!game_path.empty()) {
+    game = OpenSource(game_path);
+    if (!game) return 1;
+  }
+  for (const std::string& problem : AuditShippedShaders(staged, game.get())) {
+    std::fprintf(stderr, "REFUSED %s\n", problem.c_str());
+    ++problems;
+  }
   if (problems) return 1;
-  std::printf("audit-stage: OK\n");
+  std::printf(game ? "audit-stage: OK (shader recipes rebuilt, no microcode)\n"
+                   : "audit-stage: OK (no --game: the microcode scan was skipped)\n");
   return 0;
 }
 
@@ -365,7 +425,11 @@ int main(int argc, char** argv) {
   }
   if (command == "verify") return Install(path, nullptr);
   if (command == "check") return Check(path);
-  if (command == "audit-stage") return AuditStage(path);
+  if (command == "audit-stage" && argc == 3) return AuditStage(path, {});
+  if (command == "audit-stage" && argc == 5 && std::string_view(argv[3]) == "--game") {
+    return AuditStage(path, PathFromUtf8(argv[4]));
+  }
+  if (command == "shader-lists" && argc >= 5) return ShaderLists(argv, argc);
   if (command == "exe-version") return ExeVersion(path);
   if (command == "make-update" && argc >= 9) return MakeUpdate(argv, argc);
   if (command == "verify-sig" && argc == 5) return VerifySignature(path, PathFromUtf8(argv[3]), PathFromUtf8(argv[4]));
