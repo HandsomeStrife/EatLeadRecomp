@@ -1,0 +1,115 @@
+# PC Settings menu: implementation, milestone 1 (feature/settings-menu, 2026-12-08)
+
+The design is notes/settings-menu.md on feature/settings-design. Decisions taken there and confirmed by the manager:
+- the entry goes inside the game's Options;
+- window mode and the frame limit are in the menu;
+- "Restart now" is allowed in a level, after a checkpoint warning.
+
+This milestone is the panel itself. The Options row comes after PR #4 merges. Until then
+`--eatlead_settings_menu.debug_open_after_s=N` opens the panel N seconds after the front end loads.
+
+## Files
+| File | What |
+|-|-|
+| `port/src/eatlead_settings_menu_logic.{h,cpp}` | The model, with no SDK: pages, cursor, toggles / choices (one choice may set several settings) / sliders (linear, log, inverted) / bindings / actions, advanced rows, confirms, capture state, reset, restart-pending count. `PadNav`: button edges, D-pad and stick repeat (0.4 s, then every 0.08 s), a button held at open is ignored. |
+| `port/src/eatlead_settings_menu_rows.cpp` | Every row (section 1 of the design). A row whose setting is not registered is hidden, so the FOV row (feature/fov-subtitles) and the presenter rows (`present_effect`, sharpness, FSR passes) appear when those land, and D3D12-only rows are hidden on Linux. |
+| `port/src/eatlead_strings.{h,cpp}` | About 150 strings in English, French, German, Italian and Spanish. The four translations are drafts that need a native speaker's check. |
+| `port/src/eatlead_settings_menu.{h,cpp}` | The SDK side: registry backend, input isolation, drawing, key capture, restart, debug opener, `Open(Origin::kOptionsRow)` seam. |
+| `port/src/eatlead_title_defaults.h` | main.cpp's title defaults, shared so Reset goes to our values. |
+| `port/tests/settings_menu_logic_test.cpp` | Unit tests against a fake backend (strings complete in 5 languages, navigation, every control, visibility, bindings, reset to our defaults, locks, restart and confirm, PadNav). |
+| `port/tests/headless/settings_menu_suite.sh` | Headless runs A I R L T C (below). |
+
+Small edits outside the new files:
+- `main.cpp`: register the settings, `InitUi`, `OnTitleLaunch` after the other pad filters.
+- `eatlead_kbm.cpp`: no raw-aim camera writes and a centred stick while the menu is open.
+- `CMakeLists.txt`: the sources, and the toml++ include.
+
+## How it works
+- **Values:** written at the runtime layer and saved to `app.config_file` after every change.
+  - **Held settings:** `kernel.user_language`, `gpu.d3d12.render_target_path` and `eatlead_quit.menu_items` cannot
+    change while the game runs (`kLockedInGame` / `kInitOnly`). The menu keeps them, shows the value that will apply,
+    and writes them into the config file after each save. The SDK's Save leaves them out, because they are still at
+    the default layer.
+  - The next start then loads them with the rest of the config, before they close. A separate next-start file was
+    tried first. It cannot work: the SDK loads the config after `OnConfigure` and closes `kInitOnly` settings before
+    `OnInit`, with no hook in between.
+- **Default:**
+  - for a setting in `kTitleSettingDefaults`, the menu writes that value at the runtime layer (the port-only fallback
+    for review-sdk D3);
+  - for any other setting it calls the registry's Reset, so the saved entry disappears;
+  - bindings reset to the `kBindingConfigs` defaults.
+- **Restart now:** `rex::app::RequestRestart()`. The SDK starts the new process after shutdown completes, so the two
+  never overlap.
+  - From the front end it restarts at once.
+  - In a level (`game_state::InGameplayMap()`) it shows "Progress since the last checkpoint will be lost", A or B.
+- **Input isolation:** the menu's pad filter is added last (after autoplay, KBM and the glyphs), so it sees every
+  press, keys included.
+  - While the menu is open, the filter turns presses into menu commands and gives the game a connected, idle pad.
+  - After the menu closes, it keeps the pad idle until every button is up, so the B that closed it never reaches the
+    game.
+- **The front end's attract movie:**
+  - **Problem:** the attract movie starts after about a minute without input (`HandleAttractTimeoutUpdate` /
+    `UI_Var_AttractTimeout` in the front-end script). With the menu open the game sees no input, so it started behind
+    the menu.
+  - **Fix:** in the front end, the open menu gives the game a 0.3 s right-stick nudge every 20 s. The menus ignore it,
+    and it resets that timeout.
+  - **Measured headless at the main menu:** with no input, the attract started after 56 s. With a right-stick or RT
+    tap every 20 s it never started in 4 minutes, and no dialog opened.
+  - **Rejected:** zeroing the per-pad idle counter (`+0x830`, 600 Hz ticks) did not stop it.
+- **Keyboard:**
+  - With the KBM layer on, keys reach the menu as pad buttons. The panel calls `SetNextFrameWantCaptureKeyboard(false)`
+    every frame, otherwise a focused ImGui window marks the keys handled and the KBM layer never sees them (found in
+    the lavapipe run).
+  - With the KBM layer off (`eatlead_kbm.mode = pad`), ImGui's own keys are used: arrows, Enter, Escape, Delete,
+    Page Up/Down.
+  - The mouse: a click points at a row, a second click acts, a click on a value's left or right half steps it, and a
+    right click resets.
+- **Key capture:** the SDK's `IKeyCapture`, created on the UI thread and polled every 50 ms by a small pump.
+  - Cancel: Escape held, or LT and RT held. A capture also ends after 10 s.
+  - A pad B cannot cancel, because a key bound to B reaches the pad filter as B. Pad commands are ignored while
+    capturing.
+  - Pad buttons captured as keys are refused.
+- **Prompts:** pad letters, or in keyboard and mouse mode the first key of each binding. Back shows START's key (Esc),
+  not B's (E).
+- **Language:** `TitleRuntime::GetUserLanguage()`, the same resolved value the game uses.
+
+## The "verify" items, settled
+| Item | Result |
+|-|-|
+| Window mode / monitor | Live: the SDK watches them (`WatchWindowSettings`). Seen headless: "Exclusive fullscreen mode 1280x720 @ 0Hz". On Xvfb that 0 Hz mode then starved the game's frame pacing. It's an Xvfb artefact, but the tests avoid that row. |
+| Anisotropic filtering | Live: read when sampler parameters are built, per draw (`texture_cache.cpp`). Tagged Now. |
+| Frame limit | Live, and it does not change the game's speed: it only paces the host present thread (`present_thread.cpp`). Choices are Off / 30 / 60, and the help text says so. |
+| `gpu.vsync` | **Left out of the menu.** It is not a present vsync: it paces the guest's vblank interrupts, which the game's frame timing counts (notes/60fps.md). Headless, the game kept 10 ticks per frame with it off and ran faster when the CPU allowed (about 37 against 34 fps here, CPU-bound), so on a fast PC the game would run faster than real time. |
+| Allow tearing | Read when the swap chain is made: tagged Restart. |
+| Decal depth fix, letterbox | Read per draw / per paint: Now. |
+| Attract movie with the menu open | It started behind the menu; fixed with the nudge (above). |
+| Two processes on restart | Not possible: `RequestRestart` starts the new one after shutdown. |
+| `DG_Options` row count (`NumItems`) | Deferred to the Options row hookup (after PR #4). |
+
+## Tests
+- `port/tests/run_unit_tests.sh`: `settings_menu_logic_test` passes.
+- `settings_menu_suite.sh` (headless, null GPU, autoplay presses through the pad filter chain):
+  - **A:** change, reset to our default, close, config file contents.
+  - **I:** input isolation.
+  - **R:** restart with a held setting (the language): the new process runs in French.
+  - **L:** the confirm in a level.
+  - **T:** 4 minutes idle at the main menu with the menu open.
+  - **C:** key capture: add K, remove it, a capture that times out, reset.
+  - Results: all 32 checks pass.
+- **Mutation tests:**
+  - The isolation line removed (the game keeps the real pad): I fails, with 2 dialogs opened behind the menu and the
+    game's state changed.
+  - The front-end nudge removed: T fails, with the attract movie behind the menu.
+  - Both restored.
+- **Lavapipe (Xvfb, 1280x720):** the panel draws in the game's colours: tabs, slanted plates, a cream focus plate with
+  dark text, Restart tags, help line, footer prompts in pad letters, then key names once the keyboard is used, and
+  the confirm box.
+  - Keyboard driving under lavapipe is unreliable on this box (load 50-80, a few frames per second, so presses fall
+    between polls). Navigation and capture are therefore tested headless with autoplay.
+
+## Open
+- The Options row (after PR #4): clone Controller Layout's row in `DG_Options`, recognise its ShowDialog op, and let
+  a dialog-op listener consume it (`dialog_ops` listeners need a "consumed" result). Check `NumItems`.
+- A D3D12 look at the panel on the PC: font size, plates, the French and German lengths.
+- Translations: a native speaker's check.
+- `eatlead_kbm.prompt_font` (a file path) is not in the menu.

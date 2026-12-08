@@ -15,7 +15,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -23,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <imgui.h>
@@ -31,8 +31,6 @@
 #include <rex/app/app.h>
 #include <rex/hid/binding.h>
 #include <rex/hid/input_system.h>
-#include <rex/kernel/guest_memory.h>
-#include <rex/kernel/memory_view.h>
 #include <rex/kernel/title_runtime.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
@@ -271,34 +269,22 @@ std::unique_ptr<rex::hid::IKeyCapture> g_capture;  // UI thread
 double g_capture_started = 0.0;
 constexpr double kCaptureTimeout = 10.0;
 size_t g_scroll_to = SIZE_MAX;
+// Polls the capture on the UI thread every 50 ms while one runs, so it completes even when the
+// panel is not drawn (headless) or drawn slowly.
+std::atomic<bool> g_capture_pump{false};
+void PollCapture();
 std::atomic<int64_t> g_front_end_ms{-1};
-std::optional<rex::kernel::MemoryView> g_view;
-
-// The game's per-pad input record (notes/kbm.md 2): 0x824BACD0 + pad * 0x844, its idle timer at
-// +0x830. With the menu open the game sees an idle pad, so the front end's idle timer would start
-// the attract movie behind the menu; it is held at zero instead.
-constexpr u32 kPadRecords = 0x824BACD0;
-constexpr u32 kPadRecordSize = 0x844;
-constexpr u32 kIdleTimer = 0x830;
-
-void HoldIdleTimer(uint32_t user) {
-  if (!g_view || user >= 4) {
-    return;
-  }
-  const u32 address = kPadRecords + user * kPadRecordSize + kIdleTimer;
-  auto* timer = g_view->TryTranslateVirtual<uint8_t*>(address);
-  if (!timer || !g_view->TryTranslateVirtual<uint8_t*>(address + 7)) {
-    return;
-  }
-  static bool logged = false;
-  if (!logged && user == 0) {
-    logged = true;
-    REXLOG_INFO("settings_menu: idle timer words {:02X}{:02X}{:02X}{:02X} {:02X}{:02X}{:02X}{:02X}",
-                timer[0], timer[1], timer[2], timer[3], timer[4], timer[5], timer[6], timer[7]);
-  }
-  std::memset(timer, 0, 4);
-}
 std::atomic<bool> g_debug_opened{false};
+
+// The front end starts its attract movie after about a minute without input
+// (HandleAttractTimeoutUpdate / UI_Var_AttractTimeout in its script). With the menu open the game
+// sees an idle pad, so in the front end it gets a short right-stick nudge every 20 s, which the
+// menus ignore and which resets that timeout (tested headless: no attract in 4 minutes with it,
+// one after about a minute without it).
+constexpr double kNudgeEvery = 20.0;
+constexpr double kNudgeFor = 0.3;
+constexpr int16_t kNudge = 23000;
+double g_next_nudge = 0.0;  // polling thread
 
 int64_t NowMs() {
   return static_cast<int64_t>(NowSeconds() * 1000.0);
@@ -334,6 +320,25 @@ void Apply(const Effect& effect, const char* source) {
           g_capture_started = NowSeconds();
           REXLOG_INFO("settings_menu: capture started");
         });
+        if (!g_capture_pump.exchange(true)) {
+          std::thread([] {
+            while (g_capture_pump.load()) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+              if (!g_open.load()) {
+                break;
+              }
+              g_ui->PostTask([] {
+                std::lock_guard lock(g_mutex);
+                PollCapture();
+              });
+              std::lock_guard lock(g_mutex);
+              if (g_menu.GetState() != State::kCapture) {
+                break;
+              }
+            }
+            g_capture_pump = false;
+          }).detach();
+        }
       }
       break;
     case Effect::kRestart:
@@ -369,9 +374,6 @@ void HandleCommand(Command command, const char* source) {
 // Last in the pad filter chain (after autoplay, the keyboard and mouse layer and the glyphs), so
 // it sees every pad press, keys included. While the panel is open the game gets an idle pad.
 void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
-  if (g_open.load()) {
-    HoldIdleTimer(user);
-  }
   if (user != 0) {
     return;
   }
@@ -400,6 +402,14 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   // The game sees a connected, idle pad.
   pad = pad::Gamepad{};
   (void)connected;
+  if (g_open.load() && !game_state::InGameplayMap()) {
+    const double now = NowSeconds();
+    if (now >= g_next_nudge) {
+      g_next_nudge = now + kNudgeEvery;
+    } else if (now < g_next_nudge - kNudgeEvery + kNudgeFor) {
+      pad.rx = kNudge;  // the nudge, for its first kNudgeFor seconds
+    }
+  }
 }
 
 void OnMap(const std::string& map) {
@@ -796,7 +806,6 @@ void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input) {
 
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_lang = LangFromXLanguage(static_cast<int>(title.GetUserLanguage()));
-  g_view.emplace(title.GetGuestMemory().GetView());
   pad::AddFilter(MenuPadFilter);
   game_state::AddMapCallback(OnMap);
   REXLOG_INFO("settings_menu: ready, language {}", LangCode(g_lang));

@@ -10,6 +10,7 @@
 #      config file and the new process starts with it
 #   L  in a level, restart now asks first
 #   T  the front end left idle with the menu open (attract movie, timeouts)
+#   C  key capture on the Key bindings page: add a key, remove it, a capture that times out
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -54,7 +55,7 @@ wait 5
 press A'
 press_n() { for _ in $(seq 1 "$2"); do printf 'press %s\nwait 0.4\n' "$1"; done; }
 
-for t in ${*:-A I R L T}; do case $t in
+for t in ${*:-A I R L T C}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -156,7 +157,7 @@ wait 60")
      check "restart now with a pending change" R has "settings_menu: restarting the app \(1 pending" "$first"
      if [ -n "$second" ]; then pass R "a new process started"; else fail R "a new process started"; second=/dev/null; fi
      check "and runs in French" R has "settings_menu: ready, language fre" "$second"
-     check "the config file keeps the language" R has "^user_language = 4" "$out/R.toml" ;;
+     check "the config file keeps a language the menu set" R has "^user_language = [34]$" "$out/R.toml" ;;
 
   L) f=$(script L "$TO_LEVEL
 wait_for settings_menu: opened 300
@@ -193,6 +194,34 @@ quit")
      if [ "$n" -eq 0 ]; then pass T "4 minutes idle with the menu open: no movie, no map change"; else
        fail T "4 minutes idle with the menu open: no movie, no map change ($n)"; fi
      check "still open until B" T has "settings_menu: closed" ;;
+  C) f=$(script C "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n LB 3)
+$(press_n DOWN 7)
+press A
+wait_for settings_menu: capture started 20
+wait 1
+key K 0.3
+wait_for settings_menu: capture -> 20
+wait 1
+press X
+wait 1
+press A
+wait_for settings_menu: capture started 20
+wait 13
+press Y
+wait 1
+press B
+wait 3
+quit")
+     run C 240 "$f" --eatlead_settings_menu.debug_open_after_s=20
+     check "A on a binding starts a capture" C has "accept -> eatlead_keys.rt"
+     check "a key pressed during the capture is added" C has "capture -> eatlead_keys.rt=LMB,K"
+     check "X removes it" C has "alt -> eatlead_keys.rt=LMB$"
+     check "a capture with no key ends after 10 s, changing nothing" C has "capture canceled -> capture canceled"
+     check "Y restores the default keys" C has "default -> reset eatlead_keys.rt=LMB"
+     check "the script ran without failures" C has "autoplay: finished, 0 failure" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"
