@@ -247,12 +247,13 @@ $SdkVersions = @{
 foreach ($list in Get-ChildItem $ShippedShaders -Filter *.xpso) {
   $api = $list.BaseName.Split('.')[-1]
   if (-not $SdkVersions.ContainsKey($api)) { Fail "$($list.Name): unknown API '$api'" }
+  # Not $version: PowerShell names ignore case, and that would overwrite the release's $Version.
   $head = [IO.File]::ReadAllBytes($list.FullName)[8..11]
-  $version = ([uint32]$head[0] -shl 24) -bor ([uint32]$head[1] -shl 16) -bor ([uint32]$head[2] -shl 8) -bor [uint32]$head[3]
-  if ($version -ne $SdkVersions[$api]) {
-    Fail ("$($list.Name) is version {0:X8}, the SDK's is {1:X8}: regenerate release\shaders (README.md there)" -f $version, $SdkVersions[$api])
+  $listVersion = ([uint32]$head[0] -shl 24) -bor ([uint32]$head[1] -shl 16) -bor ([uint32]$head[2] -shl 8) -bor [uint32]$head[3]
+  if ($listVersion -ne $SdkVersions[$api]) {
+    Fail ("$($list.Name) is version {0:X8}, the SDK's is {1:X8}: regenerate release\shaders (README.md there)" -f $listVersion, $SdkVersions[$api])
   }
-  Ok ("$($list.Name): {0:X8}" -f $version)
+  Ok ("$($list.Name): {0:X8}" -f $listVersion)
 }
 
 Step 'Checking nothing from the game is included (shader recipes rebuilt from game\disc)'
