@@ -1098,3 +1098,132 @@ Two updater tests failed on Windows. Neither was an updater defect.
   - Launcher tests: 79/79 on Linux, and 79/79 on Dan's PC over SSH (clang-cl, VS 18, no game run).
   - **Mutation check on both systems:** removing the "backup still there" refusal turns q1 red, and making the mid-swap abort skip the undo
     turns the mid-swap test red.
+
+### Preparing shaders: the wizard side (2026-12-08, branch feature/precompile-wizard)
+This builds the installer half of notes/precompile-interface.md (on `feature/precompile-interface`). Where this differs from that note, its
+"Open questions" W1-W11 say why. The SDK and the in-game "Optimising shaders" overlay belong to the shaders worker and aren't touched here.
+
+**What's in it:**
+- **`core/shader_state.*`**: `shaders.state` (TOML, atomic) with the `[prepared]` and `[warm]` stamps, plus the rules the overlay needs:
+  - `PreparedIsCurrent`
+  - `ColdReasonFor` / `ColdReasonText`, the §6 table, where the first rule to match wins
+  - `ShouldWriteWarm`, which writes only on `kDone`, and never when the SDK created nothing although the prepared cache had usable
+    pipelines for that path (W7)
+  - `SaveWarm`
+- **`core/shader_cache.*`**:
+  - the cache paths, from the SDK's own `cache_root`;
+  - the known pipeline storage formats: D3D12 `DXRT`/`DXRO` at 72-byte records, Vulkan at 68. The header version is big-endian;
+  - the `.xpso` merge: the union deduplicated, the player's records first. A player file in another format is set aside as `.old`, and a
+    shipped list in the wrong version or with unverifiable records is refused;
+  - the recipe reader (a proposed format, W1);
+  - the `.xsh` rebuild: hash-checked, keeping the player's shaders, and setting an old version aside;
+  - `ShippedListHash`;
+  - `ShaderCacheLock`, an OS lock that the game holds for its whole run.
+- **`core/shader_prep_job.*`**: `ShaderPrepJob`, shaped like `InstallJob`.
+  - Its thread is detached and its destructor only cancels, so nothing ever waits on it.
+  - Once cancelled it renames nothing more and writes no stamp.
+  - `NeedsPreparation` compares the stamp with the running exe, the shipped lists, the storage version and the disc.
+- **The `kPreparingShaders` page**, between Installing (or a verify, or "Install anyway") and Done.
+  - The launcher hands the model a planner, which returns no plan when another copy holds the lock, and then the page is skipped.
+  - The page shows a bar, Quit, and Skip after 10 s (`kShaderPrepSkipAfter`). Done shows its one-line summary.
+- **The start:** after an update (a stale `[prepared]`), `PrepareShadersAtStart` runs the same job before `LaunchTitle`. Its dialog appears
+  only after 1 s and offers Skip after 10 s. It doesn't run again right after the wizard's page, even if that page was skipped.
+- **Uninstall:** `setup.iss` now always deletes `%LOCALAPPDATA%\EatLeadRecomp\cache`.
+- **With no shipped lists** (every build so far), the page reads "Nothing to prepare." and moves on at once, and no `.xsh` is created.
+
+**Tests:** `tests/test_shaders.cpp` has 30 cases (109 launcher tests in all), among them:
+- each stamp input and each warm mismatch;
+- the warm rule;
+- the SDK header layout;
+- a bad record cut off;
+- union and dedupe;
+- an old-format file set aside as `.old`;
+- a wrong-version shipped list refused;
+- cancel commits nothing;
+- a `.tmp` left by a kill;
+- the recipe round trip;
+- hash-checked rebuilds (wrong offset, missing file, past the end, XEX, bad delta, unpatched VS);
+- the lock;
+- the job: stamps, nothing shipped, a damaged game, cancelled early and late, failure, and never waiting;
+- the page: after install, verify and Install anyway; skipped without a plan; Skip after a stall.
+
+**Mutation run:** 37 mutations of the guards (stamp inputs, cold reasons, the warm rule, merge refusals and set-aside, parse, rebuild
+hash and deltas, cancel before every commit, the lock, the job's failures and destructor, the page and Skip), and all 37 are caught.
+
+**Windows check (Dan's PC, over SSH, no game run):** the standalone launcher build at 780b9a4 compiles with clang-cl (VS 18).
+- The 30 `shader_` tests pass, including `LockFileEx`.
+- Two **updater** tests already on main fail on Windows, and this branch doesn't touch them:
+  - `update_failure_mid_swap_puts_everything_back` uses POSIX permissions to block a folder, which Windows ignores.
+  - `updater_q1_no_swap_while_an_old_backup_remains` aborts the test binary with exit `0xC0000409`, so the tests after it don't run.
+- The UI layer (the page, the start-up dialog, the launcher wiring) was compiled against the SDK headers on Linux only.
+  It hasn't been run in a window yet.
+
+**Real-window check on Dan's PC (2026-12-08 03:36-03:51, under the PC lock).**
+
+*Setup:*
+- The game was built from `D:\matt-hazard\wt-installer` with this branch's `port/launcher` placed over it. The old launcher is kept as
+  `port/launcher.installer-bak`.
+- It ran from a portable folder, `D:\matt-hazard\tmp\pwrun`: an image install of the ISO, and a `data/shaders/recipes.bin` of synthetic
+  recipes. These are random hashes at real offsets, so they hold no game bytes, never match, and make the job run for 14-41 s.
+
+*What worked:*
+- **Verify, then the page:** "Preparing the graphics" with a moving bar. **Skip** and its note appeared after 10 s. The page then went to
+  Done by itself, with the summary line and Play. `[prepared]` was written.
+- **Cache folder:** in portable mode the SDK's cache is `pwrun\user\cache`, so preparing from the SDK's own `cache_root` (W6) was needed.
+- **Start-up path:** with `shaders.state` deleted (as after an update), the "Preparing the graphics" dialog showed at 1.4 s, with a bar, and
+  Skip after 10 s. It finished and stamped, and then the game launched. Closing the window exited in 0.4 s.
+
+*Not yet tested: clicking Skip, Quit and Play.*
+- The PC was locked. The lock screen was in the foreground, so injected clicks went nowhere, while `PrintWindow` still captured the game
+  behind it.
+- The page logic itself is covered by the unit tests (`shader_page_offers_skip_so_a_stall_never_traps_the_player`). A real click needs Dan's
+  session unlocked.
+
+*Fixed after this check:*
+- The start-up dialog gained Quit. The window fills the screen, so closing it isn't obvious.
+- The Skip summary now reads "If anything still needs preparing, the game does it the next time it starts". The old wording claimed a
+  next-start preparation, but after a verify of an already prepared cache there's nothing left to prepare.
+
+*Mess cleaned up:* my first launch from the portable folder lacked the DLLs, and that left queued "eatlead.exe - System Error" boxes from
+`csrss` behind the lock screen. I closed them by sending `WM_COMMAND` from an elevated task in Dan's session. My clicks can't reach those
+boxes.
+
+**Review fixes (notes/review-precompile.md, 2026-12-08).**
+- **R1, the stamp contract with the runtime.** This now follows feature/precompile-runtime (a975549) and the interface note's "Changes from the
+  runtime implementation" 1.
+  - Preparation writes `<cache_root>/shaders/prepared.toml`: one `[prepared]` table with `version = 1`, `list_hash` (a string) and
+    `pipelines_usable` (one integer). It never reads or writes `warm.toml`.
+  - `shaders.state` and this side's `[warm]` model are gone (`WarmStamp`, `ColdReasonFor`, `ShouldWriteWarm`, `SaveWarm`). The runtime's
+    `precompile_model.*` is the only copy.
+  - **`pipelines_usable`** is the highest usable count among the lists of the backend in use. The SDK picks rtv or rov at launch, and both
+    lists come from the same shaders. When it errs, it errs on the side of the runtime showing its screen.
+  - The per-path counts are kept as `pipelines_usable_by_path`, for a runtime that knows its path.
+  - `shader_prepared_is_what_the_runtime_reads` reads the file with a line-for-line copy of the runtime's `LoadPreparedSummary`. Replace it
+    with the real function once both are on one branch.
+- **R2, Skip racing the last rename.**
+  - `CancelToken`: the cancel check, any set-aside, and the rename are one commit under a mutex, and `Cancel` takes the same mutex.
+  - So when Skip returns, nothing more is renamed into place.
+  - The temporary file is written before the lock, so Skip waits at most for a rename, never for a write.
+- **R3, the backend.**
+  - It is now `IGraphicsSystem::GetDriverName()` after `app.Init()` (the selected driver, with "any" resolved), not the platform. With no
+    driver, or with `gpu.xenos.store_shaders=false`, there is nothing to prepare.
+  - The backend is in the stamp, so switching drivers prepares again.
+  - An `.xsh` of the other backend is set aside as `445007EB.xsh.<version>.old`, and the backend's own set-aside file is taken back. So
+    switching drivers back and forth keeps the shaders each one met in play.
+- **R1 of the installer re-review, the space check on the UI thread.**
+  - The 2 s timer itself went in `e6a7656`. But pressing **Install** still recomputed the whole target check synchronously, about 11,000
+    `file_size` calls on the UI thread.
+  - `StartInstall` now only asks for fresh numbers. `Tick` starts the copy once the background check for that target is in, or drops the
+    press when the check shows a problem.
+  - Changing the target or the choice meanwhile cancels the press.
+- **Tests:** 112 launcher tests in all. The new ones:
+  - the runtime reading `prepared.toml`;
+  - stale on each input, the backend included;
+  - Skip mid-commit;
+  - switching drivers back and forth;
+  - Install never waiting on the UI thread;
+  - a pending install dropped when the target or choice changes.
+- **Mutation run:** 16 mutations of the new guards (the file and its keys, the version check, the backend as an input, taking an `.xsh` back
+  and setting one aside per version, Cancel waiting for a commit, the re-check under the lock, the stamp written outside the token, Install
+  on the UI thread, and a pending install surviving a target or choice change). All 16 are caught.
+- **Windows:** the `shader_`, `review_r1` and `wizard_` tests pass on Dan's PC (standalone launcher build, over SSH, no game run).

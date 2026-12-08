@@ -12,6 +12,7 @@
 #include "core/safe_path.h"
 #include "core/wizard_model.h"
 #include "fixtures.h"
+#include "wizard_util.h"
 
 using namespace eatlead::launcher;
 
@@ -208,7 +209,7 @@ TEST(review_i3_wizard_cannot_start_without_space) {
   TickWhile(wizard, WizardPage::kChecking);
   CHECK(wizard.Space().known && !wizard.Space().enough);
   CHECK(!wizard.CanStart());
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   CHECK(wizard.Page() == WizardPage::kOptions);
 }
 
@@ -262,7 +263,7 @@ TEST(review_i5_start_over_needs_confirming) {
   TickWhile(wizard, WizardPage::kChecking);
   const fs::path target = wizard.EffectiveTarget();
   wizard.CancelAfterFilesForTesting(2);
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   TickWhile(wizard, WizardPage::kInstalling);
   CHECK(wizard.Page() == WizardPage::kCancelled);
   CHECK(fs::exists(target / kJournalName));
@@ -353,6 +354,70 @@ TEST(review_r2_odd_extra_names_dont_reject_a_good_image) {
   CHECK(names(target / "Maps").contains("A.map"));
 }
 
+TEST(review_r1_install_never_waits_for_the_space_check_on_the_ui_thread) {
+  // Pressing Install takes fresh numbers: the target check (about 11,000 file sizes on a repair)
+  // must run on the background thread, never inside the press.
+  WizardWorld w = MakeWizardWorld("r1_install");
+  std::atomic<bool> on_caller_thread{false};
+  const auto caller = std::this_thread::get_id();
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  wizard.SetFreeSpaceProvider([&](const fs::path&) {
+    if (std::this_thread::get_id() == caller) on_caller_thread = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // A slow disk.
+    return std::optional<uint64_t>(1ull << 40);
+  }, 0);
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  CHECK(wizard.Page() == WizardPage::kOptions);
+  const auto pressed = std::chrono::steady_clock::now();
+  wizard.StartInstall();
+  CHECK(std::chrono::steady_clock::now() - pressed < std::chrono::milliseconds(150));
+  CHECK(wizard.InstallRequested() && wizard.Page() == WizardPage::kOptions);
+  // The frames that follow start it once the numbers are in.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (wizard.InstallRequested() && std::chrono::steady_clock::now() < deadline) {
+    const auto frame = std::chrono::steady_clock::now();
+    wizard.Tick();
+    CHECK(std::chrono::steady_clock::now() - frame < std::chrono::milliseconds(150));
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(wizard.Page() == WizardPage::kInstalling);
+  CHECK(!on_caller_thread);
+  wizard.Cancel();
+  TickWhile(wizard, WizardPage::kInstalling);
+}
+
+TEST(review_r1_a_pending_install_is_dropped_when_the_target_changes) {
+  // Install was pressed for one folder; the player changed it before the numbers were in. The
+  // copy must not start into the new folder without a fresh press.
+  WizardWorld w = MakeWizardWorld("r1_pending");
+  WizardModel wizard(w.disc.manifest, w.paths, std::nullopt, {});
+  wizard.SetFreeSpaceProvider([](const fs::path&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    return std::optional<uint64_t>(1ull << 40);
+  }, 0);
+  wizard.PickSource(w.disc.image);
+  TickWhile(wizard, WizardPage::kChecking);
+  wizard.StartInstall();
+  CHECK(wizard.InstallRequested());
+  CHECK(wizard.SetTargetChoice(w.paths.exe_dir / "elsewhere"));
+  CHECK(!wizard.InstallRequested());
+  for (int i = 0; i < 100; ++i) {
+    wizard.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(wizard.Page() == WizardPage::kOptions);
+  // The same for the install choice.
+  wizard.StartInstall();
+  wizard.SetChoice(InstallChoice::kUseImage);
+  CHECK(!wizard.InstallRequested());
+  for (int i = 0; i < 100; ++i) {
+    wizard.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(wizard.Page() == WizardPage::kOptions);
+}
+
 TEST(review_r1_target_check_runs_off_the_ui_thread_and_only_on_change) {
   WizardWorld w = MakeWizardWorld("r1");
   // Declared before the wizard: its background check may still be using them when it is destroyed.
@@ -417,7 +482,7 @@ TEST(review_r4_start_over_during_a_repair_keeps_the_game) {
   wizard.PickSource(w.disc.image);
   TickWhile(wizard, WizardPage::kChecking);
   wizard.CancelAfterFilesForTesting(2);
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   TickWhile(wizard, WizardPage::kInstalling);
   CHECK(wizard.Page() == WizardPage::kCancelled);
   CHECK(wizard.RepairingExisting());
@@ -447,7 +512,7 @@ TEST(review_q8_a_late_target_pick_cant_move_an_install) {
   // "Change where it goes..." opens a picker; the player clicks Install while it is still open.
   const WizardModel::PickToken pick = wizard.BeginPick();
   wizard.CancelAfterFilesForTesting(2);
-  wizard.StartInstall();
+  test::PressInstall(wizard);
   TickWhile(wizard, WizardPage::kInstalling);
   CHECK(wizard.Page() == WizardPage::kCancelled);
   // Then they choose a folder: dropped, and so is a direct change off the Options page.

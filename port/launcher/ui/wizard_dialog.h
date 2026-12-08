@@ -62,6 +62,7 @@ class WizardDialog final : public LatchedDialog {
   void DrawFailed();
   void DrawCancelled();
   void DrawResume();
+  void DrawPreparingShaders();
   void DrawDone();
   void DrawFooter();
   void DrawPickerNotice();
