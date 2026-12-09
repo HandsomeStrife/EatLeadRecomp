@@ -316,11 +316,15 @@ void StopRumble() {
   REXLOG_INFO("settings_menu: vibration off, motors stopped");
 }
 
-// Test probe for the above: a UI thread stall at the moment vibration turns off.
+// Test probe for the above: a UI thread stall at the moment vibration turns off, holding g_mutex
+// as drawing the panel does (headless the panel is not drawn).
 void DebugStallUi() {
   const i32 ms = g_settings.debug_ui_stall_ms.Get();
   if (ms > 0 && g_ui) {
-    g_ui->PostTask([ms] { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); });
+    g_ui->PostTask([ms] {
+      std::lock_guard lock(g_mutex);
+      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    });
   }
 }
 

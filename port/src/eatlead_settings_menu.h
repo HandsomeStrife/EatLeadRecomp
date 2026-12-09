@@ -30,8 +30,9 @@ class SettingsMenuSettings final : public rex::SettingOwner {
               "and menus) loads. 0 = off",
               rex::Range{0, 3600}, rex::kDebugOnly);
   REX_SETTING(i32, debug_ui_stall_ms, 0,
-              "Debug: stall the UI thread this many milliseconds when the menu turns vibration "
-              "off (the motor stop must not wait for the UI thread). 0 = off",
+              "Debug: stall the UI thread this many milliseconds, holding the menu's lock, when "
+              "the menu turns vibration off (the motor stop must not wait for the UI thread). "
+              "0 = off",
               rex::Range{0, 10000}, rex::kDebugOnly);
 };
 
