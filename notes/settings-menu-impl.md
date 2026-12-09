@@ -172,10 +172,23 @@ Small edits outside the new files:
   - **Tests:** the logic test turns the resume row on with a restart-mode backend, and expects no pending change and X
     doing nothing. W presses X after the resume row in both boots, and expects no restart. Removing the skip turns
     both red.
-- **Vibration off stops a running rumble (review SW2):** the SDK zeroes the motors only on the game's next rumble call.
-  The menu now sends zero speeds to every user when the row turns off. It does this on the UI thread, because the
-  menu's changes come from the pad filter, inside the input system's read. W checks the stop's log line (removing
-  the call turns it red). Headless there is no pad, so the motors themselves are untested.
+- **Vibration off stops a running rumble (review SW2, and SW3):** the SDK zeroes the motors only on the game's next
+  rumble call, so the menu sends zero speeds to every user when the row turns off.
+  - **Where (SW3):** in the pad filter, on the game's thread, after the SDK's read and outside `g_mutex`.
+    - The menu's `Set` only raises a flag.
+    - `SetVibration` takes the input system's lock, and a reader holding that lock waits for the UI thread (SDL's
+      event pump), so the UI thread must never call it. The first version did: it hung the game for good when the UI
+      thread stalled at the moment vibration turned off.
+    - Under `g_mutex` it would hang too: the UI thread takes that lock to draw the panel.
+    - A Debug build asserts it is not on the UI thread.
+  - **Test, settings suite V:** `eatlead_settings_menu.debug_ui_stall_ms=200` posts a 200 ms UI stall that holds
+    `g_mutex`, as drawing does, when vibration turns off. V then turns vibration off, on, off. These mutations each hang
+    the game on the first press (3 checks red, the pad unread until the run is killed):
+    - the stop posted to the UI thread
+    - the stop called under `g_mutex`
+
+    No stop at all turns the "motors stopped" check red.
+  - Headless there is no pad, so the motors themselves are untested.
 - **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
   so it is only cosmetic.
 - **Left out, on purpose:**
