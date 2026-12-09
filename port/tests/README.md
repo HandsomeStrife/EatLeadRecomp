@@ -31,7 +31,8 @@ programs built with both modes, stripped, or loading a library that exports toml
 `toml_binary_check.sh` is the check on what was built. On Linux it runs at the end of every full build of the game or the
 launcher (`eatlead_toml_check`, from `port/cmake/EatleadTomlCheck.cmake`) on every executable and shared library the build
 links: any `toml::vN::ex::` symbol (toml++ built with exceptions), no symbol table, or a loaded library exporting toml++
-fails the build. Building one target alone (`--target eatlead`) skips it.
+fails the build. It reads symbols with the nm CMake found (`CMAKE_NM`, llvm-nm with clang; plain `nm` if none), so binutils
+isn't needed. Building one target alone (`--target eatlead`) skips it.
 
 ## Headless game tests (Linux, about 5 minutes)
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the

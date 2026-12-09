@@ -47,9 +47,15 @@ function(_eatlead_toml_check)
     list(APPEND args "$<TARGET_FILE:${target}>")
   endforeach ()
   list(LENGTH targets count)
+  # The nm CMake found for this toolchain (llvm-nm with clang), so a machine without binutils can run
+  # the check; plain nm if it found none.
+  set(nm nm)
+  if (CMAKE_NM)
+    set(nm "${CMAKE_NM}")
+  endif ()
   set(stamp "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/toml_binary_check.stamp")
   add_custom_command(OUTPUT "${stamp}"
-    COMMAND bash "${EATLEAD_TOML_CHECK_SCRIPT}" ${args}
+    COMMAND "${CMAKE_COMMAND}" -E env "NM=${nm}" bash "${EATLEAD_TOML_CHECK_SCRIPT}" ${args}
     COMMAND "${CMAKE_COMMAND}" -E touch "${stamp}"
     DEPENDS ${targets} "${EATLEAD_TOML_CHECK_SCRIPT}"
     COMMENT "Checking the toml++ mode of ${count} binaries"

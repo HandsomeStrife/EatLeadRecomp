@@ -10,11 +10,16 @@
 #   - loads a shared library that exports toml++ symbols (the SDK builds its own copy with exceptions
 #     and keeps it inside its libraries; exported, it could replace the port's inline code)
 # Run after every build by port/cmake/EatleadTomlCheck.cmake (Linux); toml_config_test.sh tests it.
+# NM names the nm to use (GNU or llvm-nm; the build passes CMake's CMAKE_NM), default nm.
 # Usage: toml_binary_check.sh [--uses-toml] <binary> [[--uses-toml] <binary>]...  Exit code = failures.
 set -u
 nm=${NM:-nm}
 fails=0
 fail() { echo "toml_binary_check: FAIL: $1"; fails=$((fails + 1)); }
+if ! command -v "$nm" > /dev/null; then
+  echo "toml_binary_check: FAIL: no nm to read the symbols with ('$nm' not found; set NM to GNU nm or llvm-nm)"
+  exit 1
+fi
 uses=0; count=0
 for arg in "$@"; do
   if [ "$arg" = --uses-toml ]; then uses=1; continue; fi
