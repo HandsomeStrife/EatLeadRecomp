@@ -65,7 +65,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | ✅ Done (switch it on in PC Settings) |
-| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 🔨 Built; the shader lists it prepares from ship with the first release |
+| **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | ✅ Done (the shader lists ship with the release) |
 | **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (in PC Settings) |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |
 | **Ambient occlusion** | Subtle contact shadows in corners and under objects, which the original didn't have | 📋 Planned |
@@ -73,9 +73,9 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **HD texture packs** | Support for higher-resolution replacement textures, loaded from a mods folder | 📋 Planned |
 | **Field of view slider** | See more of the scene | ✅ Done (slider in PC Settings) |
 | **4K and beyond** | Higher internal resolutions, for 4K screens | 📋 Planned |
-| **Quick save anywhere** | Save outside the game's checkpoints | ❌ Not feasible as a true save state (see notes/savestate.md); a simpler "save now" is possible |
+| **Quick save anywhere** | Save outside the game's checkpoints | ⏸️ On hold. A true "save anywhere" isn't possible in this port (see notes/savestate.md); we may come back to it |
 
-✅ done · 🔨 in progress · 📋 planned · 🤔 being investigated. Progress on each item is tracked in the [pull requests](https://github.com/HandsomeStrife/EatLeadRecomp/pulls).
+✅ done · 🔨 in progress · 📋 planned · 🤔 being investigated · ⏸️ on hold. Progress on each item is tracked in the [pull requests](https://github.com/HandsomeStrife/EatLeadRecomp/pulls).
 
 ### Known issues
 - Some objects show a hard shadow line across them (for example, tub lids). This is in the original renderer too, not something we introduced. The *Better shadows* work will address it.
