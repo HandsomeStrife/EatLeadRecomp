@@ -331,7 +331,8 @@ Set-Content -Path (Join-Path $Out 'SHA256SUMS') -Value $sums -Encoding ASCII
 
 # --- Sign ----------------------------------------------------------------------------------------
 if ($minisign -and (Test-Path $PublicKey)) {
-  Step 'Signing (minisign asks for the key password)'
+  # The release key has no password (Dan's choice, RELEASING.md), so this runs unattended.
+  Step 'Signing (the release key has no password)'
   $secret = if ($env:EATLEAD_MINISIGN_KEY) { $env:EATLEAD_MINISIGN_KEY } else { Join-Path $env:USERPROFILE '.minisign\minisign.key' }
   foreach ($f in 'update.toml', 'SHA256SUMS') {
     & $minisign -S -s $secret -m (Join-Path $Out $f) -t "EatLeadRecomp $Version $f"

@@ -9,14 +9,20 @@ sees the game. One command does everything; publishing is a separate, confirmed 
      `innosetup-6.7.4.exe /PORTABLE=1 /CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /DIR=<repo>\tools\innosetup`.
    - `tools\minisign\minisign.exe`: from the minisign Windows release zip. Check its signature first.
    - The GitHub CLI `gh`, logged in, only for publishing.
-2. **The signing key**, made once and kept only on this PC plus an offline backup:
+2. **The signing key.** Done on 2026-12-09: key ID `7AD2E2C355502E59`, its public half committed as `release\minisign.pub`.
+   It was made once, on this PC, with:
    ```
-   tools\minisign\minisign.exe -G -E -p release\minisign.pub -s %USERPROFILE%\.minisign\minisign.key
+   tools\minisign\minisign.exe -G -E -W -p %USERPROFILE%\.minisign\minisign.pub -s %USERPROFILE%\.minisign\minisign.key
    ```
-   - **`-E` matters:** minisign 2.x otherwise makes a post-quantum key that the updater can't read.
-   - Choose a strong password.
-   - Commit `release\minisign.pub`. Every build compiles it in, and builds without it can't update.
-   - If the secret key is ever lost, players have to download a new version by hand.
+   - **`-E` matters:** minisign 2.x otherwise makes a post-quantum key that the updater can't read. `release.ps1` checks this.
+   - **No password (`-W`), by Dan's choice.** Signing runs unattended. The cost: **anyone who can use Dan's Windows account can sign
+     an update that every installed copy will accept.** The file's access is limited to Dan's account (inheritance removed).
+   - **The secret key never leaves this PC**, except for one offline backup. It is never committed, copied to a server, or printed.
+   - **Backup (Dan's job):** keep one copy of `%USERPROFILE%\.minisign\minisign.key` offline, e.g. on a USB stick kept somewhere
+     safe. With no password, that copy can sign too, so guard it the same way.
+   - If the secret key is ever lost, players have to download a new version by hand. If it leaks, make a new key and ship a new
+     version by hand: builds trust only the key they were compiled with.
+   - `release\minisign.pub` is compiled into every build. A launcher test checks that the embedded key is exactly this file.
 
 ## Each release
 1. Add a `## [0.1.0-playtest.2]` section to `CHANGELOG.md`, in plain English: it is shown to players.
