@@ -155,21 +155,23 @@ void OnMap(const std::string& map) {
   LogChange();
 }
 
-void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
+// Watches only: never consumes the op.
+bool OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
   const bool log = g_settings.debug_log.Get();
   if ((kind != dialog_ops::Kind::kShow || !g_running.load()) && !log) {
-    return;
+    return false;
   }
   const std::string text = PrintOp(ctx, base, op);
   if (log) {
     REXLOG_INFO("eatlead_resume: {} '{}'", kind == dialog_ops::Kind::kShow ? "show" : "hide", text);
   }
   if (kind != dialog_ops::Kind::kShow || !g_running.load()) {
-    return;
+    return false;
   }
   std::lock_guard lock(g_mutex);
   g_flow.OnDialog(text, NowMs());
   LogChange();
+  return false;
 }
 
 // BACK held on any pad, and the player's own input: buttons, sticks, triggers (IsPlayerInput).

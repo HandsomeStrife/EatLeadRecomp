@@ -1,9 +1,9 @@
-# SHA-256 of the 7 files eatlead_quit_data.cpp serves (eatlead-quit-7), from the retail disc.
-# Byte-identical to the independent Python reference (notes/menu-quit.md, Verification).
-d78da8691816b641c343b350695381a0a777dd38b3e4827e7df0ee297fe7c70c  Games/0000000100000001.gam
-f398c6f371b976a796bfe0003c2befb515d98acd212690fda6d39a5dce76ef9e  Games/eng/0000000100000001.loc
-87af7d0ca9f6abcb0c75e3256a3d7b3c1ab807290a278a6e3a8529fd827baa88  Games/fre/0000000100000001.loc
-826ae61582e22ae556b4140bc1fd8a8e4105371ba6ea3e9b57964f0f2522ee50  Games/ger/0000000100000001.loc
-b3a488287353d09988ec064c36efdbe6eb48e54a9fc936ca778264a8d7842812  Games/ita/0000000100000001.loc
-110b755fa9b95bbad0545bea1b22f4567cf8418b7fb7454e8e46e349cbdfc726  Games/spa/0000000100000001.loc
+# SHA-256 of the 7 files eatlead_quit_data.cpp serves (eatlead-quit-8: Quit Game, Quit to Desktop and
+# PC Settings in Options), from the retail disc. Byte-identical to the independent Python reference.
+73c4785ca03efd7c3178ed64fae992a017fd54a0e13960c2610307b4e25aded4  Games/0000000100000001.gam
+38e54c9a8d4c0b4eb3ba9fea5e4b5725d80ce388d37d17c7c40a3514cceae98b  Games/eng/0000000100000001.loc
+19a4bbacaa03f579150af8aa4f8a22c674b648b2dc6b348d2d48a84650b1a3b7  Games/fre/0000000100000001.loc
+d715d0db4c19e7e3fc427c95883f4ca00df7d79d79f574beb12aff846d74ee57  Games/ger/0000000100000001.loc
+c507e17337bac11a2c5aa80913b84c07d65b7aedceae9bbbdff8cb94192c416b  Games/ita/0000000100000001.loc
+3bd27f5cbf5c5ad70c1ab5c7920cfbecc1e73ae6223af64e778d83823f4110ec  Games/spa/0000000100000001.loc
 c5f0e7bf20bc6194a59e5768f419c2cf9afb2b5611d4edf1be8830713c26d66d  Maps/CE314EA5F3F1F99E.map

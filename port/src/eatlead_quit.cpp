@@ -16,6 +16,7 @@
 #include <map>
 #include <span>
 #include <string>
+#include <vector>
 
 #include <rex/filesystem/file_system.h>
 #include <rex/kernel/guest_memory.h>
@@ -46,6 +47,8 @@ std::atomic<bool> g_exit_to_dashboard{false};
 std::map<std::string, u32> g_redirects;
 u32 g_main_menu_show_dialog_pos = 0;
 u32 g_pause_show_dialog_pos = 0;
+u32 g_options_show_dialog_pos = 0;
+std::atomic<u32> g_pc_settings_op{0};  // the PC Settings row's ShowDialog op in DG_Options
 
 // The data reader (one stream object, reused for every file) and which patched file it last opened;
 // the objects the confirmations are recognised by are recorded while those files load.
@@ -114,9 +117,9 @@ void QuitGame(PPCContext& ctx, u8* base, const char* source) {
 // to. Hide: DG_YesNo's YES and NO close it with 1 and 0; YES on one of our confirmations quits.
 // The pause menu's retail YES actions (fade, load the title map) still start, but the level loops
 // end first.
-void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
+bool OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
   if (op == 0) {
-    return;
+    return false;
   }
   if (kind == dialog_ops::Kind::kShow) {
     Confirm shown = Confirm::kNone;
@@ -142,12 +145,17 @@ void OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
       REXLOG_INFO("eatlead_quit: confirmation answered NO");
     }
   }
+  return false;
 }
 
 }  // namespace
 
 QuitSettings& Settings() {
   return g_settings;
+}
+
+u32 PcSettingsOp() {
+  return g_pc_settings_op.load();
 }
 
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
@@ -163,21 +171,24 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_yes_hide = 0;
   g_no_hide = 0;
   g_confirm = Confirm::kNone;
+  g_pc_settings_op = 0;
   g_redirects.clear();
-  if (!g_settings.menu_items.Get()) {
-    REXLOG_INFO("eatlead_quit: menu items off (eatlead_quit.menu_items=false)");
-    return {};
+  // The menu data always adds PC Settings to the game's Options; menu_items adds the quit rows.
+  const bool quit_rows = g_settings.menu_items.Get();
+  if (!quit_rows) {
+    REXLOG_INFO("eatlead_quit: quit items off (eatlead_quit.menu_items=false), PC Settings only");
   }
 
   // Any failure here leaves the retail menus; the game itself still runs.
   rex::filesystem::IFileSystem& fs = title.GetFileSystem();
-  auto built = data::Build(fs, REX_PATHS().cache_root.Get() / "eatlead_patch");
+  auto built = data::Build(fs, REX_PATHS().cache_root.Get() / "eatlead_patch", quit_rows);
   if (!built) {
     REXLOG_WARN("eatlead_quit: menu items disabled, {}", built.error().message);
     return {};
   }
   g_main_menu_show_dialog_pos = built->main_menu_show_dialog;
   g_pause_show_dialog_pos = built->pause_show_dialog;
+  g_options_show_dialog_pos = built->options_show_dialog;
   if (auto mounted = fs.Mount({kPatchDevice, rex::filesystem::ProviderType::kHostDirectory,
                                built->dir, rex::filesystem::MountFlags::kNone, {}});
       !mounted) {
@@ -192,10 +203,12 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   }
 
   rex::kernel::GuestMemory& memory = title.GetGuestMemory();
-  std::array<std::string, 7> files = {"Maps\\CE314EA5F3F1F99E.map", "Games\\0000000100000001.gam"};
-  size_t n = 2;
+  std::vector<std::string> files = {"Games\\0000000100000001.gam"};
+  if (built->front_end_patched) {
+    files.push_back("Maps\\CE314EA5F3F1F99E.map");
+  }
   for (const char* lang : {"eng", "fre", "ger", "ita", "spa"}) {
-    files[n++] = std::string("Games\\") + lang + "\\0000000100000001.loc";
+    files.push_back(std::string("Games\\") + lang + "\\0000000100000001.loc");
   }
   std::map<std::string, u32> redirects;
   for (const std::string& rel : files) {
@@ -289,6 +302,9 @@ REX_HOOK_RAW(sub_82099640) {
       g_pause_confirm = object;
       REXLOG_INFO("eatlead_quit: pause Quit to Desktop item loaded (confirmation {:08X})",
                   object);
+    } else if (position == g_options_show_dialog_pos) {
+      g_pc_settings_op = object;
+      REXLOG_INFO("eatlead_quit: Options PC Settings item loaded (op {:08X})", object);
     } else if (position == qdata::kGameYesNoYesHide) {
       g_yes_hide = object;
     } else if (position == qdata::kGameYesNoNoHide) {

@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 
+#include <rex/logging/log_category.h>
 #include <rex/ppc/hook.h>
 
 namespace eatlead::dialog_ops {
@@ -17,12 +18,15 @@ constexpr size_t kMaxListeners = 8;
 std::array<Listener, kMaxListeners> g_listeners{};
 std::atomic<size_t> g_listener_count{0};
 
-void Notify(Kind kind, PPCContext& ctx, u8* base) {
+// True when a listener consumed the op.
+bool Notify(Kind kind, PPCContext& ctx, u8* base) {
   const size_t count = g_listener_count.load(std::memory_order_acquire);
   const u32 op = ctx.r3.u32;
+  bool consumed = false;
   for (size_t i = 0; i < count; ++i) {
-    g_listeners[i](kind, op, ctx, base);
+    consumed = g_listeners[i](kind, op, ctx, base) || consumed;
   }
+  return consumed;
 }
 
 }  // namespace
@@ -47,12 +51,18 @@ using namespace eatlead::dialog_ops;
 
 // gcDoUIShowDialog::Execute(op).
 REX_HOOK_RAW(sub_82259630) {
-  Notify(Kind::kShow, ctx, base);
+  if (Notify(Kind::kShow, ctx, base)) {
+    REXLOG_INFO("eatlead_dialog_ops: show op {:08X} consumed, the game skips it", ctx.r3.u32);
+    return;
+  }
   __imp__sub_82259630(ctx, base);
 }
 
 // gcDoUIHideDialog::Execute(op).
 REX_HOOK_RAW(sub_82259258) {
-  Notify(Kind::kHide, ctx, base);
+  if (Notify(Kind::kHide, ctx, base)) {
+    REXLOG_INFO("eatlead_dialog_ops: hide op {:08X} consumed, the game skips it", ctx.r3.u32);
+    return;
+  }
   __imp__sub_82259258(ctx, base);
 }

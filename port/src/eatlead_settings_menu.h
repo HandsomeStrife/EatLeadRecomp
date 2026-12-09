@@ -42,12 +42,9 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
 
 enum class Origin { kDebug, kOptionsRow };
 
-// Opens the panel. Any thread.
-//
-// The seam for the "PC Settings" row in the game's Options dialog (DG_Options, after PR #4): a
-// dialog-op listener that recognises that row's ShowDialog op calls Open(Origin::kOptionsRow) and
-// consumes the op, so the game shows nothing and stays in Options with the row focused; closing
-// the panel returns there. Until then eatlead_settings_menu.debug_open_after_s opens it.
+// Opens the panel. Any thread. The "PC Settings" row in the game's Options opens it through a
+// dialog-op listener that consumes the row's ShowDialog op; eatlead_settings_menu.debug_open_after_s
+// opens it for tests.
 void Open(Origin origin);
 
 // Any thread. While open, the game sees no pad input (buttons, triggers, sticks) and the keyboard

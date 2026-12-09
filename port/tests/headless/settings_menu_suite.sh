@@ -11,6 +11,10 @@
 #   L  in a level, restart now asks first
 #   T  the front end left idle with the menu open (attract movie, timeouts)
 #   C  key capture on the Key bindings page: add a key, remove it, a capture that times out
+#   O  the PC Settings row at the end of the game's Options, from the main menu: its op is
+#      consumed, the A that opens and the B that closes the panel don't reach the game
+#   P  the same from the pause menu in a level
+#   N  with the quit items off (eatlead_quit.menu_items=false), PC Settings is still in Options
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -55,7 +59,50 @@ wait 5
 press A'
 press_n() { for _ in $(seq 1 "$2"); do printf 'press %s\nwait 0.4\n' "$1"; done; }
 
-for t in ${*:-A I R L T C}; do case $t in
+# Options: the eight game rows, then PC Settings. A is held: the press that opens the panel must
+# not be taken inside it.
+TO_PC_SETTINGS="press A
+wait 4
+marker in options
+$(press_n DOWN 8)
+marker on pc settings
+hold A
+wait 1
+release A"
+# B is held while the panel closes, so it must not reach the game: Options is still up with PC
+# Settings focused, UP and A open Controller Layout, then B leaves it and B leaves Options.
+CLOSE_PANEL="wait_for settings_menu: opened 20
+wait 2
+hold B
+wait_for settings_menu: closed 10
+wait 1
+release B
+wait 3
+marker after close
+press UP
+wait 1
+press A
+wait 3
+press B
+wait 2
+press B
+wait 3"
+# The checks O and P share: check_row <run>.
+check_row() {
+  local log=$out/$1/all.log n
+  check "A on PC Settings opens the panel" "$1" has "settings_menu: opened \(Options row\)"
+  check "the row's ShowDialog(DG_Options) is consumed" "$1" has "eatlead_dialog_ops: show op [0-9A-F]+ consumed"
+  n=$(between "$log" "settings_menu: opened" "settings_menu: closed" | grep -c "settings_menu: accept")
+  if [ "$n" -eq 0 ]; then pass "$1" "the held A that opened the panel is not taken inside it"; else
+    fail "$1" "the held A that opened the panel is not taken inside it ($n accepts)"; fi
+  check "B closes the panel" "$1" has "settings_menu: closed"
+  n=$(between "$log" "MARKER after close" "autoplay: finished" | grep -c "Show( DG_ControllerLayout")
+  if [ "$n" -gt 0 ]; then pass "$1" "the held B stays in the panel: Options is still up, PC Settings focused"; else
+    fail "$1" "the held B stays in the panel: Options is still up, PC Settings focused (UP, A opened no Controller Layout)"; fi
+  check "the script ran without failures" "$1" has "autoplay: finished, 0 failure"
+  check "no crash" "$1" lacks "crash report|Unhandled"
+}
+for t in ${*:-A I R L T C O P N}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -222,6 +269,48 @@ quit")
      check "a capture with no key ends after 10 s, changing nothing" C has "capture canceled -> capture canceled"
      check "Y restores the default keys" C has "default -> reset eatlead_keys.rt=LMB"
      check "the script ran without failures" C has "autoplay: finished, 0 failure" ;;
+  O) f=$(script O "$TO_MENU
+wait 4
+press DOWN
+wait 1
+$TO_PC_SETTINGS
+$CLOSE_PANEL
+quit")
+     run O 200 "$f"
+     check "the row is served" O has "eatlead_quit: Options PC Settings item loaded"
+     check_row O ;;
+  P) f=$(script P "$TO_LEVEL
+wait_for eatlead: loading maps.342be9db1b25fc10 300
+wait 9
+press START
+wait 3
+$TO_PC_SETTINGS
+$CLOSE_PANEL
+press B
+wait 3
+quit")
+     run P 300 "$f"
+     check "in a level" P has "eatlead: loading maps.342be9db1b25fc10"
+     check_row P ;;
+  N) f=$(script N "$TO_MENU
+wait 4
+press DOWN
+wait 1
+$TO_PC_SETTINGS
+wait_for settings_menu: opened 20
+wait 2
+press B
+wait 3
+quit")
+     run N 200 "$f" --eatlead_quit.menu_items=false
+     check "the quit rows are off" N lacks "Quit Game item loaded|Quit to Desktop item loaded"
+     if ls -d "$out"/N/cache/eatlead_patch/eatlead-quit-*-noquit >/dev/null 2>&1 &&
+        ! ls "$out"/N/cache/eatlead_patch/eatlead-quit-*-noquit/Maps >/dev/null 2>&1; then
+       pass N "the front end map is not patched (the disc's is served)"; else
+       fail N "the front end map is not patched (the disc's is served)"; fi
+     check "PC Settings is still served" N has "eatlead_quit: Options PC Settings item loaded"
+     check "and opens the panel" N has "settings_menu: opened \(Options row\)"
+     check "the script ran without failures" N has "autoplay: finished, 0 failure" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"
