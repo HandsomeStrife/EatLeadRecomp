@@ -82,6 +82,7 @@ add_library(eatlead_launcher_core STATIC
   core/uninstall.cpp
   core/wizard_model.cpp
   core/precompile_model.cpp
+  core/shader_lists.cpp
   updater/semver.cpp
   updater/minisign.cpp
   updater/update_manifest.cpp
@@ -132,7 +133,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_review.cpp
     tests/test_uninstall.cpp
     tests/test_shaders.cpp
-    tests/test_precompile.cpp)
+    tests/test_precompile.cpp
+    tests/test_shader_lists.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.

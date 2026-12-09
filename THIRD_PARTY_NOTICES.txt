@@ -5,7 +5,7 @@ EatLeadRecomp itself is MIT licensed (see LICENSE). It includes or links the com
 Eat Lead: The Return of Matt Hazard is not included; players supply their own disc.
 
 ------------------------------------------------------------------------------
-ReXGlue SDK v0.13.1 (includes code derived from Xenia) (Recompilation runtime)
+ReXGlue SDK v0.13.1 with this project's patches (includes code derived from Xenia) (Recompilation runtime)
 ------------------------------------------------------------------------------
 
 Copyright (c) 2026, Tom Clay <tomc@tctechstuff.com>

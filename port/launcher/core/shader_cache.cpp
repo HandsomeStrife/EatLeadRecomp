@@ -276,6 +276,22 @@ ListMergeResult MergePipelineList(std::span<const uint8_t> shipped_bytes, const 
   return result;
 }
 
+std::string RecipeDeltaProblem(const ShaderRecipe& recipe) {
+  const size_t deltas = recipe.xor_deltas.size();
+  if (deltas == 0) return {};
+  if (recipe.type != 0) return "deltas on a pixel shader (only vertex fetch fields are patched)";
+  if (deltas > kMaxRecipeDeltas) return std::format("{} deltas, more than {}", deltas, kMaxRecipeDeltas);
+  if (deltas * 4 > recipe.dword_count) {
+    return std::format("{} deltas over {} dwords, more than a quarter", deltas, recipe.dword_count);
+  }
+  for (size_t d = 0; d < deltas; ++d) {
+    const auto& [dword, value] = recipe.xor_deltas[d];
+    if (d > 0 && dword <= recipe.xor_deltas[d - 1].first) return "delta indices not strictly increasing";
+    if (value == 0) return std::format("a zero delta at dword {}", dword);
+  }
+  return {};
+}
+
 std::expected<std::vector<ShaderRecipe>, std::string> ParseRecipes(std::span<const uint8_t> bytes) {
   size_t at = 0;
   auto need = [&](size_t n) { return at + n <= bytes.size(); };
@@ -311,6 +327,9 @@ std::expected<std::vector<ShaderRecipe>, std::string> ParseRecipes(std::span<con
     if (!need(deltas * 8)) return std::unexpected("truncated");
     for (size_t d = 0; d < deltas; ++d, at += 8) {
       recipe.xor_deltas.emplace_back(LoadLe32(bytes.data() + at), LoadLe32(bytes.data() + at + 4));
+    }
+    if (const std::string problem = RecipeDeltaProblem(recipe); !problem.empty()) {
+      return std::unexpected(std::format("recipe {:016x}: {}", recipe.ucode_hash, problem));
     }
     recipes.push_back(std::move(recipe));
   }

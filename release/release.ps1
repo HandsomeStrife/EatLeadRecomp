@@ -225,7 +225,14 @@ Get-ChildItem $crt.FullName -Filter *.dll | Copy-Item -Destination $Stage
 Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Stage 'LICENSE.txt')
 Copy-Item (Join-Path $Root 'THIRD_PARTY_NOTICES.txt') $Stage
 Copy-Item (Join-Path $PSScriptRoot 'README.txt') $Stage
-Ok "$((Get-ChildItem $Stage).Count) files"
+# The shipped pipeline lists and shader recipes (release\shaders\README.md): descriptions and offsets
+# only. The wizard rebuilds the shader microcode from the player's own disc.
+$ShippedShaders = Join-Path $Stage 'data\shaders'
+New-Item -ItemType Directory -Force -Path $ShippedShaders | Out-Null
+Get-ChildItem (Join-Path $PSScriptRoot 'shaders') -File | Where-Object { $_.Extension -eq '.xpso' -or $_.Name -eq 'recipes.bin' } |
+  Copy-Item -Destination $ShippedShaders
+if (-not (Test-Path (Join-Path $ShippedShaders 'recipes.bin'))) { Fail 'release\shaders has no recipes.bin' }
+Ok "$((Get-ChildItem $Stage).Count) files, $((Get-ChildItem $ShippedShaders).Count) in data\shaders"
 
 if ((Get-ExeVersion (Join-Path $Stage 'eatlead.exe')) -ne $Version) {
   Fail "eatlead.exe was built as '$(Get-ExeVersion (Join-Path $Stage 'eatlead.exe'))', not $Version (build without -SkipBuild)"
@@ -233,9 +240,42 @@ if ((Get-ExeVersion (Join-Path $Stage 'eatlead.exe')) -ne $Version) {
 Ok "eatlead.exe reports $Version"
 
 # --- Audits --------------------------------------------------------------------------------------
-Step 'Checking nothing from the game is included'
-& $DiscTool audit-stage $Stage
-if ($LASTEXITCODE -ne 0) { Fail 'the staged files contain game data or debug files (see above)' }
+Step 'Checking the shipped pipeline lists match the SDK being shipped'
+# Each list's header version must be the storage version of the SDK in third_party\rexglue-sdk:
+# max(PipelineDescription::kVersion, the shader translator's Modification::kVersion). A list of
+# another version would be discarded by the SDK, and the wizard refuses it.
+function Get-SdkVersionAfter([string]$File, [string]$Marker) {
+  $text = Get-Content -Raw $File
+  $at = $text.IndexOf($Marker)
+  if ($at -lt 0) { Fail "no '$Marker' in $File" }
+  $m = [regex]::Match($text.Substring($at), 'kVersion\s*=\s*(0x[0-9A-Fa-f]+|\d+)')
+  if (-not $m.Success) { Fail "no kVersion after '$Marker' in $File" }
+  return [uint32]$m.Groups[1].Value
+}
+$Gpu = Join-Path $Root 'third_party\rexglue-sdk\src\gpu\xenos'
+$SdkVersions = @{
+  'd3d12' = [Math]::Max((Get-SdkVersionAfter "$Gpu\d3d12\pipeline_cache.h" 'PipelineDescription, {'),
+                        (Get-SdkVersionAfter "$Gpu\pipeline\shader\dxbc_translator.h" 'union Modification {'))
+  'vk'    = [Math]::Max((Get-SdkVersionAfter "$Gpu\vulkan\pipeline_cache.h" 'PipelineDescription, {'),
+                        (Get-SdkVersionAfter "$Gpu\pipeline\shader\spirv_translator.h" 'union Modification {'))
+}
+foreach ($list in Get-ChildItem $ShippedShaders -Filter *.xpso) {
+  $api = $list.BaseName.Split('.')[-1]
+  if (-not $SdkVersions.ContainsKey($api)) { Fail "$($list.Name): unknown API '$api'" }
+  # Not $version: PowerShell names ignore case, and that would overwrite the release's $Version.
+  $head = [IO.File]::ReadAllBytes($list.FullName)[8..11]
+  $listVersion = ([uint32]$head[0] -shl 24) -bor ([uint32]$head[1] -shl 16) -bor ([uint32]$head[2] -shl 8) -bor [uint32]$head[3]
+  if ($listVersion -ne $SdkVersions[$api]) {
+    Fail ("$($list.Name) is version {0:X8}, the SDK's is {1:X8}: regenerate release\shaders (README.md there)" -f $listVersion, $SdkVersions[$api])
+  }
+  Ok ("$($list.Name): {0:X8}" -f $listVersion)
+}
+
+Step 'Checking nothing from the game is included (shader recipes rebuilt from game\disc)'
+# With --game the audit also rebuilds every shipped recipe from the disc and refuses any staged run
+# of shader microcode, and checks data\shaders is exactly lists and recipes the port reads.
+& $DiscTool audit-stage $Stage --game (Join-Path $Root 'game\disc')
+if ($LASTEXITCODE -ne 0) { Fail 'the staged files contain game data, shader microcode or debug files, or the shader lists are wrong (see above)' }
 
 Step 'Checking every DLL the game needs is included or part of Windows'
 $readobj = Join-Path $vs 'VC\Tools\Llvm\x64\bin\llvm-readobj.exe'
