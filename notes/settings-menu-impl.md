@@ -195,6 +195,11 @@ Small edits outside the new files:
       UI thread 8 s after the open. Draw never runs headless, so this stands in for the keys. The pad first puts
       the cursor on Vibration.
     - K checks that the stop comes after the close. Removing the early stop turns it red (0 stops).
+    - **V and K delete their config file first.** Each toggles vibration and saves the result. A second suite run
+      in the same output folder used to start with vibration off and step the other way. On main-verify that showed
+      as "V: both vibration-offs stop the motors (1)", and the first press logged `hid.vibration=true`. It was not a
+      race: V passed 6 of 6 at load 13-20 on 16 cores. Without the `rm` lines, the second run in one folder fails V
+      and K.
   - Headless there is no pad, so the motors themselves are untested.
 - **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
   so it is only cosmetic.
