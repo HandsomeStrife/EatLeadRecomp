@@ -186,6 +186,14 @@ std::vector<Row> Build() {
   add(Modifier("ctrl", "eatlead_kbm.ctrl"));
   add(Modifier("alt", "eatlead_kbm.alt"));
   add(Toggle(Page::kControls, "prompt_icons", "eatlead_kbm.prompt_icons"));
+  // The SDK's pad settings, read on every poll.
+  add(Toggle(Page::kControls, "vibration", "hid.vibration"));
+  for (const auto& [id, setting] : Values{{"deadzone_l", "hid.left_stick_deadzone"},
+                                          {"deadzone_r", "hid.right_stick_deadzone"}}) {
+    Row row = Slider(Page::kControls, id, setting, 0.0, 0.5, 0.05, Number::kPercent);
+    row.help = "help.deadzone";
+    add(row);
+  }
   add(Button(Page::kControls, "reset_page", "", Action::kResetPage));
 
   // Key bindings
@@ -210,6 +218,10 @@ std::vector<Row> Build() {
   add(Toggle(Page::kGameplay, "faster_saves", "eatlead.no_save_message_hold"));
   add(Toggle(Page::kGameplay, "pause_focus", "eatlead.pause_on_focus_loss"));
   add(Toggle(Page::kGameplay, "mute_focus", "apu.mute_unfocused"));
+  // Only with the SDL input driver.
+  add(Toggle(Page::kGameplay, "pad_focus", "hid.sdl.background_events"));
+  // Read at start-up only; a restart now would resume at once, so it waits for the next start.
+  add(WithApplies(Toggle(Page::kGameplay, "resume", "eatlead.resume_on_launch"), Applies::kNextStart));
   add(Toggle(Page::kGameplay, "quit_items", "eatlead_quit.menu_items"));
   add(Button(Page::kGameplay, "reset_page", "", Action::kResetPage));
   add(Button(Page::kGameplay, "reset_all", "", Action::kResetAll));
