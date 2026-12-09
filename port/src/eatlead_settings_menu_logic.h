@@ -195,6 +195,11 @@ class PadNav {
  public:
   static constexpr double kRepeatDelay = 0.40;
   static constexpr double kRepeatInterval = 0.08;
+  // A longer gap between polls is a stall (a load, a slow frame): only this much of it counts as
+  // hold time, or a direction held across it would repeat (review SR3: a 1 s hitch stepped twice).
+  // Below the repeat delay, so no single stall repeats; above a 4 fps frame, so the delay stays
+  // 0.4 s down to 4 fps.
+  static constexpr double kMaxPollGap = 0.25;
 
   std::vector<Command> Update(uint16_t buttons, int16_t lx, int16_t ly, double now_s);
   // Forget held buttons, so a button held while the menu opened does not count as a press.
@@ -204,6 +209,7 @@ class PadNav {
   uint16_t previous_ = 0;
   int held_direction_ = -1;
   double next_repeat_ = 0.0;
+  double last_update_ = -1.0;
 };
 
 }  // namespace eatlead::settings_menu
