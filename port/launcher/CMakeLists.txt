@@ -142,7 +142,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
   target_compile_definitions(eatlead-launcher-tests PRIVATE TOML_EXCEPTIONS=0)
   target_link_libraries(eatlead-launcher-tests PRIVATE eatlead_launcher_core eatlead_monocypher eatlead_miniz)
   target_compile_definitions(eatlead-launcher-tests PRIVATE
-                             EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors")
+                             EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors"
+                             EATLEAD_RELEASE_KEY_FILE="${EATLEAD_RELEASE_KEY}")
   add_test(NAME launcher COMMAND eatlead-launcher-tests)
 else ()
   # The UI layer needs the ReXGlue SDK; it is an OBJECT library like the port's host code.

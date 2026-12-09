@@ -140,6 +140,18 @@ TEST(minisign_matches_the_real_tool) {
   CHECK(!MinisignVerify(*key, tampered, Text(test::ReadBytes(dir / "message.txt.minisig"))));
 }
 
+TEST(release_key_compiled_in_is_release_minisign_pub) {
+  // The key every build trusts for updates is the committed release/minisign.pub, an Ed25519 key
+  // (Parse refuses others), not the all-zero key a build without it falls back to.
+  const fs::path file = EATLEAD_RELEASE_KEY_FILE;
+  CHECK(fs::exists(file));
+  const auto committed = MinisignPublicKey::Parse(Text(test::ReadBytes(file)));
+  CHECK(committed.has_value());
+  if (!committed) return;
+  CHECK(ReleaseKey().key_id == committed->key_id && ReleaseKey().key == committed->key);
+  CHECK(ReleaseKey().key != decltype(ReleaseKey().key){});
+}
+
 TEST(update_paths_are_confined) {
   for (const char* good : {"eatlead.exe", "rexbase.dll", "data/shaders/list.xpso", "fixes/a.bin"}) {
     CHECK(IsAllowedUpdatePath(good));
