@@ -188,6 +188,13 @@ Small edits outside the new files:
     - the stop called under `g_mutex`
 
     No stop at all turns the "motors stopped" check red.
+  - **Keyboard and mouse (review SW4):** their commands run on the UI thread, in the panel's Draw, and only raise the
+    flag. Enter then Esc in one UI frame closes the panel before user 0's next poll. The pad filter now takes the
+    stop before its early return, so it doesn't wait for the next open.
+    - **Test, suite K:** `eatlead_settings_menu.debug_ui_commands=8:accept,back` runs both commands together on the
+      UI thread 8 s after the open. Draw never runs headless, so this stands in for the keys. The pad first puts
+      the cursor on Vibration.
+    - K checks that the stop comes after the close. Removing the early stop turns it red (0 stops).
   - Headless there is no pad, so the motors themselves are untested.
 - **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
   so it is only cosmetic.
