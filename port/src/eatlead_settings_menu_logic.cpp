@@ -593,6 +593,10 @@ int Menu::PendingCount() const {
 
 std::vector<Command> PadNav::Update(uint16_t buttons, int16_t lx, int16_t ly, double now_s) {
   std::vector<Command> commands;
+  if (last_update_ >= 0.0 && now_s - last_update_ > kMaxPollGap) {
+    next_repeat_ += now_s - last_update_ - kMaxPollGap;
+  }
+  last_update_ = now_s;
   const uint16_t pressed = static_cast<uint16_t>(buttons & ~previous_);
   previous_ = buttons;
   if (pressed & kA) commands.push_back(Command::kAccept);

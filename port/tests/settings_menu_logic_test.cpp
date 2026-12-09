@@ -417,22 +417,37 @@ void TestPadNav() {
   Check(has(nav.Update(0x0100, 0, 0, 0.9), Command::kPrevPage) && has(nav.Update(0x0200, 0, 0, 1.0), Command::kNextPage),
         "LB and RB");
 
+  // Polls at 60 Hz, as the game reads the pad, from `from` up to `to`: the downs seen.
+  auto downs = [&nav](uint16_t buttons, double from, double to) {
+    int n = 0;
+    for (double t = from; t < to; t += 1.0 / 60.0) {
+      for (Command c : nav.Update(buttons, 0, 0, t)) n += c == Command::kDown;
+    }
+    return n;
+  };
   // D-pad down held: one step, then repeats after the delay.
-  nav.Update(0, 0, 0, 2.0);
+  downs(0, 1.9, 2.0);
   Check(has(nav.Update(0x0002, 0, 0, 2.0), Command::kDown), "first step at once");
-  Check(nav.Update(0x0002, 0, 0, 2.3).empty(), "no repeat before the delay");
-  Check(has(nav.Update(0x0002, 0, 0, 2.41), Command::kDown), "repeat after 0.4 s");
-  Check(nav.Update(0x0002, 0, 0, 2.45).empty(), "then not before the interval");
-  Check(has(nav.Update(0x0002, 0, 0, 2.50), Command::kDown), "then every 0.08 s");
+  Check(downs(0x0002, 2.01, 2.39) == 0, "no repeat before the delay");
+  Check(downs(0x0002, 2.39, 2.43) == 1, "repeat after 0.4 s");
+  Check(downs(0x0002, 2.43, 2.43 + 0.08 * 5) == 5, "then every 0.08 s");
+  // A stall while it is held: the gap is not hold time (review SR3).
+  downs(0, 2.9, 3.0);
+  Check(has(nav.Update(0x0002, 0, 0, 3.0), Command::kDown), "a press");
+  Check(nav.Update(0x0002, 0, 0, 4.0).empty(), "a 1 s stall with it held does not repeat");
+  // Held 0.1 s before the stall (one normal gap counts) and 0.3 s after it: the repeat at 4.3 s.
+  Check(downs(0x0002, 4.0, 4.28) == 0, "nor right after it");
+  Check(downs(0x0002, 4.28, 4.32) == 1, "the repeat comes after 0.4 s of polled hold");
+  Check(nav.Update(0, 0, 0, 4.6).empty(), "release");
   // Left stick works like the d-pad.
-  nav.Update(0, 0, 0, 3.0);
-  Check(has(nav.Update(0, 30000, 0, 3.1), Command::kRight) && has(nav.Update(0, 0, 0, 3.2), Command::kUp) == false,
+  nav.Update(0, 0, 0, 5.0);
+  Check(has(nav.Update(0, 30000, 0, 5.1), Command::kRight) && has(nav.Update(0, 0, 0, 5.2), Command::kUp) == false,
         "stick right");
-  Check(has(nav.Update(0, 0, 30000, 3.3), Command::kUp), "stick up");
-  Check(nav.Update(0, 0, 10000, 3.4).empty(), "a small push is not a direction");
+  Check(has(nav.Update(0, 0, 30000, 5.3), Command::kUp), "stick up");
+  Check(nav.Update(0, 0, 10000, 5.4).empty(), "a small push is not a direction");
   // A direction held while the menu opens does not step or repeat.
   nav.Reset(0x0001);
-  Check(nav.Update(0x0001, 0, 0, 4.0).empty() && nav.Update(0x0001, 0, 0, 5.0).empty(),
+  Check(nav.Update(0x0001, 0, 0, 6.0).empty() && nav.Update(0x0001, 0, 0, 7.0).empty(),
         "a held direction at open waits for release");
 }
 

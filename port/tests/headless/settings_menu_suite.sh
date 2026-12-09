@@ -22,13 +22,19 @@
 #      background, resume on launch): each one changes, is written to the config file, and is what the next start loads
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
-out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
+# A folder of its own per run unless one is given, so runs at the same time (or a later run) never
+# share a config file, a cache or a log. run_game.sh reads it from the environment.
+out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests/settings-$(date +%Y%m%d-%H%M%S)-$$}
+export EATLEAD_TEST_OUT=$out
+echo "output: $out"
 fails=0
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; fails=$((fails + 1)); }
+# The game's lines: without autoplay's echo of its own wait_for patterns, which would match them.
+game_lines() { grep -vE "autoplay: (wait_for '|line [0-9]+: wait_for)" "$1" 2>/dev/null; }
 check() {  # check <desc> <run> <has|lacks> <extended regex> [file]
   local f=${5:-$out/$2/all.log} n
-  n=$(grep -cE -- "$4" "$f" 2>/dev/null); n=${n:-0}
+  n=$(game_lines "$f" | grep -cE -- "$4"); n=${n:-0}
   if { [ "$3" = has ] && [ "$n" -gt 0 ]; } || { [ "$3" = lacks ] && [ "$n" -eq 0 ]; }; then
     pass "$2" "$1"; else fail "$2" "$1 (matches=$n)"; fi
 }
@@ -37,7 +43,7 @@ script() {  # script <run> <text>: writes the run's script, prints its path
 }
 # Lines of a log between the first line matching $2 and the first later line matching $3.
 between() {
-  awk -v a="$2" -v b="$3" '$0 ~ a && !s {s=1; next} s && $0 ~ b {exit} s {print}' "$1"
+  game_lines "$1" | awk -v a="$2" -v b="$3" '$0 ~ a && !s {s=1; next} s && $0 ~ b {exit} s {print}'
 }
 # Every test has its own config file: without one the launcher's per-user config would be written.
 run() {  # run <label> <secs> <script> [args]
@@ -382,43 +388,41 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
      check "the script ran without failures" W has "autoplay: finished, 0 failure" ;;
   V) # The SDK's rule: the UI thread must never wait for the input system's lock, because a reader
      # holding it can wait for the UI thread (SDL's event pump). A motor stop sent from the UI thread
-     # after a 200 ms UI stall hung the game for good on the first press. Off, on, off again.
+     # after a 200 ms UI stall hung the game for good on the first press. Off, on, off again; each
+     # step waits for the last line its press logs (wait_for skips what came before its match).
      rm -f "$out/V.toml"  # each run toggles vibration and saves it: start from the default (on)
      f=$(script V "$TO_MENU
 wait_for settings_menu: opened 120
-wait 1
 $(press_n RB 2)
 $(press_n UP 4)
 press A
-wait 3
+wait_for settings_menu: vibration off, motors stopped 20
 press A
-wait 1
+wait_for settings_menu: accept -> hid.vibration=true 20
 press A
-wait 3
+wait_for settings_menu: vibration off, motors stopped 20
 press B
-wait 3
+wait_for settings_menu: closed 20
 quit")
-     run V 150 "$f" --eatlead_settings_menu.debug_open_after_s=20 --eatlead_settings_menu.debug_ui_stall_ms=200
-     n=$(grep -c "settings_menu: vibration off, motors stopped" "$out/V/all.log")
+     run V 200 "$f" --eatlead_settings_menu.debug_open_after_s=20 --eatlead_settings_menu.debug_ui_stall_ms=200
+     n=$(game_lines "$out/V/all.log" | grep -c "settings_menu: vibration off, motors stopped")
      if [ "$n" -eq 2 ]; then pass V "both vibration-offs stop the motors"; else
        fail V "both vibration-offs stop the motors ($n)"; fi
      check "the game keeps reading the pad" V lacks "did not read the pad"
      check "B closes the panel" V has "settings_menu: closed"
      check "the script ran without failures" V has "autoplay: finished, 0 failure" ;;
   K) # The keyboard drives the panel from its Draw, which headless never runs, so
-     # debug_ui_commands runs the same commands the same way: together on the UI thread. The pad
-     # puts the cursor on Vibration, then accept and back come 8 s after the open.
+     # debug_ui_commands runs the same commands the same way: together on the UI thread, once the
+     # pad has put the cursor on Vibration.
      rm -f "$out/K.toml"  # as V: the run saves vibration off
      f=$(script K "$TO_MENU
 wait_for settings_menu: opened 120
-wait 1
 $(press_n RB 2)
 $(press_n UP 4)
-wait_for settings_menu: closed 20
-wait 3
+wait_for settings_menu: vibration off, motors stopped 20
 quit")
-     run K 150 "$f" --eatlead_settings_menu.debug_open_after_s=20 \
-       "--eatlead_settings_menu.debug_ui_commands=8:accept,back"
+     run K 200 "$f" --eatlead_settings_menu.debug_open_after_s=20 \
+       "--eatlead_settings_menu.debug_ui_commands=row.vibration:accept,back"
      check "the keyboard's commands ran on the UI thread" K has "settings_menu: debug: 2 command"
      check "vibration off" K has "accept -> hid.vibration=false"
      n=$(between "$out/K/all.log" "settings_menu: closed" "autoplay: quit" | grep -c "vibration off, motors stopped")
