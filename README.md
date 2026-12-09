@@ -60,18 +60,18 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
 | **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
-| **PC Settings menu** | Change every option here from inside the game, with no files to edit | ✅ Done (open it from **Options**; a few newer options are still being added to it) |
+| **PC Settings menu** | Change every option here from inside the game, with no files to edit | ✅ Done (open it from **Options**) |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Built (first release pending) |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
-| **Resume where you left off** | Optionally start straight back at your last checkpoint | ✅ Done (its menu option arrives with PC Settings) |
+| **Resume where you left off** | Optionally start straight back at your last checkpoint | ✅ Done (switch it on in PC Settings) |
 | **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | 🔨 Built; the shader lists it prepares from ship with the first release |
-| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (its menu options arrive with PC Settings) |
+| **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (in PC Settings) |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |
 | **Ambient occlusion** | Subtle contact shadows in corners and under objects, which the original didn't have | 📋 Planned |
 | **Better bloom and lighting** | Modernised glow and colour handling | 📋 Planned |
 | **HD texture packs** | Support for higher-resolution replacement textures, loaded from a mods folder | 📋 Planned |
-| **Field of view slider** | See more of the scene | ✅ Done (its menu slider arrives with PC Settings) |
+| **Field of view slider** | See more of the scene | ✅ Done (slider in PC Settings) |
 | **4K and beyond** | Higher internal resolutions, for 4K screens | 📋 Planned |
 | **Quick save anywhere** | Save outside the game's checkpoints | ❌ Not feasible as a true save state (see notes/savestate.md); a simpler "save now" is possible |
 
