@@ -60,7 +60,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
 | **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
-| **PC Settings menu** | Change every option here from inside the game, with no files to edit | 🔨 In progress |
+| **PC Settings menu** | Change every option here from inside the game, with no files to edit | ✅ Done (open it from **Options**; a few newer options are still being added to it) |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Built (first release pending) |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
