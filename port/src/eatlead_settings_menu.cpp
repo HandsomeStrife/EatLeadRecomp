@@ -31,6 +31,7 @@
 #include <eatlead_toml.h>
 
 #include <rex/app/app.h>
+#include <rex/assert.h>
 #include <rex/hid/binding.h>
 #include <rex/hid/input_system.h>
 #include <rex/kernel/title_runtime.h>
@@ -53,6 +54,10 @@ double NowSeconds() {
 }
 
 // --- The settings, as the menu sees them -------------------------------------------------------
+
+// Set by the menu when vibration turns off; the pad filter stops the motors (StopRumble).
+std::atomic<bool> g_stop_rumble{false};
+void DebugStallUi();
 
 class RegistryBackend final : public Backend {
  public:
@@ -92,6 +97,10 @@ class RegistryBackend final : public Backend {
     if (!set) {
       REXLOG_WARN("settings_menu: {} refused '{}': {}", name, text, set.error().GetDescription());
       return false;
+    }
+    if (name == "hid.vibration" && SameValue(text, "false")) {
+      DebugStallUi();
+      g_stop_rumble = true;  // the SDK zeroes the motors only on the game's next rumble call
     }
     return true;
   }
@@ -292,6 +301,33 @@ int64_t NowMs() {
   return static_cast<int64_t>(NowSeconds() * 1000.0);
 }
 
+// On the game's thread, from the pad filter: the SDK's read has released the input system's lock,
+// as for the game's own rumble calls. Never on the UI thread (SetVibration takes that lock, and a
+// reader holding it can wait for the UI thread) and never under g_mutex (the UI thread takes it to
+// draw, and SetVibration can wait for the UI thread).
+void StopRumble() {
+  if (!g_stop_rumble.exchange(false) || !g_input) {
+    return;
+  }
+  REX_ASSERT(!g_ui || !g_ui->IsUIThread(), "SetVibration on the UI thread can deadlock");
+  for (u32 user = 0; user < 4; ++user) {
+    (void)g_input->SetVibration(user, {});
+  }
+  REXLOG_INFO("settings_menu: vibration off, motors stopped");
+}
+
+// Test probe for the above: a UI thread stall at the moment vibration turns off, holding g_mutex
+// as drawing the panel does (headless the panel is not drawn).
+void DebugStallUi() {
+  const i32 ms = g_settings.debug_ui_stall_ms.Get();
+  if (ms > 0 && g_ui) {
+    g_ui->PostTask([ms] {
+      std::lock_guard lock(g_mutex);
+      std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    });
+  }
+}
+
 const char* PageKey(Page page) {
   constexpr const char* kKeys[] = {"page.display", "page.graphics", "page.controls",
                                    "page.keys",    "page.gameplay", "page.updates"};
@@ -394,10 +430,13 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
     return;
   }
   if (g_open.load()) {
-    std::lock_guard lock(g_mutex);
-    for (Command command : g_nav.Update(pad.buttons, pad.lx, pad.ly, NowSeconds())) {
-      HandleCommand(command, "pad");
+    {
+      std::lock_guard lock(g_mutex);
+      for (Command command : g_nav.Update(pad.buttons, pad.lx, pad.ly, NowSeconds())) {
+        HandleCommand(command, "pad");
+      }
     }
+    StopRumble();
   } else if (pad.buttons == 0 && pad.left_trigger < 30 && pad.right_trigger < 30) {
     g_draining = false;  // everything released: the game gets the pad again from the next poll
   }

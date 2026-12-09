@@ -141,10 +141,76 @@ Small edits outside the new files:
 - **Title defaults:** `gpu.xenos.precompile_hold_title` (added to `kTitleSettingDefaults` in the PR #16 merge) has
   no row, so the menu neither shows nor resets it.
 
+## The remaining rows (feature/settings-remaining-rows, 2026-12-09)
+- **Audit:** a headless boot enumerated the registry (245 settings), compared with the rows' settings.
+  - **Already rows, and shown:** fps, window mode, monitor, frame limit, letterbox, resolution scale, anisotropic,
+    present effect (bilinear / FSR / CAS), CAS sharpness (with CAS), FSR sharpness and passes (with FSR), FXAA, FOV
+    (50-110°), every KBM setting and binding, the skips, both focus settings, quit items, the updater.
+  - **Rows hidden on Linux only:** `gpu.d3d12.allow_tearing` and `gpu.d3d12.render_target_path` (and the depth fix
+    that depends on the render path) are registered by the D3D12 driver, so they show on Windows only.
+  - **Missing:** the port's `eatlead.resume_on_launch`, and these SDK settings a player would want.
+- **Added:**
+
+| Row | Setting | Page | Values | Applies |
+|-|-|-|-|-|
+| Hide the mouse cursor | `ui.cursor_timeout` | Display | Off / 3 s / 10 s | now |
+| Vibration | `hid.vibration` | Controls | on / off | now (read on every rumble) |
+| Left / Right stick dead zone | `hid.left_stick_deadzone`, `hid.right_stick_deadzone` | Controls | 0-50%, 5% steps (the SDK allows 0-0.99) | now (read on every poll) |
+| Controller in the background | `hid.sdl.background_events` | Game | on / off | now; hidden without the SDL input driver |
+| Resume on launch | `eatlead.resume_on_launch` | Game | on / off | next start (not in the restart banner: a restart now would resume at once) |
+
+- **Test:** settings suite W. The first boot changes each new row and checks the config file. A second boot on that
+  file steps each row again, which shows the value it loaded, and resume logs that it is on ("no save file, staying
+  on the menu" rather than "off"). These mutations each turn W red: the resume row removed, the right dead zone row
+  pointed at the left setting, no config write on a change, a typo in the vibration row's setting.
+- **Next start is not a restart change (review SW1):** `resume_on_launch` is registered restart-required, so the SDK marks
+  it restart-pending when the menu turns it on. Before the fix, the banner counted it and X restarted the app, and with a
+  save that drops the player straight into the checkpoint. Now `Menu::PendingCount` skips rows tagged Next start.
+  - **Why the menu and not the setting:** the row's `Applies` is where the menu says when a change takes effect, so the
+    banner counts exactly the rows tagged Restart, whatever their registry mode. Restart-required is still true of
+    the setting itself (it is read once at start-up).
+  - **Tests:** the logic test turns the resume row on with a restart-mode backend, and expects no pending change and X
+    doing nothing. W presses X after the resume row in both boots, and expects no restart. Removing the skip turns
+    both red.
+- **Vibration off stops a running rumble (review SW2, and SW3):** the SDK zeroes the motors only on the game's next
+  rumble call, so the menu sends zero speeds to every user when the row turns off.
+  - **Where (SW3):** in the pad filter, on the game's thread, after the SDK's read and outside `g_mutex`.
+    - The menu's `Set` only raises a flag.
+    - `SetVibration` takes the input system's lock, and a reader holding that lock waits for the UI thread (SDL's
+      event pump), so the UI thread must never call it. The first version did: it hung the game for good when the UI
+      thread stalled at the moment vibration turned off.
+    - Under `g_mutex` it would hang too: the UI thread takes that lock to draw the panel.
+    - A Debug build asserts it is not on the UI thread.
+  - **Test, settings suite V:** `eatlead_settings_menu.debug_ui_stall_ms=200` posts a 200 ms UI stall that holds
+    `g_mutex`, as drawing does, when vibration turns off. V then turns vibration off, on, off. These mutations each hang
+    the game on the first press (3 checks red, the pad unread until the run is killed):
+    - the stop posted to the UI thread
+    - the stop called under `g_mutex`
+
+    No stop at all turns the "motors stopped" check red.
+  - Headless there is no pad, so the motors themselves are untested.
+- **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
+  so it is only cosmetic.
+- **Left out, on purpose:**
+  - `gpu.vsync`: it paces the guest's vblanks, so turning it off speeds the game up (see "The verify items, settled").
+  - `apu.gain`, `apu.mute`: the game's Options has its four volumes. `apu.force_stereo`, `apu.center`, `apu.lfe`,
+    `apu.surround`: surround mix tuning, for few players.
+  - `hid.keybind_*`, `hid.mnk_*`: the SDK's generic keyboard pad, replaced by `eatlead_kbm` / `eatlead_keys`. Showing
+    both would offer two key maps that fight.
+  - `hid.guide_button`, `hid.shared_pads`, `hid.drivers`: no use in a single-player game, or a driver choice.
+  - `ui.resolution`, `ui.video_mode_*`, `ui.aspect_ratio`, `gpu.xenos.present_aspect`, the safe area and overscan:
+    the video mode the title sees. The game is built for 720p 16:9, and resolution scale is the quality setting.
+  - `ui.window_width` / `height`, `ui.min_*`: the window can be resized directly.
+  - `ui.bind.*`: the SDK's debug, console and settings overlays.
+  - `gpu.xenos.async_shader_compilation`, `async_pipeline_wait_ms`, `store_shaders`, the texture cache limits and the
+    other `gpu.xenos.*` accuracy switches: emulation internals, where a wrong value breaks rendering.
+  - `eatlead_kbm.prompt_font`: a file path.
+  - `app.*`, `title.*`, `kernel.*`, `runtime.*`, `perf.*`, `clock.*`, `log.*`, the `debug_*` settings, `updater.feed_url`,
+    `updater.skipped_version` (the update prompt sets it): paths, harness and developer settings.
+
 ## Open
 - A D3D12 look at the panel and at the Options row on the PC (the session was locked at every attempt).
 - Translations: a native speaker's check.
-- `eatlead_kbm.prompt_font` (a file path) is not in the menu.
 - **Repeat under a stall (review SR3, not fixed):** the panel's direction repeat counts wall-clock hold time, so a
   1 s frame hitch with RIGHT held steps twice (R once failed this way under load). Cap it at one step per poll, or
   restart the repeat timer after a long gap.

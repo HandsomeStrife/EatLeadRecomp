@@ -574,6 +574,11 @@ bool Menu::IsLocked(const Row& row) const {
 int Menu::PendingCount() const {
   std::vector<std::string> seen;
   for (const Row& row : rows_) {
+    // A Next start row's setting waits for the next start, not for a restart now, even when the
+    // registry marks it restart-pending (eatlead.resume_on_launch).
+    if (GetApplies(row) == Applies::kNextStart) {
+      continue;
+    }
     for (const std::string& name : row.Settings()) {
       if (std::find(seen.begin(), seen.end(), name) == seen.end() && backend_.Has(name) &&
           backend_.Pending(name)) {

@@ -15,6 +15,9 @@
 #      consumed, the A that opens and the B that closes the panel don't reach the game
 #   P  the same from the pause menu in a level
 #   N  with the quit items off (eatlead_quit.menu_items=false), PC Settings is still in Options
+#   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
+#   W  the rows added last (cursor hiding, vibration, stick dead zones, controller in the
+#      background, resume on launch): each one changes, is written to the config file, and is what the next start loads
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -102,7 +105,7 @@ check_row() {
   check "the script ran without failures" "$1" has "autoplay: finished, 0 failure"
   check "no crash" "$1" lacks "crash report|Unhandled"
 }
-for t in ${*:-A I R L T C O P N}; do case $t in
+for t in ${*:-A I R L T C O P N W V}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -311,6 +314,94 @@ quit")
      check "PC Settings is still served" N has "eatlead_quit: Options PC Settings item loaded"
      check "and opens the panel" N has "settings_menu: opened \(Options row\)"
      check "the script ran without failures" N has "autoplay: finished, 0 failure" ;;
+  W) # Both boots run the same steps: Display (UP wraps to the bottom: the cursor), Controls
+     # (vibration, the two dead zones), then Game (pad in the background, resume, then X: resume
+     # waits for the next start, so X must not restart for it). The first boot changes each row
+     # from its default; in the second each step starts from what the first wrote.
+     rm -f "$out/W.toml"
+     steps="wait_for settings_menu: opened 120
+wait 1
+$(press_n UP 2)
+press RIGHT
+wait 0.5
+$(press_n RB 2)
+$(press_n UP 4)
+press A
+wait 0.5
+press DOWN
+wait 0.5
+$(press_n RIGHT 2)
+press DOWN
+wait 0.5
+press RIGHT
+wait 0.5
+$(press_n RB 2)
+$(press_n DOWN 7)
+press A
+wait 0.5
+press DOWN
+wait 0.5
+press A
+wait 0.5
+press X
+wait 2
+press B
+wait 3
+quit"
+     run W 200 "$(script W "$TO_MENU
+$steps")" --eatlead_settings_menu.debug_open_after_s=20
+     cp "$out/W.toml" "$out/W-first.toml" 2>/dev/null
+     check "first boot: resume is off" W has "eatlead_resume: off"
+     check "cursor hides after 3 s" W has "right -> ui.cursor_timeout=3$"
+     check "vibration off" W has "accept -> hid.vibration=false"
+     check "left dead zone 0 -> 10%" W has "right -> hid.left_stick_deadzone=0.1$"
+     check "right dead zone 0 -> 5%" W has "right -> hid.right_stick_deadzone=0.05$"
+     check "controller in the background on" W has "accept -> hid.sdl.background_events=true"
+     check "resume on launch on" W has "accept -> eatlead.resume_on_launch=true"
+     check "X after it: resume is not a restart change" W lacks "alt -> restart|restarting the app"
+     check "vibration off stops a running rumble" W has "settings_menu: vibration off, motors stopped"
+     # toml++ writes 0.1 as 0.10000000000000001, and indents [hid.sdl].
+     for want in "^cursor_timeout = 3(\.0)?$" "^vibration = false" "^left_stick_deadzone = 0\.1(0*1)?$" \
+                 "^right_stick_deadzone = 0\.05(0*3)?$" "^ *background_events = true" \
+                 "^resume_on_launch = true"; do
+       check "written: $want" W has "$want" "$out/W-first.toml"
+     done
+     mv "$out/W" "$out/W-first"
+     run W 200 "$(script W "$TO_MENU
+$steps")" --eatlead_settings_menu.debug_open_after_s=20
+     check "next boot: resume reads it (no save here, so it stays on the menu)" W has "eatlead_resume: no save file, staying on the menu"
+     check "cursor loaded 3 s (RIGHT: 10 s)" W has "right -> ui.cursor_timeout=10$"
+     check "vibration loaded off (A turns it on)" W has "accept -> hid.vibration=true"
+     check "left dead zone loaded 10% (RIGHT, RIGHT: 20%)" W has "right -> hid.left_stick_deadzone=0.2$"
+     check "right dead zone loaded 5% (RIGHT: 10%)" W has "right -> hid.right_stick_deadzone=0.1$"
+     check "controller in the background loaded on" W has "accept -> hid.sdl.background_events=false"
+     check "resume loaded on" W has "accept -> eatlead.resume_on_launch=false"
+     check "X after it: no restart" W lacks "alt -> restart|restarting the app"
+     check "the script ran without failures" W has "autoplay: finished, 0 failure" ;;
+  V) # The SDK's rule: the UI thread must never wait for the input system's lock, because a reader
+     # holding it can wait for the UI thread (SDL's event pump). A motor stop sent from the UI thread
+     # after a 200 ms UI stall hung the game for good on the first press. Off, on, off again.
+     f=$(script V "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n RB 2)
+$(press_n UP 4)
+press A
+wait 3
+press A
+wait 1
+press A
+wait 3
+press B
+wait 3
+quit")
+     run V 150 "$f" --eatlead_settings_menu.debug_open_after_s=20 --eatlead_settings_menu.debug_ui_stall_ms=200
+     n=$(grep -c "settings_menu: vibration off, motors stopped" "$out/V/all.log")
+     if [ "$n" -eq 2 ]; then pass V "both vibration-offs stop the motors"; else
+       fail V "both vibration-offs stop the motors ($n)"; fi
+     check "the game keeps reading the pad" V lacks "did not read the pad"
+     check "B closes the panel" V has "settings_menu: closed"
+     check "the script ran without failures" V has "autoplay: finished, 0 failure" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"
