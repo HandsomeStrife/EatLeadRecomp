@@ -163,6 +163,19 @@ Small edits outside the new files:
   file steps each row again, which shows the value it loaded, and resume logs that it is on ("no save file, staying
   on the menu" rather than "off"). These mutations each turn W red: the resume row removed, the right dead zone row
   pointed at the left setting, no config write on a change, a typo in the vibration row's setting.
+- **Next start is not a restart change (review SW1):** `resume_on_launch` is registered restart-required, so the SDK marks
+  it restart-pending when the menu turns it on. Before the fix, the banner counted it and X restarted the app, and with a
+  save that drops the player straight into the checkpoint. Now `Menu::PendingCount` skips rows tagged Next start.
+  - **Why the menu and not the setting:** the row's `Applies` is where the menu says when a change takes effect, so the
+    banner counts exactly the rows tagged Restart, whatever their registry mode. Restart-required is still true of
+    the setting itself (it is read once at start-up).
+  - **Tests:** the logic test turns the resume row on with a restart-mode backend, and expects no pending change and X
+    doing nothing. W presses X after the resume row in both boots, and expects no restart. Removing the skip turns
+    both red.
+- **Vibration off stops a running rumble (review SW2):** the SDK zeroes the motors only on the game's next rumble call.
+  The menu now sends zero speeds to every user when the row turns off. It does this on the UI thread, because the
+  menu's changes come from the pad filter, inside the input system's read. W checks the stop's log line (removing
+  the call turns it red). Headless there is no pad, so the motors themselves are untested.
 - **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
   so it is only cosmetic.
 - **Left out, on purpose:**
