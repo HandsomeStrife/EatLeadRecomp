@@ -195,11 +195,25 @@ Small edits outside the new files:
       UI thread 8 s after the open. Draw never runs headless, so this stands in for the keys. The pad first puts
       the cursor on Vibration.
     - K checks that the stop comes after the close. Removing the early stop turns it red (0 stops).
-    - **V and K delete their config file first.** Each toggles vibration and saves the result. A second suite run
-      in the same output folder used to start with vibration off and step the other way. On main-verify that showed
-      as "V: both vibration-offs stop the motors (1)", and the first press logged `hid.vibration=true`. It was not a
-      race: V passed 6 of 6 at load 13-20 on 16 cores. Without the `rm` lines, the second run in one folder fails V
-      and K.
+    - **V and K under load (main-verify, 2026-12-09):** V and K failed 3 of 4 merged runs at load ~10. The causes,
+      and what is now fixed:
+      - **Config state between runs, which explains every one of those failures:** each run toggles vibration and
+        saves it. All runs shared one output folder, so V alternated pass and fail, and K failed whenever the
+        previous K had passed. V and K now delete their config file first. Without that, the second run in one
+        folder fails both.
+      - **No real race in the stop itself:** V passed 6 of 6 at load 13-20 on 16 cores, with 2 stops each.
+      - **SR3, a real product bug and the remaining source of nondeterminism:** see the next item. It made R come
+        up in French, and it could land V or K on the wrong row.
+      - **Wall-clock timing in the tests:**
+        - K's trigger was "8 s after the open". `debug_ui_commands` now takes `row:commands` and fires when the pad
+          has put the cursor on that row.
+        - V and K wait for the menu's log lines, not for time. Each step waits only for the last line its press
+          logs, because `wait_for` skips everything before its own match.
+      - **The checks could be satisfied by autoplay's own echo:** `wait_for 'settings_menu: closed'` is itself a log
+        line. That had already weakened O and P's "B closes the panel". `check` and `between` now ignore those
+        lines (`game_lines`).
+      - **Collisions:** each suite run gets its own output folder (`eatlead-tests/settings-<time>-<pid>`, printed
+        first) unless `EATLEAD_TEST_OUT` is set. It is exported, because `run_game.sh` reads it.
   - Headless there is no pad, so the motors themselves are untested.
 - **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
   so it is only cosmetic.
@@ -223,6 +237,8 @@ Small edits outside the new files:
 ## Open
 - A D3D12 look at the panel and at the Options row on the PC (the session was locked at every attempt).
 - Translations: a native speaker's check.
-- **Repeat under a stall (review SR3, not fixed):** the panel's direction repeat counts wall-clock hold time, so a
-  1 s frame hitch with RIGHT held steps twice (R once failed this way under load). Cap it at one step per poll, or
-  restart the repeat timer after a long gap.
+- **Repeat under a stall (review SR3), fixed on fix/vibration-stop-kbm:** the direction repeat counted wall-clock
+  hold time. A press held across a frame hitch (autoplay holds 0.15 s, but a stalled game polls later) repeated, and
+  the cursor moved twice. `PadNav` now ignores any gap between polls over 0.1 s (`kMaxPollGap`), so only polled hold
+  time counts. The logic test polls at 60 Hz, and a 1 s stall with the direction held does not repeat. Removing the
+  adjustment turns 3 checks red.
