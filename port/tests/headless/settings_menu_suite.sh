@@ -383,6 +383,7 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
   V) # The SDK's rule: the UI thread must never wait for the input system's lock, because a reader
      # holding it can wait for the UI thread (SDL's event pump). A motor stop sent from the UI thread
      # after a 200 ms UI stall hung the game for good on the first press. Off, on, off again.
+     rm -f "$out/V.toml"  # each run toggles vibration and saves it: start from the default (on)
      f=$(script V "$TO_MENU
 wait_for settings_menu: opened 120
 wait 1
@@ -407,6 +408,7 @@ quit")
   K) # The keyboard drives the panel from its Draw, which headless never runs, so
      # debug_ui_commands runs the same commands the same way: together on the UI thread. The pad
      # puts the cursor on Vibration, then accept and back come 8 s after the open.
+     rm -f "$out/K.toml"  # as V: the run saves vibration off
      f=$(script K "$TO_MENU
 wait_for settings_menu: opened 120
 wait 1
