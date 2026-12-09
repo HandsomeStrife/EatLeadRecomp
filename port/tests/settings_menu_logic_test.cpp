@@ -382,6 +382,21 @@ void TestRestart() {
         "rollback scheduled");
   menu2.Handle(Command::kAccept);
   Check(updater.Get("updater.rollback_on_next_start") == "false", "A again unschedules it");
+
+  // Resume on launch: registered restart-required (the SDK marks it pending), but its row is
+  // Next start, so it is not counted and X does not restart for it (review SW1).
+  FakeBackend resume;
+  resume.entries["eatlead.resume_on_launch"].mode = Mode::kRestart;
+  Menu menu3(resume, Rows());
+  menu3.Open();
+  menu3.SetPage(Page::kGameplay);
+  Check(GoTo(menu3, "row.resume"), "resume row on Game");
+  Check(menu3.AppliesText(*menu3.Current(), Lang::kEnglish) == "Next start", "resume: next start");
+  menu3.Handle(Command::kAccept);
+  Check(resume.Get("eatlead.resume_on_launch") == "true" && resume.Pending("eatlead.resume_on_launch"),
+        "resume turned on, pending in the registry");
+  Check(menu3.PendingCount() == 0, "resume is not counted in the banner");
+  Check(menu3.Handle(Command::kAlt).kind == Effect::kNone, "X does not restart for resume");
 }
 
 void TestPadNav() {

@@ -314,8 +314,9 @@ quit")
      check "and opens the panel" N has "settings_menu: opened \(Options row\)"
      check "the script ran without failures" N has "autoplay: finished, 0 failure" ;;
   W) # Both boots run the same steps: Display (UP wraps to the bottom: the cursor), Controls
-     # (vibration, the two dead zones), then Game (pad in the background, resume). The first boot changes each row from its
-     # default; in the second each step starts from what the first wrote.
+     # (vibration, the two dead zones), then Game (pad in the background, resume, then X: resume
+     # waits for the next start, so X must not restart for it). The first boot changes each row
+     # from its default; in the second each step starts from what the first wrote.
      rm -f "$out/W.toml"
      steps="wait_for settings_menu: opened 120
 wait 1
@@ -341,6 +342,8 @@ press DOWN
 wait 0.5
 press A
 wait 0.5
+press X
+wait 2
 press B
 wait 3
 quit"
@@ -354,6 +357,8 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
      check "right dead zone 0 -> 5%" W has "right -> hid.right_stick_deadzone=0.05$"
      check "controller in the background on" W has "accept -> hid.sdl.background_events=true"
      check "resume on launch on" W has "accept -> eatlead.resume_on_launch=true"
+     check "X after it: resume is not a restart change" W lacks "alt -> restart|restarting the app"
+     check "vibration off stops a running rumble" W has "settings_menu: vibration off, motors stopped"
      # toml++ writes 0.1 as 0.10000000000000001, and indents [hid.sdl].
      for want in "^cursor_timeout = 3(\.0)?$" "^vibration = false" "^left_stick_deadzone = 0\.1(0*1)?$" \
                  "^right_stick_deadzone = 0\.05(0*3)?$" "^ *background_events = true" \
@@ -370,6 +375,7 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
      check "right dead zone loaded 5% (RIGHT: 10%)" W has "right -> hid.right_stick_deadzone=0.1$"
      check "controller in the background loaded on" W has "accept -> hid.sdl.background_events=false"
      check "resume loaded on" W has "accept -> eatlead.resume_on_launch=false"
+     check "X after it: no restart" W lacks "alt -> restart|restarting the app"
      check "the script ran without failures" W has "autoplay: finished, 0 failure" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done

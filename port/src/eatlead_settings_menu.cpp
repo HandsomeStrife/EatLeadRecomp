@@ -54,6 +54,8 @@ double NowSeconds() {
 
 // --- The settings, as the menu sees them -------------------------------------------------------
 
+void StopRumble();
+
 class RegistryBackend final : public Backend {
  public:
   bool Has(std::string_view name) const override { return Find(name) != nullptr; }
@@ -92,6 +94,9 @@ class RegistryBackend final : public Backend {
     if (!set) {
       REXLOG_WARN("settings_menu: {} refused '{}': {}", name, text, set.error().GetDescription());
       return false;
+    }
+    if (name == "hid.vibration" && SameValue(text, "false")) {
+      StopRumble();  // the SDK zeroes the motors only on the game's next rumble call
     }
     return true;
   }
@@ -290,6 +295,19 @@ double g_next_nudge = 0.0;  // polling thread
 
 int64_t NowMs() {
   return static_cast<int64_t>(NowSeconds() * 1000.0);
+}
+
+// On the UI thread: the menu's changes come from the pad filter, inside the input system's read.
+void StopRumble() {
+  if (!g_ui || !g_input) {
+    return;
+  }
+  g_ui->PostTask([] {
+    for (u32 user = 0; user < 4; ++user) {
+      (void)g_input->SetVibration(user, {});
+    }
+    REXLOG_INFO("settings_menu: vibration off, motors stopped");
+  });
 }
 
 const char* PageKey(Page page) {
