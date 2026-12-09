@@ -435,19 +435,25 @@ void TestPadNav() {
   downs(0, 2.9, 3.0);
   Check(has(nav.Update(0x0002, 0, 0, 3.0), Command::kDown), "a press");
   Check(nav.Update(0x0002, 0, 0, 4.0).empty(), "a 1 s stall with it held does not repeat");
-  // Held 0.1 s before the stall (one normal gap counts) and 0.3 s after it: the repeat at 4.3 s.
-  Check(downs(0x0002, 4.0, 4.28) == 0, "nor right after it");
-  Check(downs(0x0002, 4.28, 4.32) == 1, "the repeat comes after 0.4 s of polled hold");
+  // 0.25 s of the stall counts (kMaxPollGap), then 0.15 s after it: the repeat at 4.15 s.
+  Check(downs(0x0002, 4.0, 4.13) == 0, "nor right after it");
+  Check(downs(0x0002, 4.13, 4.17) == 1, "the repeat comes after 0.4 s of polled hold");
   Check(nav.Update(0, 0, 0, 4.6).empty(), "release");
+  // At 5 fps (a read every 0.21 s) the delay is still 0.4 s: the repeat on the second read after
+  // the press, not the fourth.
+  Check(has(nav.Update(0x0002, 0, 0, 5.0), Command::kDown), "5 fps: a press");
+  Check(nav.Update(0x0002, 0, 0, 5.21).empty(), "5 fps: no repeat after 0.21 s");
+  Check(has(nav.Update(0x0002, 0, 0, 5.42), Command::kDown), "5 fps: the repeat after 0.42 s");
+  Check(nav.Update(0, 0, 0, 5.63).empty(), "5 fps: release");
   // Left stick works like the d-pad.
-  nav.Update(0, 0, 0, 5.0);
-  Check(has(nav.Update(0, 30000, 0, 5.1), Command::kRight) && has(nav.Update(0, 0, 0, 5.2), Command::kUp) == false,
+  nav.Update(0, 0, 0, 6.0);
+  Check(has(nav.Update(0, 30000, 0, 6.1), Command::kRight) && has(nav.Update(0, 0, 0, 6.2), Command::kUp) == false,
         "stick right");
-  Check(has(nav.Update(0, 0, 30000, 5.3), Command::kUp), "stick up");
-  Check(nav.Update(0, 0, 10000, 5.4).empty(), "a small push is not a direction");
+  Check(has(nav.Update(0, 0, 30000, 6.3), Command::kUp), "stick up");
+  Check(nav.Update(0, 0, 10000, 6.4).empty(), "a small push is not a direction");
   // A direction held while the menu opens does not step or repeat.
   nav.Reset(0x0001);
-  Check(nav.Update(0x0001, 0, 0, 6.0).empty() && nav.Update(0x0001, 0, 0, 7.0).empty(),
+  Check(nav.Update(0x0001, 0, 0, 7.0).empty() && nav.Update(0x0001, 0, 0, 8.0).empty(),
         "a held direction at open waits for release");
 }
 

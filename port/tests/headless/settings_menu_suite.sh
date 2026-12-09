@@ -154,6 +154,7 @@ quit")
   I) # The menu is open on the main menu. If the game saw the presses, DOWN and A would open a
      # dialog (logged by the glyphs' dialog-op listener with eatlead_kbm.debug_log). After B closes
      # the menu, A must reach the game again.
+     rm -f "$out/I.toml"  # the run turns skippable cutscenes over: start from the defaults
      f=$(script I "$TO_MENU
 wait_for settings_menu: opened 120
 wait 1
@@ -217,7 +218,8 @@ wait 60")
      check "and runs in French" R has "settings_menu: ready, language fre" "$second"
      check "the config file keeps a language the menu set" R has "^user_language = [34]$" "$out/R.toml" ;;
 
-  L) f=$(script L "$TO_LEVEL
+  L) rm -f "$out/L.toml"  # the run steps the fps: start from the defaults
+     f=$(script L "$TO_LEVEL
 wait_for settings_menu: opened 300
 wait 1
 press RIGHT
@@ -252,7 +254,8 @@ quit")
      if [ "$n" -eq 0 ]; then pass T "4 minutes idle with the menu open: no movie, no map change"; else
        fail T "4 minutes idle with the menu open: no movie, no map change ($n)"; fi
      check "still open until B" T has "settings_menu: closed" ;;
-  C) f=$(script C "$TO_MENU
+  C) rm -f "$out/C.toml"  # the run restores its binding only if it finishes: start from the defaults
+     f=$(script C "$TO_MENU
 wait_for settings_menu: opened 120
 wait 1
 $(press_n LB 3)

@@ -239,6 +239,14 @@ Small edits outside the new files:
 - Translations: a native speaker's check.
 - **Repeat under a stall (review SR3), fixed on fix/vibration-stop-kbm:** the direction repeat counted wall-clock
   hold time. A press held across a frame hitch (autoplay holds 0.15 s, but a stalled game polls later) repeated, and
-  the cursor moved twice. `PadNav` now ignores any gap between polls over 0.1 s (`kMaxPollGap`), so only polled hold
-  time counts. The logic test polls at 60 Hz, and a 1 s stall with the direction held does not repeat. Removing the
-  adjustment turns 3 checks red.
+  the cursor moved twice. `PadNav` now counts at most 0.25 s of any gap between polls (`kMaxPollGap`).
+  - **Why 0.25 s:** it is under the 0.4 s repeat delay, so no single stall repeats. An autoplay press (0.15 s and two
+    reads) can't reach the delay either. It is above a 4 fps frame, so the delay stays 0.4 s down to 4 fps. The
+    first version capped at 0.1 s, which below 10 fps made the delay 4 reads.
+  - **Logic test:** at 60 Hz, a 1 s stall with the direction held does not repeat. At 5 fps, the repeat comes on the
+    second read.
+  - **Mutations:** removing the adjustment turns 2 checks red. Going back to 0.1 s turns 2 red, including the 5 fps
+    one.
+- **Every settings suite run that changes a saved setting deletes its config file first** (A, I, R, L, C, W, V, K;
+  review SR4). Before, I, L and C kept their file between runs. Their checks accept either starting value, so this
+  never failed, but a later run could start from a changed setting.
