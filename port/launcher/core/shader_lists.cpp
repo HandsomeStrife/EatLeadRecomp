@@ -122,6 +122,7 @@ RecipeSearch FindShaderRecipes(const std::map<uint64_t, StoredShader>& shaders, 
     size_t diffs = SIZE_MAX;
   };
   std::map<uint64_t, Best> best;
+  std::set<uint64_t> over_limit;  // had a candidate the delta limits refused
   std::unordered_map<uint64_t, std::vector<uint64_t>> by_key;  // first 8 bytes -> shader hashes
   KeyFilter filter;
   size_t longest = 0;
@@ -171,7 +172,10 @@ RecipeSearch FindShaderRecipes(const std::map<uint64_t, StoredShader>& shaders, 
           recipe.byte_offset = start + pos;
           recipe.xor_deltas = std::move(deltas);
           // The same limits ParseRecipes enforces, so the audit never meets a recipe made here.
-          if (!RecipeDeltaProblem(recipe).empty()) continue;
+          if (!RecipeDeltaProblem(recipe).empty()) {
+            over_limit.insert(hash);
+            continue;
+          }
           Best& current = best[hash];
           if (recipe.xor_deltas.size() >= current.diffs) continue;
           current.diffs = recipe.xor_deltas.size();
@@ -187,6 +191,8 @@ RecipeSearch FindShaderRecipes(const std::map<uint64_t, StoredShader>& shaders, 
     const auto found = best.find(hash);
     if (found != best.end() && Rebuild(found->second.recipe, game) == shader.ucode) {
       search.recipes.push_back(found->second.recipe);
+    } else if (found == best.end() && over_limit.contains(hash)) {
+      search.over_limit.push_back(hash);
     } else {
       search.not_found.push_back(hash);
     }
@@ -246,6 +252,7 @@ ShippedListsBuild BuildShippedLists(const std::vector<fs::path>& cache_files, Ga
   }
   const RecipeSearch search = FindShaderRecipes(wanted, game, on_file);
   build.shaders_not_found = search.not_found;
+  build.shaders_over_limit = search.over_limit;
   std::set<uint64_t> have;
   for (const ShaderRecipe& recipe : search.recipes) have.insert(recipe.ucode_hash);
 
@@ -355,17 +362,25 @@ std::vector<std::string> AuditShippedShaders(const fs::path& stage, GameSource* 
   }
   if (uncovered) problems.push_back(std::format("data/shaders: {} pipelines name a shader with no recipe", uncovered));
   // A recipe no shipped pipeline uses has no reason to ship; it could only carry something else.
-  std::set<uint64_t> used;
+  // And its type must be the slot the lists use it in: the pixel-delta rule rests on it.
+  std::set<uint64_t> as_vertex, as_pixel;
   for (const PipelineList& list : lists) {
     for (const PipelineRecord& record : list.records) {
-      used.insert(record.VertexShader());
-      if (record.PixelShader() != 0) used.insert(record.PixelShader());
+      as_vertex.insert(record.VertexShader());
+      if (record.PixelShader() != 0) as_pixel.insert(record.PixelShader());
     }
   }
   for (const ShaderRecipe& recipe : recipes) {
-    if (!used.contains(recipe.ucode_hash)) {
-      problems.push_back(std::format("data/shaders/recipes.bin: shader {} is used by no shipped pipeline",
-                                     Hex(recipe.ucode_hash)));
+    const bool vertex = as_vertex.contains(recipe.ucode_hash), pixel = as_pixel.contains(recipe.ucode_hash);
+    const std::string what = "data/shaders/recipes.bin: shader " + Hex(recipe.ucode_hash);
+    if (!vertex && !pixel) {
+      problems.push_back(what + " is used by no shipped pipeline");
+    } else if (vertex && pixel) {
+      problems.push_back(what + " is used as both a vertex and a pixel shader");
+    } else if (vertex && recipe.type != 0) {
+      problems.push_back(what + " is used as a vertex shader but its recipe says pixel");
+    } else if (pixel && recipe.type != 1) {
+      problems.push_back(what + " is used as a pixel shader but its recipe says vertex");
     }
   }
 

@@ -205,7 +205,10 @@ TEST(shader_recipes_are_found_exact_or_with_vertex_fetch_patches) {
   CHECK(vs.xor_deltas[0].first == 13 && vs.xor_deltas[1].first == 14);
   // Too many patches (over half, and over a quarter), a patched pixel shader, nowhere, and only in the XEX: no recipe.
   const std::set<uint64_t> missing(search.not_found.begin(), search.not_found.end());
-  CHECK(missing == std::set<uint64_t>({Hash(w.vs_far), Hash(w.vs_many), Hash(w.ps_patched), Hash(w.nowhere), Hash(w.in_xex)}));
+  CHECK(missing == std::set<uint64_t>({Hash(w.nowhere), Hash(w.in_xex)}));
+  // Found, but only past the delta limits: counted apart (review RS5), not as "nowhere".
+  const std::set<uint64_t> over(search.over_limit.begin(), search.over_limit.end());
+  CHECK(over == std::set<uint64_t>({Hash(w.vs_far), Hash(w.vs_many), Hash(w.ps_patched)}));
   // What the wizard does with them gives back the very shaders.
   const fs::path xsh = w.root / "rebuilt" / "445007EB.xsh";
   const ShaderRebuildResult rebuilt = RebuildShaderFile(search.recipes, w.game.get(), xsh, ShaderBackend::kD3D12);
@@ -232,7 +235,8 @@ TEST(shipped_lists_keep_only_pipelines_whose_shaders_have_recipes) {
   const auto recipes = ParseRecipes(files.at("recipes.bin"));
   CHECK(recipes.has_value() && recipes->size() == 2);  // only what a shipped pipeline uses
   CHECK_EQ(build.shaders_missing.size(), size_t{1});
-  CHECK_EQ(build.shaders_not_found.size(), size_t{2});
+  CHECK(build.shaders_not_found == std::vector<uint64_t>{Hash(w.nowhere)});
+  CHECK(build.shaders_over_limit == std::vector<uint64_t>{Hash(w.vs_far)});
 }
 
 TEST(shader_audit_passes_a_clean_release) {
@@ -315,6 +319,15 @@ TEST(shader_recipes_carry_only_a_few_vertex_fetch_deltas) {
   CHECK(Parses(Claim(w.map, a, 3000, 1, Patched(w, 3000, 40, 0))));
   const ShaderRecipe pixel = Claim(w.map, a, 3000, 1, Patched(w, 3000, 40, 1));
   CHECK(Refusal(pixel).find("pixel shader") != std::string::npos);
+  // One delta per dword, in order, and each one changes it (review RS4).
+  const ShaderRecipe fine = Claim(w.map, a, 2000, 0, Patched(w, 2000, 40, 3));
+  CHECK(Parses(fine));
+  ShaderRecipe swapped = fine;
+  std::swap(swapped.xor_deltas[0], swapped.xor_deltas[1]);
+  CHECK(Refusal(swapped).find("not strictly increasing") != std::string::npos);
+  ShaderRecipe zero = fine;
+  zero.xor_deltas.emplace_back(30, 0);
+  CHECK(Refusal(zero).find("a zero delta at dword 30") != std::string::npos);
 }
 
 TEST(shader_audit_refuses_microcode_stored_as_deltas) {
@@ -326,12 +339,17 @@ TEST(shader_audit_refuses_microcode_stored_as_deltas) {
   const std::vector<uint8_t> recipes = test::ReadBytes(dir / "recipes.bin");
   CHECK(AuditShippedShaders(stage, w.game.get()).empty());
   const std::vector<uint8_t> zeros(4096, 0);
-  // Ships the build plus `extra` recipes, each named by a pipeline unless `listed` is false.
-  const auto ship = [&](const std::vector<ShaderRecipe>& extra, bool listed = true) {
+  // Ships the build plus `extra` recipes, each named by a pipeline in the slot its type says, or
+  // as told.
+  enum class Use { kByType, kVertex, kPixel, kBoth, kNone };
+  const auto ship = [&](const std::vector<ShaderRecipe>& extra, Use use = Use::kByType) {
     std::vector<PipelineRecord> records = ParsePipelineList(list).records;
     std::vector<ShaderRecipe> all = ParseRecipes(recipes).value_or(std::vector<ShaderRecipe>{});
     for (const ShaderRecipe& recipe : extra) {
-      if (listed) records.push_back(Pipeline(Hash(w.vs), recipe.ucode_hash, uint32_t(100 + records.size())));
+      const Use slot = use != Use::kByType ? use : recipe.type == 0 ? Use::kVertex : Use::kPixel;
+      const auto seed = [&] { return uint32_t(100 + records.size()); };
+      if (slot == Use::kVertex || slot == Use::kBoth) records.push_back(Pipeline(recipe.ucode_hash, Hash(w.ps), seed()));
+      if (slot == Use::kPixel || slot == Use::kBoth) records.push_back(Pipeline(Hash(w.vs), recipe.ucode_hash, seed()));
       all.push_back(recipe);
     }
     test::WriteBytes(dir / "445007EB.rtv.d3d12.xpso", List(records, kDxrt, Version(kDxrt)));
@@ -357,10 +375,48 @@ TEST(shader_audit_refuses_microcode_stored_as_deltas) {
   CHECK(ship({over_zeros}).size() == 1);
   // A recipe that rebuilds fine but no shipped pipeline uses: refused, with or without the game.
   const ShaderRecipe unused = Claim(w.map, "Maps/A.map", 3000, 1, Patched(w, 3000, 40, 0));
-  problems = ship({unused}, false);
+  problems = ship({unused}, Use::kNone);
   CHECK(problems.size() == 1 && Has(problems, std::format("shader {:016x} is used by no shipped pipeline",
                                                           unused.ucode_hash)));
   CHECK(Has(AuditShippedShaders(stage, nullptr), "used by no shipped pipeline"));
   // The same recipe named by a pipeline is fine: each refusal above is for its own reason.
   CHECK(ship({unused}).empty());
+
+  // Review RS4, the reviewer's first forgery: a real vertex shader's recipe, with arbitrary dwords
+  // added as pairs on one dword whose XOR cancels. It still rebuilds and hash-checks, within 32
+  // deltas and a quarter, and the 32-byte scan can't see values stored 8 bytes apart.
+  ShaderRecipe stacked = Claim(w.map, "Maps/A.map", 1000, 0, Patched(w, 1000, 200, 2));
+  uint32_t cancel = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> smuggled;
+  for (uint32_t i = 0; i < 11; ++i) {
+    smuggled.emplace_back(0, 0x10203040u + i * 0x01010101u);
+    cancel ^= smuggled.back().second;
+  }
+  smuggled.emplace_back(0, cancel);
+  stacked.xor_deltas.insert(stacked.xor_deltas.begin(), smuggled.begin(), smuggled.end());
+  CHECK(stacked.xor_deltas.size() == 14 && cancel != 0);
+  CHECK(Refusal(stacked).find("not strictly increasing") != std::string::npos);
+  problems = ship({stacked});
+  CHECK(Has(problems, std::format("recipe {:016x}: delta indices not strictly increasing", stacked.ucode_hash)));
+
+  // The reviewer's second forgery: a pixel shader labelled vertex, so the pixel-delta rule doesn't
+  // apply. As reported (two cancelling deltas on one dword) and with real differences.
+  ShaderRecipe relabelled = Claim(w.map, "Maps/A.map", 3000, 0, Patched(w, 3000, 40, 0));
+  relabelled.xor_deltas = {{7, 0xDEADBEEF}, {7, 0xDEADBEEF}};
+  CHECK(!ship({relabelled}, Use::kPixel).empty());
+  const ShaderRecipe as_vertex = Claim(w.map, "Maps/A.map", 3000, 0, Patched(w, 3000, 40, 2));
+  CHECK(Parses(as_vertex) && as_vertex.xor_deltas.size() == 2);
+  problems = ship({as_vertex}, Use::kPixel);
+  CHECK(problems.size() == 1 &&
+        Has(problems, std::format("shader {:016x} is used as a pixel shader but its recipe says vertex",
+                                  as_vertex.ucode_hash)));
+  CHECK(Has(AuditShippedShaders(stage, nullptr), "its recipe says vertex"));
+  // The other way round, and a shader used in both slots.
+  const ShaderRecipe as_pixel = Claim(w.map, "Maps/A.map", 3000, 1, Patched(w, 3000, 40, 0));
+  problems = ship({as_pixel}, Use::kVertex);
+  CHECK(problems.size() == 1 && Has(problems, "is used as a vertex shader but its recipe says pixel"));
+  problems = ship({as_pixel}, Use::kBoth);
+  CHECK(problems.size() == 1 && Has(problems, "is used as both a vertex and a pixel shader"));
+  // Each in the slot its type says is fine.
+  CHECK(ship({as_vertex}).empty() && ship({as_pixel}).empty());
 }

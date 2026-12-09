@@ -18,9 +18,14 @@ these files hold none, and the release audit proves it.
 - It refuses deltas that could carry microcode (review RS1). Over a run of zeros a delta *is* the microcode dword, so it refuses:
   - deltas on a pixel shader;
   - more than 32 deltas in a recipe, or deltas in more than a quarter of its dwords (today's maximum is 20, or 22%);
+  - more than one delta on a dword (indices must be strictly increasing), or a delta of zero (review RS4: pairs on one dword
+    could carry any data and still cancel out);
   - a recipe for a shader no shipped pipeline uses;
+  - a recipe whose type isn't the slot the lists use its shader in (vertex or pixel, never both), so the pixel rule can't be
+    dodged by relabelling (RS4);
   - a recipe that points at a run of zeros.
-  The first two are in `ParseRecipes`, so the wizard refuses such a file too, and the generator never writes one.
+  The first three are in `ParseRecipes`, so the wizard refuses such a file too, and the generator never writes one. A shader the
+  generator could only place past these limits is dropped with its pipelines and counted as "over the delta limits" (RS5).
 - It rebuilds each recipe from the disc and refuses any staged file that contains a 32-byte run of any of those shaders.
 - It refuses any `.xsh`.
 - **Its limit (review RS3):** the scan only knows the shaders the recipes rebuild. Microcode of a shader the generator couldn't place

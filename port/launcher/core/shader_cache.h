@@ -164,15 +164,23 @@ struct ShaderRecipe {
   std::vector<std::pair<uint32_t, uint32_t>> xor_deltas;  ///< (dword index, xor), vertex fetch patches.
 };
 
-/** At most this many deltas per recipe (the shipped recipes have at most 20). */
+/**
+ * At most this many deltas per recipe, and in at most a quarter of its dwords (RecipeDeltaProblem).
+ * Headroom (review RS5): the recipes shipped on 2026-12-08 reach 20 deltas and 22.2% (20 over 90
+ * dwords), and 14 vertex shaders are already over 20%. A regeneration can meet a vertex shader
+ * over the limit; the generator then drops it and its pipelines (counted as `shaders_over_limit`).
+ */
 inline constexpr size_t kMaxRecipeDeltas = 32;
 
 /**
  * Why a recipe's deltas are more than the few vertex-fetch patches a recipe may carry; empty when
  * they're fine. Over a run of zeros each delta *is* a microcode dword, so these limits are what keep
  * microcode out of recipes.bin (review RS1): no deltas on a pixel shader, at most kMaxRecipeDeltas,
- * and at most a quarter of the shader's dwords. ParseRecipes refuses a file with such a recipe, and
- * the generator (FindShaderRecipes) never writes one.
+ * and at most a quarter of the shader's dwords. Each dword takes at most one delta, and a delta
+ * changes it (indices strictly increasing, values non-zero, review RS4): otherwise several pairs on
+ * one dword could carry any data while their XOR still rebuilds the shader. ParseRecipes refuses a
+ * file with such a recipe, and the generator (FindShaderRecipes) never writes one.
+ * The type is the recipe's own claim; the release audit checks it against the lists.
  */
 std::string RecipeDeltaProblem(const ShaderRecipe& recipe);
 

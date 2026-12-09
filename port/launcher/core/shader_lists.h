@@ -46,6 +46,7 @@ std::expected<size_t, std::string> ReadShaderStorage(std::span<const uint8_t> by
 struct RecipeSearch {
   std::vector<ShaderRecipe> recipes;   ///< Sorted by ucode hash.
   std::vector<uint64_t> not_found;     ///< Shaders with no place in the game files.
+  std::vector<uint64_t> over_limit;    ///< Found, but only with more deltas than RecipeDeltaProblem allows.
 };
 RecipeSearch FindShaderRecipes(const std::map<uint64_t, StoredShader>& shaders, GameSource& game,
                                const std::function<void(const std::string&)>& on_file = {});
@@ -64,6 +65,7 @@ struct ShippedListsBuild {
   size_t shaders_needed = 0;                 ///< Distinct shaders the lists name.
   std::vector<uint64_t> shaders_missing;     ///< Named by a list but in no cache's .xsh.
   std::vector<uint64_t> shaders_not_found;   ///< In a cache, but nowhere in the game files.
+  std::vector<uint64_t> shaders_over_limit;  ///< In the game files, but patched past the delta limits.
   size_t recipes = 0;
 };
 /**
@@ -82,7 +84,8 @@ ShippedListsBuild BuildShippedLists(const std::vector<fs::path>& cache_files, Ga
  *   file is exactly its records; recipes.bin reads back byte for byte; every listed pipeline's
  *   shaders have a recipe.
  * - recipes.bin's deltas are within RecipeDeltaProblem's limits (ParseRecipes), and every recipe is
- *   for a shader a shipped pipeline uses.
+ *   for a shader a shipped pipeline uses, with the type of the slot the lists use it in (vertex or
+ *   pixel, never both): the pixel-delta rule must not rest on the recipe's own claim.
  * - With `game`: every recipe rebuilds and hash-checks, no recipe lies over a run of zeros (where its
  *   deltas would be the microcode itself), and no staged file contains a 32-byte run of any rebuilt
  *   shader's microcode.

@@ -343,8 +343,14 @@ int ShaderLists(char** argv, int argc) {
     std::printf("%s: %zu lists (%zu of another version not used), %zu pipelines, %zu shipped\n", list.name.c_str(),
                 list.files, list.older_files, list.seen, list.kept);
   }
-  std::printf("shaders: %zu named, %zu in no cache, %zu not in the game files, %zu recipes shipped\n",
-              build.shaders_needed, build.shaders_missing.size(), build.shaders_not_found.size(), build.recipes);
+  std::printf("shaders: %zu named, %zu in no cache, %zu not in the game files, %zu over the delta limits, "
+              "%zu recipes shipped\n",
+              build.shaders_needed, build.shaders_missing.size(), build.shaders_not_found.size(),
+              build.shaders_over_limit.size(), build.recipes);
+  for (const uint64_t hash : build.shaders_over_limit) {
+    std::printf("  over the delta limits (dropped, with its pipelines): %016llx\n",
+                static_cast<unsigned long long>(hash));
+  }
   if (build.files.empty()) {
     std::fprintf(stderr, "error: nothing to ship\n");
     return 1;

@@ -284,6 +284,11 @@ std::string RecipeDeltaProblem(const ShaderRecipe& recipe) {
   if (deltas * 4 > recipe.dword_count) {
     return std::format("{} deltas over {} dwords, more than a quarter", deltas, recipe.dword_count);
   }
+  for (size_t d = 0; d < deltas; ++d) {
+    const auto& [dword, value] = recipe.xor_deltas[d];
+    if (d > 0 && dword <= recipe.xor_deltas[d - 1].first) return "delta indices not strictly increasing";
+    if (value == 0) return std::format("a zero delta at dword {}", dword);
+  }
   return {};
 }
 
