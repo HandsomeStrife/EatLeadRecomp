@@ -9,7 +9,7 @@
 #      really refuses the other modes.
 #   2. toml_binary_check.sh reads the built binaries (run after every Linux build,
 #      port/cmake/EatleadTomlCheck.cmake). Tested here on small programs it must refuse.
-# Needs a C++ compiler (CXX, default c++), nm, ldd and strip. Exit code = failures.
+# Needs a C++ compiler (CXX, default c++), nm (NM, default nm), ldd and strip. Exit code = failures.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 port=$(cd "$here/.." && pwd)
@@ -97,6 +97,7 @@ if build -c -DTOML_EXCEPTIONS=0 -fPIC "$tmp/noex.cpp" -o "$tmp/noex.o" &&
   expect fail "a stripped program (no symbols to check)" "$tmp/stripped"
   expect fail "a program said to use toml++ in which it finds none" --uses-toml "$tmp/none"
   expect fail "a program loading a library that exports toml++" "$tmp/loads"
+  NM="$tmp/no-such-nm" expect fail "anything when NM names no program (it must use NM)" --uses-toml "$tmp/pure"
 else
   fail "couldn't build the programs for toml_binary_check.sh: $(grep -m3 -i error "$tmp/build.txt")"
 fi
