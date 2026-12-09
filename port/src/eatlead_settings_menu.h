@@ -29,6 +29,10 @@ class SettingsMenuSettings final : public rex::SettingOwner {
               "Debug: open the PC Settings menu this many seconds after the front end (title "
               "and menus) loads. 0 = off",
               rex::Range{0, 3600}, rex::kDebugOnly);
+  REX_SETTING(i32, debug_ui_stall_ms, 0,
+              "Debug: stall the UI thread this many milliseconds when the menu turns vibration "
+              "off (the motor stop must not wait for the UI thread). 0 = off",
+              rex::Range{0, 10000}, rex::kDebugOnly);
 };
 
 SettingsMenuSettings& Settings();

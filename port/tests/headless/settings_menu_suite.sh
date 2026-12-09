@@ -15,6 +15,7 @@
 #      consumed, the A that opens and the B that closes the panel don't reach the game
 #   P  the same from the pause menu in a level
 #   N  with the quit items off (eatlead_quit.menu_items=false), PC Settings is still in Options
+#   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
 #   W  the rows added last (cursor hiding, vibration, stick dead zones, controller in the
 #      background, resume on launch): each one changes, is written to the config file, and is what the next start loads
 set -u
@@ -104,7 +105,7 @@ check_row() {
   check "the script ran without failures" "$1" has "autoplay: finished, 0 failure"
   check "no crash" "$1" lacks "crash report|Unhandled"
 }
-for t in ${*:-A I R L T C O P N W}; do case $t in
+for t in ${*:-A I R L T C O P N W V}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -377,6 +378,30 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
      check "resume loaded on" W has "accept -> eatlead.resume_on_launch=false"
      check "X after it: no restart" W lacks "alt -> restart|restarting the app"
      check "the script ran without failures" W has "autoplay: finished, 0 failure" ;;
+  V) # The SDK's rule: the UI thread must never wait for the input system's lock, because a reader
+     # holding it can wait for the UI thread (SDL's event pump). A motor stop sent from the UI thread
+     # after a 200 ms UI stall hung the game for good on the first press. Off, on, off again.
+     f=$(script V "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n RB 2)
+$(press_n UP 4)
+press A
+wait 3
+press A
+wait 1
+press A
+wait 3
+press B
+wait 3
+quit")
+     run V 150 "$f" --eatlead_settings_menu.debug_open_after_s=20 --eatlead_settings_menu.debug_ui_stall_ms=200
+     n=$(grep -c "settings_menu: vibration off, motors stopped" "$out/V/all.log")
+     if [ "$n" -eq 2 ]; then pass V "both vibration-offs stop the motors"; else
+       fail V "both vibration-offs stop the motors ($n)"; fi
+     check "the game keeps reading the pad" V lacks "did not read the pad"
+     check "B closes the panel" V has "settings_menu: closed"
+     check "the script ran without failures" V has "autoplay: finished, 0 failure" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"
