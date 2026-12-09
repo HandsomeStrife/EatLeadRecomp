@@ -16,6 +16,8 @@
 #   P  the same from the pause menu in a level
 #   N  with the quit items off (eatlead_quit.menu_items=false), PC Settings is still in Options
 #   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
+#   K  vibration turned off and the panel closed by the keyboard in one UI frame (review SW4): the
+#      motor stop still runs on the next poll, with the panel closed
 #   W  the rows added last (cursor hiding, vibration, stick dead zones, controller in the
 #      background, resume on launch): each one changes, is written to the config file, and is what the next start loads
 set -u
@@ -105,7 +107,7 @@ check_row() {
   check "the script ran without failures" "$1" has "autoplay: finished, 0 failure"
   check "no crash" "$1" lacks "crash report|Unhandled"
 }
-for t in ${*:-A I R L T C O P N W V}; do case $t in
+for t in ${*:-A I R L T C O P N W V K}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -402,6 +404,25 @@ quit")
      check "the game keeps reading the pad" V lacks "did not read the pad"
      check "B closes the panel" V has "settings_menu: closed"
      check "the script ran without failures" V has "autoplay: finished, 0 failure" ;;
+  K) # The keyboard drives the panel from its Draw, which headless never runs, so
+     # debug_ui_commands runs the same commands the same way: together on the UI thread. The pad
+     # puts the cursor on Vibration, then accept and back come 8 s after the open.
+     f=$(script K "$TO_MENU
+wait_for settings_menu: opened 120
+wait 1
+$(press_n RB 2)
+$(press_n UP 4)
+wait_for settings_menu: closed 20
+wait 3
+quit")
+     run K 150 "$f" --eatlead_settings_menu.debug_open_after_s=20 \
+       "--eatlead_settings_menu.debug_ui_commands=8:accept,back"
+     check "the keyboard's commands ran on the UI thread" K has "settings_menu: debug: 2 command"
+     check "vibration off" K has "accept -> hid.vibration=false"
+     n=$(between "$out/K/all.log" "settings_menu: closed" "autoplay: quit" | grep -c "vibration off, motors stopped")
+     if [ "$n" -eq 1 ]; then pass K "the motors stop after the panel closed"; else
+       fail K "the motors stop after the panel closed ($n)"; fi
+     check "the script ran without failures" K has "autoplay: finished, 0 failure" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"

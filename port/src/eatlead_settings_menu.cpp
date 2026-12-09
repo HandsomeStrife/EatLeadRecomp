@@ -286,6 +286,8 @@ std::atomic<bool> g_capture_pump{false};
 void PollCapture();
 std::atomic<int64_t> g_front_end_ms{-1};
 std::atomic<bool> g_debug_opened{false};
+std::atomic<int64_t> g_opened_ms{0};
+std::atomic<bool> g_debug_commands_run{false};
 
 // The front end starts its attract movie after about a minute without input
 // (HandleAttractTimeoutUpdate / UI_Var_AttractTimeout in its script). With the menu open the game
@@ -407,6 +409,38 @@ void HandleCommand(Command command, const char* source) {
   g_scroll_to = g_menu.GetCursor();
 }
 
+// eatlead_settings_menu.debug_ui_commands: the keyboard's path (KeyboardNav runs in the panel's
+// Draw, which headless never runs), for tests. Polling thread.
+void DebugUiCommands() {
+  const std::string spec = g_settings.debug_ui_commands.Get();
+  const size_t colon = spec.find(':');
+  if (g_debug_commands_run || colon == std::string::npos || !g_ui) {
+    return;
+  }
+  const int64_t after_ms = static_cast<int64_t>(std::atof(spec.substr(0, colon).c_str()) * 1000.0);
+  if (NowMs() - g_opened_ms.load() < after_ms) {
+    return;
+  }
+  g_debug_commands_run = true;
+  std::vector<Command> commands;
+  for (const std::string& name : SplitKeys(spec.substr(colon + 1))) {
+    for (uint8_t i = 0; i <= static_cast<uint8_t>(Command::kNextPage); ++i) {
+      if (name == CommandName(static_cast<Command>(i))) {
+        commands.push_back(static_cast<Command>(i));
+      }
+    }
+  }
+  REXLOG_INFO("settings_menu: debug: {} command(s) on the UI thread", commands.size());
+  g_ui->PostTask([commands] {
+    std::lock_guard lock(g_mutex);
+    for (Command command : commands) {
+      if (g_open.load()) {
+        HandleCommand(command, "keyboard");
+      }
+    }
+  });
+}
+
 // --- Input isolation ---------------------------------------------------------------------------
 
 // Last in the pad filter chain (after autoplay, the keyboard and mouse layer and the glyphs), so
@@ -426,6 +460,12 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
     Open(Origin::kDebug);
   }
 
+  if (g_open.load()) {
+    DebugUiCommands();
+  }
+  // A change from the keyboard or the mouse (UI thread) raises the flag too, and the panel can
+  // close before this poll, so the stop is taken before the early return.
+  StopRumble();
   if (!g_open.load() && !g_draining.load()) {
     return;
   }
@@ -874,6 +914,8 @@ void Open(Origin origin) {
     g_nav.Reset(g_last_buttons.load());
     g_open = true;
     g_draining = false;
+    g_opened_ms = NowMs();
+    g_debug_commands_run = false;
     REXLOG_INFO("settings_menu: opened ({}), page {}, language {}",
                 origin == Origin::kDebug ? "debug" : "Options row", PageKey(g_menu.GetPage()),
                 LangCode(g_lang));

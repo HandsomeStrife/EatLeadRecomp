@@ -34,6 +34,11 @@ class SettingsMenuSettings final : public rex::SettingOwner {
               "the menu turns vibration off (the motor stop must not wait for the UI thread). "
               "0 = off",
               rex::Range{0, 10000}, rex::kDebugOnly);
+  REX_SETTING(std::string, debug_ui_commands, "",
+              "Debug: 'seconds:command,command,...'. That long after the menu opens, run the "
+              "commands together on the UI thread, as one frame of keyboard input does (up, down, "
+              "left, right, accept, back, default, alt, prev_page, next_page). Empty = off",
+              rex::kDebugOnly);
 };
 
 SettingsMenuSettings& Settings();
