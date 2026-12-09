@@ -118,6 +118,8 @@ std::vector<Row> Build() {
   // Read when the swap chain is made (d3d12_presenter.cpp), so it needs a restart.
   add(WithApplies(Toggle(Page::kDisplay, "tearing", "gpu.d3d12.allow_tearing"), Applies::kRestart));
   add(Toggle(Page::kDisplay, "letterbox", "gpu.xenos.present_letterbox"));
+  add(Pick(Page::kDisplay, "cursor", "ui.cursor_timeout",
+           {{"val.off", "0"}, {"=3 s", "3"}, {"=10 s", "10"}}));
   add(Button(Page::kDisplay, "reset_page", "", Action::kResetPage));
 
   // Graphics

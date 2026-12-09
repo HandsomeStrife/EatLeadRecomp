@@ -147,6 +147,13 @@ constexpr Text kTexts[] = {
       "Activé" NB ": bandes noires au lieu d'étirer l'image.",
       "An: schwarze Balken statt eines gestreckten Bildes.", "Sì: bande nere invece di allungare l'immagine.",
       "Sí: franjas negras en lugar de estirar la imagen."}},
+    {"row.cursor", {"Hide the mouse cursor", "Masquer le curseur", "Mauszeiger ausblenden", "Nascondi il puntatore", "Ocultar el cursor"}},
+    {"help.cursor",
+     {"Hide the cursor over the window after it has been still this long.",
+      "Masquer le curseur sur la fenêtre quand il reste immobile aussi longtemps.",
+      "Den Mauszeiger über dem Fenster ausblenden, wenn er so lange stillsteht.",
+      "Nascondi il puntatore sulla finestra quando resta fermo così a lungo.",
+      "Ocultar el cursor sobre la ventana cuando lleva este tiempo quieto."}},
 
     // Graphics
     {"row.res_scale", {"Resolution scale", "Échelle de résolution", "Auflösungsskalierung", "Scala di risoluzione", "Escala de resolución"}},

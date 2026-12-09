@@ -15,8 +15,8 @@
 #      consumed, the A that opens and the B that closes the panel don't reach the game
 #   P  the same from the pause menu in a level
 #   N  with the quit items off (eatlead_quit.menu_items=false), PC Settings is still in Options
-#   W  the rows added last (vibration, stick dead zones, controller in the background, resume on
-#      launch): each one changes, is written to the config file, and is what the next start loads
+#   W  the rows added last (cursor hiding, vibration, stick dead zones, controller in the
+#      background, resume on launch): each one changes, is written to the config file, and is what the next start loads
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -313,12 +313,15 @@ quit")
      check "PC Settings is still served" N has "eatlead_quit: Options PC Settings item loaded"
      check "and opens the panel" N has "settings_menu: opened \(Options row\)"
      check "the script ran without failures" N has "autoplay: finished, 0 failure" ;;
-  W) # Both boots run the same steps: Controls (UP wraps to the bottom: vibration, the two dead
-     # zones), then Game (pad in the background, resume). The first boot changes each row from its
+  W) # Both boots run the same steps: Display (UP wraps to the bottom: the cursor), Controls
+     # (vibration, the two dead zones), then Game (pad in the background, resume). The first boot changes each row from its
      # default; in the second each step starts from what the first wrote.
      rm -f "$out/W.toml"
      steps="wait_for settings_menu: opened 120
 wait 1
+$(press_n UP 2)
+press RIGHT
+wait 0.5
 $(press_n RB 2)
 $(press_n UP 4)
 press A
@@ -345,13 +348,14 @@ quit"
 $steps")" --eatlead_settings_menu.debug_open_after_s=20
      cp "$out/W.toml" "$out/W-first.toml" 2>/dev/null
      check "first boot: resume is off" W has "eatlead_resume: off"
+     check "cursor hides after 3 s" W has "right -> ui.cursor_timeout=3$"
      check "vibration off" W has "accept -> hid.vibration=false"
      check "left dead zone 0 -> 10%" W has "right -> hid.left_stick_deadzone=0.1$"
      check "right dead zone 0 -> 5%" W has "right -> hid.right_stick_deadzone=0.05$"
      check "controller in the background on" W has "accept -> hid.sdl.background_events=true"
      check "resume on launch on" W has "accept -> eatlead.resume_on_launch=true"
      # toml++ writes 0.1 as 0.10000000000000001, and indents [hid.sdl].
-     for want in "^vibration = false" "^left_stick_deadzone = 0\.1(0*1)?$" \
+     for want in "^cursor_timeout = 3(\.0)?$" "^vibration = false" "^left_stick_deadzone = 0\.1(0*1)?$" \
                  "^right_stick_deadzone = 0\.05(0*3)?$" "^ *background_events = true" \
                  "^resume_on_launch = true"; do
        check "written: $want" W has "$want" "$out/W-first.toml"
@@ -360,6 +364,7 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
      run W 200 "$(script W "$TO_MENU
 $steps")" --eatlead_settings_menu.debug_open_after_s=20
      check "next boot: resume reads it (no save here, so it stays on the menu)" W has "eatlead_resume: no save file, staying on the menu"
+     check "cursor loaded 3 s (RIGHT: 10 s)" W has "right -> ui.cursor_timeout=10$"
      check "vibration loaded off (A turns it on)" W has "accept -> hid.vibration=true"
      check "left dead zone loaded 10% (RIGHT, RIGHT: 20%)" W has "right -> hid.left_stick_deadzone=0.2$"
      check "right dead zone loaded 5% (RIGHT: 10%)" W has "right -> hid.right_stick_deadzone=0.1$"

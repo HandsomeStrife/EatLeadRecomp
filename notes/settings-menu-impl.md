@@ -141,10 +141,50 @@ Small edits outside the new files:
 - **Title defaults:** `gpu.xenos.precompile_hold_title` (added to `kTitleSettingDefaults` in the PR #16 merge) has
   no row, so the menu neither shows nor resets it.
 
+## The remaining rows (feature/settings-remaining-rows, 2026-12-09)
+- **Audit:** a headless boot enumerated the registry (245 settings), compared with the rows' settings.
+  - **Already rows, and shown:** fps, window mode, monitor, frame limit, letterbox, resolution scale, anisotropic,
+    present effect (bilinear / FSR / CAS), CAS sharpness (with CAS), FSR sharpness and passes (with FSR), FXAA, FOV
+    (50-110°), every KBM setting and binding, the skips, both focus settings, quit items, the updater.
+  - **Rows hidden on Linux only:** `gpu.d3d12.allow_tearing` and `gpu.d3d12.render_target_path` (and the depth fix
+    that depends on the render path) are registered by the D3D12 driver, so they show on Windows only.
+  - **Missing:** the port's `eatlead.resume_on_launch`, and these SDK settings a player would want.
+- **Added:**
+
+| Row | Setting | Page | Values | Applies |
+|-|-|-|-|-|
+| Hide the mouse cursor | `ui.cursor_timeout` | Display | Off / 3 s / 10 s | now |
+| Vibration | `hid.vibration` | Controls | on / off | now (read on every rumble) |
+| Left / Right stick dead zone | `hid.left_stick_deadzone`, `hid.right_stick_deadzone` | Controls | 0-50%, 5% steps (the SDK allows 0-0.99) | now (read on every poll) |
+| Controller in the background | `hid.sdl.background_events` | Game | on / off | now; hidden without the SDL input driver |
+| Resume on launch | `eatlead.resume_on_launch` | Game | on / off | next start (not in the restart banner: a restart now would resume at once) |
+
+- **Test:** settings suite W. The first boot changes each new row and checks the config file. A second boot on that
+  file steps each row again, which shows the value it loaded, and resume logs that it is on ("no save file, staying
+  on the menu" rather than "off"). These mutations each turn W red: the resume row removed, the right dead zone row
+  pointed at the left setting, no config write on a change, a typo in the vibration row's setting.
+- **toml++ writes doubles at full precision** (`left_stick_deadzone = 0.10000000000000001`). It reads back exactly,
+  so it is only cosmetic.
+- **Left out, on purpose:**
+  - `gpu.vsync`: it paces the guest's vblanks, so turning it off speeds the game up (see "The verify items, settled").
+  - `apu.gain`, `apu.mute`: the game's Options has its four volumes. `apu.force_stereo`, `apu.center`, `apu.lfe`,
+    `apu.surround`: surround mix tuning, for few players.
+  - `hid.keybind_*`, `hid.mnk_*`: the SDK's generic keyboard pad, replaced by `eatlead_kbm` / `eatlead_keys`. Showing
+    both would offer two key maps that fight.
+  - `hid.guide_button`, `hid.shared_pads`, `hid.drivers`: no use in a single-player game, or a driver choice.
+  - `ui.resolution`, `ui.video_mode_*`, `ui.aspect_ratio`, `gpu.xenos.present_aspect`, the safe area and overscan:
+    the video mode the title sees. The game is built for 720p 16:9, and resolution scale is the quality setting.
+  - `ui.window_width` / `height`, `ui.min_*`: the window can be resized directly.
+  - `ui.bind.*`: the SDK's debug, console and settings overlays.
+  - `gpu.xenos.async_shader_compilation`, `async_pipeline_wait_ms`, `store_shaders`, the texture cache limits and the
+    other `gpu.xenos.*` accuracy switches: emulation internals, where a wrong value breaks rendering.
+  - `eatlead_kbm.prompt_font`: a file path.
+  - `app.*`, `title.*`, `kernel.*`, `runtime.*`, `perf.*`, `clock.*`, `log.*`, the `debug_*` settings, `updater.feed_url`,
+    `updater.skipped_version` (the update prompt sets it): paths, harness and developer settings.
+
 ## Open
 - A D3D12 look at the panel and at the Options row on the PC (the session was locked at every attempt).
 - Translations: a native speaker's check.
-- `eatlead_kbm.prompt_font` (a file path) is not in the menu.
 - **Repeat under a stall (review SR3, not fixed):** the panel's direction repeat counts wall-clock hold time, so a
   1 s frame hitch with RIGHT held steps twice (R once failed this way under load). Cap it at one step per poll, or
   restart the repeat timer after a long gap.
