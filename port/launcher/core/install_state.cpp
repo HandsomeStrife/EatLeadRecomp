@@ -9,8 +9,7 @@
 #include "game_source.h"
 #include "install_job.h"
 
-#define TOML_EXCEPTIONS 0
-#include "toml.hpp"
+#include "eatlead_toml.h"
 
 namespace eatlead::launcher {
 

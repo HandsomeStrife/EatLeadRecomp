@@ -68,6 +68,27 @@
   - `TOML_EXCEPTIONS=0` is a compile definition of every target that gets the toml++ headers.
   - The settings menu reads its config back with the no-exceptions `parse_result`.
 - **Tests:**
-  - `port/tests/toml_config_test.sh` fails if a target with the headers lacks the definition, or a file sets another mode.
+  - The review found the first static check missed five ways of adding a toml++ file in another mode (notes/review-settings.md,
+    TC1). Now (fix/toml-binary-check):
+    - every file includes toml++ through `port/thirdparty/tomlplusplus/eatlead_toml.h`, which doesn't compile without
+      `TOML_EXCEPTIONS=0`
+    - `port/tests/toml_config_test.sh` forbids any other include of `toml.hpp` and any other toml++ setting, in a file or in CMake
+    - on Linux every build ends with `port/tests/toml_binary_check.sh`: no linked binary may hold toml++ built with exceptions
+      (`toml::vN::ex::` symbols)
   - `port/tests/headless/vulkan_exit_suite.sh` boots twice on Vulkan and requires exit 0. It fails 6/6 at 4cdc16f and passes after
-    the fix.
+    the fix, on a GPU (RADV). On lavapipe it still sees LP1 (below), a different abort.
+
+## Open: lavapipe only, abort in the game's teardown after the quit (LP1, 2026-12-08)
+- **Symptom:** with only Mesa's lavapipe as the Vulkan device (`VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json`),
+  the game exits 134 (SIGABRT) after `eatlead_quit: quit to desktop requested`. glibc reports heap corruption, worded differently
+  from run to run: `double free or corruption (out)` or `(!prev)`, `corrupted size vs. prev_size while consolidating`.
+  - Cold and warm caches alike (suite runs R and W), so it isn't the stored pipeline list.
+  - Not every time: 9 of 10 boots of the fixed build (5 suite runs, 2026-12-08), and 3 of 3 for the reviewer.
+  - RADV on the same build and the Windows D3D12 build exit 0.
+- **Not I1:** the reviewer saw it at 16bb9ff, before the settings menu existed and with every toml++ user already in one mode.
+  The fixed build has one toml++ mode and still aborts.
+- **Where:** the crash stack runs through the SDK's Vulkan backend tearing down (`librexgpu-xenos-vulkan.so`), into `free()`,
+  in some runs from inside `libvulkan_lvp.so`. The SDK's exported symbols are too sparse to name the function.
+- **Next:** ASan (or a Debug SDK) on lavapipe, to find the first bad free. It probably belongs in the SDK, upstream after Dan's yes.
+- **In the tests:** `vulkan_exit_suite.sh` prints the device, and reports this abort as `KNOWN` instead of failing, only when
+  every part of the description above matches.

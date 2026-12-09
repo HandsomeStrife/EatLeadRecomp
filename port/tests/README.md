@@ -22,9 +22,16 @@ lines, screenshots and quit (notes/autoplay.md). `port/tests/autoplay/example.tx
 It then runs the `*_test.sh` scripts. `sdk_version_check_test.sh` configures `port/CMakeLists.txt` against fake SDK
 prefixes and checks which SDK versions the build accepts (`port/cmake/EatleadSdkVersion.cmake`): the pinned base plus at
 least our patch count, nothing else unless `EATLEAD_ALLOW_UNPATCHED_SDK=ON`. It needs CMake 3.25+ (`CMAKE=<path>` if the
-one on `PATH` is older) and a C++ compiler. `toml_config_test.sh` checks that every CMake target given the toml++ headers
-defines `TOML_EXCEPTIONS=0` and that no source file sets another mode: toml++ is header only, and two modes in one program
-corrupted its output and aborted the game (notes/bugs.md, I1).
+one on `PATH` is older) and a C++ compiler. `toml_config_test.sh` guards toml++'s configuration: it is header only, and two
+modes in one program corrupted its output and aborted the game (notes/bugs.md, I1). It checks that port files include toml++
+only through `port/thirdparty/tomlplusplus/eatlead_toml.h`, which doesn't compile without `TOML_EXCEPTIONS=0`; that no source
+sets a `TOML_` macro and no CMake file one other than `TOML_EXCEPTIONS=0`; and that `toml_binary_check.sh` refuses small
+programs built with both modes, stripped, or loading a library that exports toml++.
+
+`toml_binary_check.sh` is the check on what was built. On Linux it runs at the end of every full build of the game or the
+launcher (`eatlead_toml_check`, from `port/cmake/EatleadTomlCheck.cmake`) on every executable and shared library the build
+links: any `toml::vN::ex::` symbol (toml++ built with exceptions), no symbol table, or a loaded library exporting toml++
+fails the build. Building one target alone (`--target eatlead`) skips it.
 
 ## Headless game tests (Linux, about 5 minutes)
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
@@ -98,6 +105,10 @@ port/tests/headless/vulkan_exit_suite.sh    # R then W; needs a Vulkan device (a
 Unlike the others this runs the real Vulkan driver, since the stored pipeline list only exists there. R boots on a fresh
 cache, which writes the list, and quits 5 s after the front end; W boots on the same cache, so the list is created at
 startup, and quits the same way. Both must exit 0; W must create the list, write `warm.toml` and log no abort (I1).
+It prints the Vulkan device it ran on (`VK_ICD_FILENAMES` picks one; on this server the default is the AMD GPU). On lavapipe
+alone the game also aborts in its teardown after the quit, a separate open bug (notes/bugs.md, LP1). That abort is reported
+`KNOWN` and not counted, but only when everything matches it: lavapipe, after the logged quit, a glibc heap error, the crash
+stack in the SDK's Vulkan backend, and none of I1's signs (`bad_alloc`, `out of memory`, `terminate`).
 
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
 running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a,70:lt/240"` presses pad

@@ -17,8 +17,7 @@
 #include "core/wizard_model.h"
 #include "fixtures.h"
 
-#define TOML_EXCEPTIONS 0
-#include "toml.hpp"
+#include "eatlead_toml.h"
 #include "wizard_util.h"
 
 using namespace eatlead::launcher;

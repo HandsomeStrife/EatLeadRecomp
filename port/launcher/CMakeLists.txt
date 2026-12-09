@@ -13,6 +13,8 @@ if (NOT DEFINED PROJECT_NAME)
   set(CMAKE_CXX_STANDARD 23)
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   set(EATLEAD_LAUNCHER_STANDALONE ON)
+  # The game's build includes this itself.
+  include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/EatleadTomlCheck.cmake)
 else ()
   enable_language(C)
 endif ()
