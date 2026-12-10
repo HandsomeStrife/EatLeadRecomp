@@ -48,6 +48,8 @@ struct RecycleResult {
   std::string error;
   /** False when the file was never handed to the Recycle Bin (a check before it refused). */
   bool touched = true;
+  /** The installed files couldn't all be flushed to the disk: a drive problem, not the image's. */
+  bool disk_problem = false;
 };
 
 /** How a file is removed. The wizard uses the system's; tests count the calls. */

@@ -595,7 +595,8 @@ TEST(iso_delete_waits_for_the_installed_game_to_be_on_disk) {
   CHECK(wizard.Finish().empty());
   TickDelete(wizard);
   CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
-  CHECK(wizard.IsoMessage().find("saved to the disk") != std::string::npos);
+  CHECK(wizard.IsoMessage().find("was kept") != std::string::npos);
+  CHECK(wizard.IsoMessage().find("repair") != std::string::npos);
   CHECK(fs::exists(w.image) && bin.recycled.empty());
 }
 

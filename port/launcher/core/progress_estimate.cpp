@@ -90,11 +90,15 @@ std::string TimeLeftClock::Update(uint64_t job, double fraction) {
   return eta_.Text();
 }
 
-std::string FormatMegabytes(uint64_t bytes) {
-  std::string digits = std::to_string((bytes + 500000) / 1000000);
+std::string FormatCount(uint64_t count) {
+  std::string digits = std::to_string(count);
   for (int at = static_cast<int>(digits.size()) - 3; at > 0; at -= 3) digits.insert(at, ",");
-  return digits + " MB";
+  return digits;
 }
+
+std::string FormatMegabytes(uint64_t bytes) { return FormatCount((bytes + (1u << 19)) >> 20) + " MB"; }
+
+std::string FormatGigabytes(uint64_t bytes) { return std::format("{:.1f} GB", double(bytes) / double(1ull << 30)); }
 
 std::string FormatTimeLeft(double seconds) {
   if (seconds < 50.0) return "Less than a minute left";

@@ -376,12 +376,11 @@ void WizardDialog::DrawInstalling() {
   ImGui::TextDisabled("%s of %s %s", FormatMegabytes(job->BytesDone()).c_str(),
                       FormatMegabytes(job->BytesTotal()).c_str(), copying ? "copied" : "checked");
   if (const std::string folder = DescribeGameFolder(job->CurrentFile()); !folder.empty()) {
-    ImGui::TextDisabled("%s %s: file %llu of %llu", copying ? "Copying" : "Checking", folder.c_str(),
-                        static_cast<unsigned long long>(std::min(files_done + 1, files_total)),
-                        static_cast<unsigned long long>(files_total));
+    ImGui::TextDisabled("%s %s: file %s of %s", copying ? "Copying" : "Checking", folder.c_str(),
+                        FormatCount(std::min(files_done + 1, files_total)).c_str(), FormatCount(files_total).c_str());
   } else {
-    ImGui::TextDisabled("File %llu of %llu", static_cast<unsigned long long>(std::min(files_done + 1, files_total)),
-                        static_cast<unsigned long long>(files_total));
+    ImGui::TextDisabled("File %s of %s", FormatCount(std::min(files_done + 1, files_total)).c_str(),
+                        FormatCount(files_total).c_str());
   }
   const std::string left = install_eta_.Update(model_.JobSerial(), fraction);
   Wrapped(left.empty() ? std::string("Working out how long this will take...") : left);
@@ -548,19 +547,19 @@ void WizardDialog::DrawDeleteIso() {
       // Unticked until the player ticks it. A missed click only counts the strict way, as for a
       // destructive button.
       bool remove = model_.DeleteIso();
-      const std::string label =
-          std::format("Delete my game file ({}, {}) to free up space. You'll need it again if you ever "
-                      "reinstall or repair the game.",
-                      offer->name, Gb(offer->size));
-      ImGui::PushTextWrapPos(0.0f);
-      const bool toggled = ImGui::Checkbox(label.c_str(), &remove);
-      ImGui::PopTextWrapPos();
+      // A checkbox label doesn't wrap, so the details go underneath it.
+      const bool toggled = ImGui::Checkbox("Delete my game file to free up space", &remove);
       if (toggled) {
         model_.SetDeleteIso(remove);
       } else if (Clicked(false, true)) {
         model_.SetDeleteIso(!remove);
       }
+      ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+      ImGui::TextDisabled("%s", std::format("{}, {}. You'll need it again if you ever reinstall or repair the game.",
+                                            offer->name, FormatGigabytes(offer->size))
+                                    .c_str());
       if (model_.DeleteIso()) ImGui::TextDisabled("It goes to the Recycle Bin when you press Play.");
+      ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
       break;
     }
     case State::kWorking:

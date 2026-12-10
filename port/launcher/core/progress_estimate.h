@@ -75,7 +75,14 @@ class TimeLeftClock {
   TimeLeft eta_;
 };
 
-/** "1,234 MB": sizes on the progress pages, in whole megabytes (10^6 bytes, as Windows rounds). */
+/**
+ * "1,234 MB": sizes on the progress pages, in whole megabytes as File Explorer counts them
+ * (1,048,576 bytes), so the numbers match what the player sees there.
+ */
 std::string FormatMegabytes(uint64_t bytes);
+/** "7.3 GB", in File Explorer's units (1,073,741,824 bytes), one decimal. */
+std::string FormatGigabytes(uint64_t bytes);
+/** "11,265". */
+std::string FormatCount(uint64_t count);
 
 }  // namespace eatlead::launcher

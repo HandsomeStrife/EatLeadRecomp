@@ -131,13 +131,20 @@ TEST(time_left_is_clamped) {
   CHECK_EQ(done.Text(), std::string("Less than a minute left"));
 }
 
-TEST(progress_megabytes) {
+TEST(progress_sizes_in_explorers_units) {
+  // File Explorer counts 1,048,576 bytes to the MB: the ISO it lists as 7,651,848 KB is 7.3 GB.
   CHECK_EQ(FormatMegabytes(0), std::string("0 MB"));
-  CHECK_EQ(FormatMegabytes(499999), std::string("0 MB"));
-  CHECK_EQ(FormatMegabytes(500000), std::string("1 MB"));
-  CHECK_EQ(FormatMegabytes(999'000'000), std::string("999 MB"));
-  CHECK_EQ(FormatMegabytes(5'912'345'678ull), std::string("5,912 MB"));
-  CHECK_EQ(FormatMegabytes(1'234'567'000'000ull), std::string("1,234,567 MB"));
+  CHECK_EQ(FormatMegabytes((1u << 19) - 1), std::string("0 MB"));
+  CHECK_EQ(FormatMegabytes(1u << 19), std::string("1 MB"));
+  CHECK_EQ(FormatMegabytes(999ull << 20), std::string("999 MB"));
+  CHECK_EQ(FormatMegabytes(7'651'848ull << 10), std::string("7,473 MB"));
+  CHECK_EQ(FormatMegabytes(1'234'567ull << 20), std::string("1,234,567 MB"));
+  CHECK_EQ(FormatGigabytes(7'651'848ull << 10), std::string("7.3 GB"));
+  CHECK_EQ(FormatGigabytes(0), std::string("0.0 GB"));
+  CHECK_EQ(FormatCount(0), std::string("0"));
+  CHECK_EQ(FormatCount(999), std::string("999"));
+  CHECK_EQ(FormatCount(11265), std::string("11,265"));
+  CHECK_EQ(FormatCount(1234567), std::string("1,234,567"));
 }
 
 TEST(time_left_wording) {

@@ -160,7 +160,12 @@ void WizardModel::Tick() {
         iso_state_ = IsoDeleteState::kFailed;
         std::error_code ec;
         iso_message_ =
-            !result.touched ? std::format("Your game file was left alone: {}. The game is installed.", result.error)
+            result.disk_problem
+                ? std::format("Your game file was kept, because the installed game couldn't all be saved to "
+                              "the disk ({}). Check that the drive is working. If the game has trouble "
+                              "starting, use \"Open the install wizard\" in PC Settings to repair it.",
+                              result.error)
+            : !result.touched ? std::format("Your game file was left alone: {}. The game is installed.", result.error)
             : fs::exists(iso_identity_->path, ec)
                 ? std::format("Your game file couldn't be deleted ({}), so it's still there. The game is "
                               "installed; you can delete the file yourself.",
@@ -661,8 +666,7 @@ std::string WizardModel::Finish() {
     // The copy was checked as it was read, but not yet flushed to the disk: make sure it's there
     // before the only other copy goes.
     if (const std::string error = FlushInstalledFiles(target, *manifest); !error.empty()) {
-      return RecycleResult{RecycleOutcome::kFailed, "the installed game couldn't be saved to the disk first: " + error,
-                           false};
+      return RecycleResult{RecycleOutcome::kFailed, error, false, true};
     }
     if (const std::string why = WhyNotSameIso(identity); !why.empty()) {
       return RecycleResult{RecycleOutcome::kFailed, "it isn't the file the game was installed from: " + why, false};
