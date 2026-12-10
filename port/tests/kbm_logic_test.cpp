@@ -161,6 +161,25 @@ void TestTitleStart() {
   Check(t.Apply(kButtonA | kButtonB, false) == (kButtonA | kButtonB), "elsewhere A is untouched");
 }
 
+// In the front end's menus the START keys (Escape) press B, back; elsewhere (title, movies, levels)
+// they stay START. Decided at the press (Dan: Esc did not leave the front end's Options screen).
+void TestFrontEndBack() {
+  FrontEndBack b;
+  Check(b.Apply(0, true) == 0, "menus, no keys: nothing");
+  Check(b.Apply(kStart, true) == kButtonB, "menus: Escape (START) becomes B");
+  Check(b.Apply(kStart, false) == kButtonB, "held while a level loads: stays B, never pauses");
+  Check(b.Apply(0, false) == 0, "released: nothing");
+  Check(b.Apply(kStart, false) == kStart, "in a level (or title, or movie): Escape is START");
+  Check(b.Apply(kStart, true) == kStart, "held into the menus: stays START");
+  Check(b.Apply(0, true) == 0, "released in the menus");
+  Check(b.Apply(kStart | kDpadDown, true) == (kButtonB | kDpadDown),
+        "menus: other keys pass through, START becomes B");
+  Check(b.Apply(kDpadDown, true) == kDpadDown, "START released, another key held: no B");
+  Check(b.Apply(kButtonA, true) == kButtonA, "menus: A is untouched");
+  Check(b.Apply(kButtonB, false) == kButtonB, "B (E) is B everywhere");
+  Check(b.Apply(kButtonY, false) == kButtonY, "Q is Y everywhere");
+}
+
 // The title is DG_Splash by its whole name (review T2: not the demo's DG_Splash_Marketing).
 void TestTitleSplashName() {
   Check(ShowsTitleSplash("FullscreenUI.Show( DG_Splash, 1 handler "), "the title's Show op");
@@ -450,6 +469,7 @@ int main() {
   TestDeviceSwitch();
   TestPadPresence();
   TestTitleStart();
+  TestFrontEndBack();
   TestTitleSplashName();
   TestPadActivity();
   TestAimAssist();

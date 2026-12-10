@@ -41,6 +41,7 @@ u32 ActiveCineManager();
 bool CutsceneActive(bool* retail_skippable);
 bool Readable(u32 addr, u32 size);  // [addr, addr + size) is committed, readable guest memory
 bool InGameplayMap();      // the last map loaded is not the front end
+bool InFrontEndMap();      // the last map loaded is the front end (title and main menus)
 std::string CurrentMap();  // "maps\<hash>.map", lower case, empty before the first
 double SecondsSinceFirstFrame();
 bool LogEnabled();         // eatlead_debug.log_game_state, for the flow features' debug lines

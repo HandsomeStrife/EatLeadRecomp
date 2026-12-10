@@ -88,7 +88,7 @@ with a level 1 save (the `user` folder of a `flow_suite.sh G` run has one). The 
 | Y | a stick push on the load prompt | the walk is cancelled and never answers the prompt (no op 6), no level loads |
 
 ```
-port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O P E M
+port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O P E M X
 ```
 K, R and O drive `port/tests/autoplay/prompts.txt` (Enter on the title; main menu: a pad press, a key, a pad press and a key
 at once, Enter). Headless runs have no controller.
@@ -100,6 +100,7 @@ at once, Enter). Headless runs have no controller.
 | P | a controller faked (`eatlead_kbm.debug_fake_pad`), `autoplay/prompts_pad.txt` | the prompts stay on the game's sheet until the first key; Enter on the title still presses START |
 | E | Enter moved to X, A on Space only, `autoplay/prompts_enter_rebound.txt` | Enter does not leave the title; Space does |
 | M | new game into level 1 (`autoplay/prompts_pause.txt`, skips_D's path), START in the opening cutscene | Enter on the pause menu is A: it opens Options, presses no START and does not unpause (about 30 s longer) |
+| X | keys only (`autoplay/prompts_back.txt`): Escape on the title, on the front end's Options, then in level 1's cutscene, Q in its pause menu | Escape is START on the title, B (back) on Options, which closes; New Game works after; in the level Escape is never B, pauses, and Q skips |
 
 ```
 port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
