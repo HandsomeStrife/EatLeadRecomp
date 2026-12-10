@@ -1,6 +1,8 @@
 // eatlead launcher tests - the wizard flow, driven the way the dialog drives it
 
 #include <atomic>
+#include <mutex>
+#include <vector>
 #include <chrono>
 #include <thread>
 
@@ -288,4 +290,275 @@ TEST(wizard_disc_check_during_a_check_runs_again_after) {
   }
   CHECK(wizard.UnreadableDisc().has_value());
   CHECK_EQ(scans.load(), 2);
+}
+
+// Deleting the disc image after the install -----------------------------------------------------
+
+namespace {
+
+/** A pretend Recycle Bin and delete that only count and remember. */
+struct FakeBin {
+  RecycleOutcome outcome = RecycleOutcome::kRecycled;
+  std::vector<fs::path> recycled;
+  std::vector<fs::path> removed;
+  std::mutex mutex;
+
+  IsoRemover Remover() {
+    IsoRemover remover;
+    remover.recycle = [this](const fs::path& path) {
+      std::lock_guard lock(mutex);
+      recycled.push_back(path);
+      if (outcome == RecycleOutcome::kRecycled) fs::remove(path);
+      return RecycleResult{outcome, outcome == RecycleOutcome::kFailed ? "in use" : ""};
+    };
+    remover.remove = [this](const fs::path& path) {
+      std::lock_guard lock(mutex);
+      removed.push_back(path);
+      fs::remove(path);
+      return std::string();
+    };
+    return remover;
+  }
+};
+
+/** A clean copy from the image, ending on Done. */
+void CopyToDone(WizardModel& wizard, const fs::path& source) {
+  wizard.PickSource(source);
+  TickWhile(wizard, WizardPage::kChecking);
+  test::PressInstall(wizard);
+  TickWhile(wizard, WizardPage::kInstalling);
+}
+
+/** Ticks until the delete has an outcome (or the wizard finished). */
+void TickDelete(WizardModel& wizard) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  while (!wizard.Finished() && wizard.IsoState() == WizardModel::IsoDeleteState::kWorking &&
+         std::chrono::steady_clock::now() < deadline) {
+    wizard.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+}  // namespace
+
+TEST(iso_delete_offered_unticked_after_a_verified_copy) {
+  World w = MakeWorld("iso_offer");
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);
+  CHECK(wizard.Page() == WizardPage::kDone);
+  const auto offer = wizard.DeleteIsoOffer();
+  CHECK(offer.has_value());
+  CHECK(offer && offer->name == "Eat Lead.iso" && offer->size == fs::file_size(w.image));
+  CHECK(!wizard.DeleteIso());  // Unticked.
+  // Left unticked: Play finishes and the file is never touched.
+  CHECK(wizard.Finish().empty());
+  CHECK(wizard.Finished());
+  CHECK(fs::exists(w.image));
+  CHECK(bin.recycled.empty() && bin.removed.empty());
+}
+
+TEST(iso_delete_ticked_goes_to_the_recycle_bin) {
+  World w = MakeWorld("iso_recycle");
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);
+  wizard.SetDeleteIso(true);
+  CHECK(wizard.Finish().empty());
+  CHECK(!wizard.Finished());  // Not until the file has gone.
+  TickDelete(wizard);
+  CHECK(wizard.Finished());
+  CHECK_EQ(bin.recycled.size(), size_t(1));
+  CHECK(bin.recycled.size() == 1 && bin.recycled[0] == fs::absolute(w.image));
+  CHECK(bin.removed.empty());  // Never deleted for good without asking.
+  CHECK(!fs::exists(w.image));
+  // The install stands on its own.
+  CHECK(CheckInstall(wizard.Record(), w.manifest).health == InstallHealth::kOk);
+}
+
+TEST(iso_delete_not_offered_for_a_folder_or_playing_from_the_image) {
+  {
+    World w = MakeWorld("iso_folder");
+    WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+    wizard.PickSource(w.folder);
+    TickWhile(wizard, WizardPage::kChecking);
+    wizard.SetChoice(InstallChoice::kCopy);  // Even copied from an extracted folder.
+    test::PressInstall(wizard);
+    TickWhile(wizard, WizardPage::kInstalling);
+    CHECK(wizard.Page() == WizardPage::kDone);
+    CHECK(!wizard.DeleteIsoOffer().has_value());
+    wizard.SetDeleteIso(true);  // Even if asked anyway.
+    CHECK(wizard.Finish().empty());
+    CHECK(wizard.Finished());
+    CHECK(fs::exists(w.folder / "default.xex"));
+  }
+  {
+    World w = MakeWorld("iso_play_image");
+    FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+    WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+    wizard.SetIsoRemover(bin.Remover());
+    wizard.PickSource(w.image);
+    TickWhile(wizard, WizardPage::kChecking);
+    wizard.SetChoice(InstallChoice::kUseImage);  // The game plays from it: never offered.
+    test::PressInstall(wizard);
+    TickWhile(wizard, WizardPage::kInstalling);
+    CHECK(wizard.Page() == WizardPage::kDone);
+    CHECK(!wizard.DeleteIsoOffer().has_value());
+    wizard.SetDeleteIso(true);
+    CHECK(wizard.Finish().empty());
+    CHECK(wizard.Finished() && fs::exists(w.image) && bin.recycled.empty());
+  }
+}
+
+TEST(iso_delete_not_offered_after_accepting_damaged_files) {
+  World w = MakeWorld("iso_damaged");
+  w.files["Maps/A.map"] = test::Pattern(10000, 99);  // Differs from the manifest.
+  test::WriteBytes(w.image, test::BuildXiso(w.files, 0x20600));
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);
+  CHECK(wizard.Page() == WizardPage::kProblems);
+  wizard.AcceptProblems();
+  TickWhile(wizard, WizardPage::kPreparingShaders);
+  CHECK(wizard.Page() == WizardPage::kDone);
+  CHECK(!wizard.DeleteIsoOffer().has_value());
+  wizard.SetDeleteIso(true);
+  CHECK(wizard.Finish().empty());
+  CHECK(wizard.Finished() && fs::exists(w.image) && bin.recycled.empty());
+}
+
+TEST(iso_delete_not_offered_after_a_resumed_copy) {
+  World w = MakeWorld("iso_resumed");
+  {
+    WizardModel first(w.manifest, w.paths, std::nullopt, {});
+    first.CancelAfterFilesForTesting(2);
+    CopyToDone(first, w.image);
+    CHECK(first.Page() == WizardPage::kCancelled);
+  }
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);  // Resumes from the journal: the first files aren't hashed again.
+  CHECK(wizard.Page() == WizardPage::kDone);
+  CHECK(wizard.Report().resumed);
+  CHECK(!wizard.DeleteIsoOffer().has_value());
+}
+
+TEST(iso_delete_refuses_a_replaced_or_changed_file) {
+  // Each way the file at that path can stop being the one installed from. The install is kept
+  // and the file is left alone; nothing is recycled or deleted.
+  enum class Change { kCopiedOver, kReplacedSameSize, kTouched, kResized, kGone };
+  for (Change change : {Change::kCopiedOver, Change::kReplacedSameSize, Change::kTouched, Change::kResized,
+                        Change::kGone}) {
+    World w = MakeWorld("iso_changed_" + std::to_string(static_cast<int>(change)));
+    FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+    WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+    wizard.SetIsoRemover(bin.Remover());
+    CopyToDone(wizard, w.image);
+    CHECK(wizard.DeleteIsoOffer().has_value());
+    const auto write_time = fs::last_write_time(w.image);
+    switch (change) {
+      case Change::kCopiedOver: {
+        // Another disc image copied over it, as a player would.
+        test::FileMap other = w.files;
+        other["Maps/B.map"] = test::Pattern(1, 77);
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        test::WriteBytes(w.image, test::BuildXiso(other, 0x20600));
+        break;
+      }
+      case Change::kReplacedSameSize: {
+        // Another image cut to exactly the same size, with the same last-write time put back.
+        test::FileMap other = w.files;
+        other["readme.txt"] = test::Pattern(10, 78);
+        std::vector<uint8_t> bytes = test::BuildXiso(other, 0x20600);
+        bytes.resize(fs::file_size(w.image));
+        test::WriteBytes(w.image, bytes);
+        fs::last_write_time(w.image, write_time);
+        break;
+      }
+      case Change::kTouched:
+        fs::last_write_time(w.image, write_time + std::chrono::seconds(5));
+        break;
+      case Change::kResized:
+        fs::resize_file(w.image, fs::file_size(w.image) + 2048);
+        fs::last_write_time(w.image, write_time);
+        break;
+      case Change::kGone:
+        fs::rename(w.image, w.image.parent_path() / "moved.iso");
+        break;
+    }
+    wizard.SetDeleteIso(true);
+    CHECK(wizard.Finish().empty());
+    TickDelete(wizard);
+    CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
+    CHECK(wizard.IsoMessage().find("still there") != std::string::npos);
+    CHECK(bin.recycled.empty() && bin.removed.empty());
+    CHECK(change == Change::kGone || fs::exists(w.image));
+    // A failed delete never fails the install: the record is saved and Play finishes.
+    CHECK(CheckInstall(wizard.Record(), w.manifest).health == InstallHealth::kOk);
+    CHECK(wizard.Finish().empty());
+    CHECK(wizard.Finished());
+  }
+}
+
+TEST(iso_delete_asks_before_deleting_for_good) {
+  for (bool answer : {false, true}) {
+    World w = MakeWorld(answer ? "iso_nuke_yes" : "iso_nuke_no");
+    FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+    WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+    bin.outcome = RecycleOutcome::kNotRecyclable;  // Too big for the bin, or a USB drive.
+    wizard.SetIsoRemover(bin.Remover());
+    CopyToDone(wizard, w.image);
+    wizard.SetDeleteIso(true);
+    CHECK(wizard.Finish().empty());
+    TickDelete(wizard);
+    CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kAskPermanent);
+    CHECK(!wizard.Finished());
+    CHECK(fs::exists(w.image) && bin.removed.empty());
+    CHECK(wizard.Finish().empty());  // Play alone doesn't answer the question.
+    CHECK(!wizard.Finished() && fs::exists(w.image));
+    wizard.AnswerPermanentDelete(answer);
+    CHECK(wizard.Finished());
+    CHECK_EQ(fs::exists(w.image), !answer);
+    CHECK_EQ(bin.removed.size(), size_t(answer ? 1 : 0));
+  }
+}
+
+TEST(iso_delete_checks_again_before_deleting_for_good) {
+  World w = MakeWorld("iso_nuke_changed");
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  bin.outcome = RecycleOutcome::kNotRecyclable;
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);
+  wizard.SetDeleteIso(true);
+  CHECK(wizard.Finish().empty());
+  TickDelete(wizard);
+  CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kAskPermanent);
+  // While the question is up, a different file takes its place.
+  fs::last_write_time(w.image, fs::last_write_time(w.image) + std::chrono::seconds(5));
+  wizard.AnswerPermanentDelete(true);
+  CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
+  CHECK(fs::exists(w.image) && bin.removed.empty());
+  CHECK(wizard.Finish().empty() && wizard.Finished());
+}
+
+TEST(iso_delete_failure_never_fails_the_install) {
+  World w = MakeWorld("iso_in_use");
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  bin.outcome = RecycleOutcome::kFailed;
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);
+  wizard.SetDeleteIso(true);
+  CHECK(wizard.Finish().empty());
+  TickDelete(wizard);
+  CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
+  CHECK(wizard.IsoMessage().find("in use") != std::string::npos);
+  CHECK(fs::exists(w.image));
+  CHECK(CheckInstall(wizard.Record(), w.manifest).health == InstallHealth::kOk);
+  CHECK(wizard.Finish().empty() && wizard.Finished());
 }

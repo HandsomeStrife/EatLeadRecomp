@@ -146,6 +146,24 @@ void WizardModel::Tick() {
   if (searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     found_ = searching_.get();
   }
+  if (iso_job_.valid() && iso_job_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    const RecycleResult result = iso_job_.get();
+    switch (result.outcome) {
+      case RecycleOutcome::kRecycled:
+        iso_state_ = IsoDeleteState::kNone;
+        finished_ = true;
+        break;
+      case RecycleOutcome::kNotRecyclable:
+        iso_state_ = IsoDeleteState::kAskPermanent;
+        break;
+      case RecycleOutcome::kFailed:
+        iso_state_ = IsoDeleteState::kFailed;
+        iso_message_ = std::format("Your game file couldn't be deleted ({}), so it's still there. The "
+                                   "game is installed; you can delete the file yourself.",
+                                   result.error);
+        break;
+    }
+  }
   if (drive_check_.valid() && drive_check_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     unreadable_disc_ = drive_check_.get();
     if (std::exchange(drive_check_again_, false)) CheckDiscDrives(std::move(drive_scanner_));
@@ -158,6 +176,13 @@ void WizardModel::Tick() {
       return;
     }
     probe_ = std::move(result);
+    iso_identity_.reset();
+    if (const auto* image = dynamic_cast<const DiscImageSource*>(probe_->source.get())) {
+      // Who the install came from, to make sure that's the file a later delete would touch.
+      std::error_code ec;
+      const fs::path absolute = fs::absolute(source_path_, ec);
+      if (!ec) iso_identity_ = IsoIdentity{absolute, image->ImageSize(), image->RootStamp(), FileStamp(absolute)};
+    }
     // Folders default to "use where it is": they are already extracted.
     choice_ = probe_->is_image ? InstallChoice::kCopy : InstallChoice::kUseFolder;
     if (verifying_) {
@@ -606,11 +631,66 @@ std::string WizardModel::Finish() {
     finished_ = true;
     return {};
   }
+  if (iso_state_ == IsoDeleteState::kFailed) {
+    finished_ = true;  // Play again after a failed delete: the install itself is done.
+    return {};
+  }
+  if (iso_state_ != IsoDeleteState::kNone) return {};  // Deleting, or waiting for an answer.
   InstallRecord record = BuildRecord();
   if (auto saved = record.Save(paths_.InstallRecord()); !saved) return saved.error();
   record_ = std::move(record);
-  finished_ = true;
+  if (!delete_iso_ || !DeleteIsoOffer()) {
+    finished_ = true;
+    return {};
+  }
+  // The install is saved: whatever happens to the file from here can't undo it.
+  probe_->source.reset();  // Close the image, or Windows won't let it go.
+  iso_state_ = IsoDeleteState::kWorking;
+  iso_job_ = std::async(std::launch::async, [identity = *iso_identity_, recycle = iso_remover_.recycle] {
+    if (const std::string why = WhyNotSameIso(identity); !why.empty()) {
+      return RecycleResult{RecycleOutcome::kFailed, "it isn't the file the game was installed from: " + why};
+    }
+    return recycle(identity.path);
+  });
   return {};
+}
+
+std::optional<WizardModel::IsoOffer> WizardModel::DeleteIsoOffer() const {
+  if (page_ != WizardPage::kDone || verifying_ || choice_ != InstallChoice::kCopy || !iso_identity_ ||
+      !probe_ || !probe_->is_image) {
+    return std::nullopt;
+  }
+  // Every file checked in this run: a resumed copy took some files on trust from the journal.
+  if (report_.state != JobState::kDone || report_.resumed || report_.override_accepted ||
+      !report_.mismatched.empty() || !report_.missing.empty() || report_.files == 0) {
+    return std::nullopt;
+  }
+  return IsoOffer{PathToUtf8(iso_identity_->path.filename()), iso_identity_->size};
+}
+
+void WizardModel::AnswerPermanentDelete(bool delete_it) {
+  if (iso_state_ != IsoDeleteState::kAskPermanent) return;
+  if (!delete_it) {
+    iso_state_ = IsoDeleteState::kNone;
+    finished_ = true;
+    return;
+  }
+  // Checked again: the question may have sat on screen for a while.
+  std::string error;
+  if (const std::string why = WhyNotSameIso(*iso_identity_); !why.empty()) {
+    error = "it isn't the file the game was installed from: " + why;
+  } else {
+    error = iso_remover_.remove(iso_identity_->path);
+  }
+  if (error.empty()) {
+    iso_state_ = IsoDeleteState::kNone;
+    finished_ = true;
+    return;
+  }
+  iso_state_ = IsoDeleteState::kFailed;
+  iso_message_ = std::format("Your game file couldn't be deleted ({}), so it's still there. The game is "
+                             "installed; you can delete the file yourself.",
+                             error);
 }
 
 }  // namespace eatlead::launcher

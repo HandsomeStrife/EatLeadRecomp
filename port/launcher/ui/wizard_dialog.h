@@ -65,6 +65,7 @@ class WizardDialog final : public LatchedDialog {
   void DrawResume();
   void DrawPreparingShaders();
   void DrawDone();
+  void DrawDeleteIso();
   void DrawFooter();
   void DrawPickerNotice();
   void DrawPathEntry(const char* label, PickRequest kind);

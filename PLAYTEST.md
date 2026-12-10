@@ -87,7 +87,8 @@ Copying can take a while, especially from a hard disk. The page shows how much i
 
 ![Installing](docs/playtest/3-installing.png)
 
-When it says **All set!**, click **Play**:
+When it says **All set!**, click **Play**. If you want the disk space back, you can first tick **Delete my game file**: the
+`.iso` goes to the Recycle Bin (you'll need it again only if you ever reinstall or repair the game):
 
 ![All set](docs/playtest/4-done.png)
 

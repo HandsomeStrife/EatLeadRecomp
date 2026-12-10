@@ -17,6 +17,7 @@
 #include "disc_manifest.h"
 #include "install_job.h"
 #include "install_state.h"
+#include "iso_cleanup.h"
 #include "optical_disc.h"
 #include "paths.h"
 #include "preflight.h"
@@ -197,6 +198,31 @@ class WizardModel {
   void Back();
   const InstallReport& Report() const { return report_; }
 
+  // Done: offering to delete the disc image the copy came from (unticked unless the player ticks).
+  struct IsoOffer {
+    std::string name;
+    uint64_t size = 0;
+  };
+  /**
+   * The offer, only for a fresh copy from a disc image in which every file was checked and matched
+   * in this run (not a folder, not a resumed copy, nothing accepted as damaged).
+   */
+  std::optional<IsoOffer> DeleteIsoOffer() const;
+  void SetDeleteIso(bool yes) { delete_iso_ = yes; }
+  bool DeleteIso() const { return delete_iso_; }
+  enum class IsoDeleteState {
+    kNone,
+    kWorking,       ///< Checking it's the same file, then moving it to the Recycle Bin.
+    kAskPermanent,  ///< It can't go to the Recycle Bin: delete it for good, or keep it?
+    kFailed,        ///< Left where it was; IsoMessage says why. Play finishes.
+  };
+  IsoDeleteState IsoState() const { return iso_state_; }
+  const std::string& IsoMessage() const { return iso_message_; }
+  /** After kAskPermanent: true deletes it for good, false keeps it. */
+  void AnswerPermanentDelete(bool delete_it);
+  /** For tests: a pretend Recycle Bin and delete. */
+  void SetIsoRemover(IsoRemover remover) { iso_remover_ = std::move(remover); }
+
   // Preparing shaders.
   /**
    * Gives the plan for preparing shaders for an install (or nothing, to go straight to Done: no
@@ -303,6 +329,13 @@ class WizardModel {
   std::future<std::optional<DiscInDrive>> drive_check_;
   bool drive_check_again_ = false;
   std::optional<DiscInDrive> unreadable_disc_;
+
+  std::optional<IsoIdentity> iso_identity_;  ///< The image as it was when probed.
+  bool delete_iso_ = false;
+  IsoDeleteState iso_state_ = IsoDeleteState::kNone;
+  std::string iso_message_;
+  IsoRemover iso_remover_ = SystemIsoRemover();
+  std::future<RecycleResult> iso_job_;
 };
 
 }  // namespace eatlead::launcher

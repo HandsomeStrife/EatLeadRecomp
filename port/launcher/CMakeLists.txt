@@ -69,6 +69,7 @@ add_library(eatlead_launcher_core STATIC
   core/probe.cpp
   core/install_job.cpp
   core/install_state.cpp
+  core/iso_cleanup.cpp
   core/paths.cpp
   core/open_url.cpp
   core/preflight.cpp

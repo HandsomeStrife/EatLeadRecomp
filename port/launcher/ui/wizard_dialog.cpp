@@ -531,9 +531,57 @@ void WizardDialog::DrawDone() {
   } else if (Clicked(false)) {
     model_.SetCheckForUpdates(!updates);
   }
+  DrawDeleteIso();
+  const WizardModel::IsoDeleteState iso = model_.IsoState();
+  if (iso == WizardModel::IsoDeleteState::kWorking || iso == WizardModel::IsoDeleteState::kAskPermanent) return;
   ImGui::Spacing();
   if (BigButton("Play")) finish_error_ = model_.Finish();
   Warning(finish_error_);
+}
+
+void WizardDialog::DrawDeleteIso() {
+  using State = WizardModel::IsoDeleteState;
+  const std::optional<WizardModel::IsoOffer> offer = model_.DeleteIsoOffer();
+  if (!offer) return;
+  switch (model_.IsoState()) {
+    case State::kNone: {
+      // Unticked until the player ticks it. A missed click only counts the strict way, as for a
+      // destructive button.
+      bool remove = model_.DeleteIso();
+      const std::string label =
+          std::format("Delete my game file ({}, {}) to free up space. You'll need it again if you ever "
+                      "reinstall or repair the game.",
+                      offer->name, Gb(offer->size));
+      ImGui::PushTextWrapPos(0.0f);
+      const bool toggled = ImGui::Checkbox(label.c_str(), &remove);
+      ImGui::PopTextWrapPos();
+      if (toggled) {
+        model_.SetDeleteIso(remove);
+      } else if (Clicked(false, true)) {
+        model_.SetDeleteIso(!remove);
+      }
+      if (model_.DeleteIso()) ImGui::TextDisabled("It goes to the Recycle Bin when you press Play.");
+      break;
+    }
+    case State::kWorking:
+      ImGui::Spacing();
+      Wrapped(std::format("Moving {} to the Recycle Bin...", offer->name));
+      break;
+    case State::kAskPermanent:
+      ImGui::Spacing();
+      Warning(std::format("{} can't go to the Recycle Bin: it's too big for it, or it's on a USB or "
+                          "network drive. Delete it for good instead? This can't be undone.",
+                          offer->name));
+      ImGui::Spacing();
+      if (BigButton("Keep it")) model_.AnswerPermanentDelete(false);
+      ImGui::SameLine();
+      if (DangerButton("Delete it for good")) model_.AnswerPermanentDelete(true);
+      break;
+    case State::kFailed:
+      ImGui::Spacing();
+      Warning(model_.IsoMessage());
+      break;
+  }
 }
 
 }  // namespace eatlead::launcher
