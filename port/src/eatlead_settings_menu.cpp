@@ -889,6 +889,14 @@ SettingsMenuSettings& Settings() {
   return g_settings;
 }
 
+std::string PromptKey(const char* binding, const char* pad_letter) {
+  return ButtonLabel(binding, pad_letter);
+}
+
+Lang Language() {
+  return g_lang.load();
+}
+
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input) {
   g_ui = &ui;
   g_input = &input;

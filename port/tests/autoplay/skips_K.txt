@@ -1,0 +1,31 @@
+# skips_D.txt on the keyboard only, default bindings (Return/Space = A, Escape = START, Q = Y): the
+# skip prompts must name the keys, not the pad buttons (port/tests/headless/skips_suite.sh run K).
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for eatlead: game_state: paused 60
+wait 1
+key Return
+wait_for eatlead: game_state: unpaused 30
+wait 2
+# New game: Space (A) through the menu until the new-game map loads.
+marker K new game
+key Space
+wait 4
+key Space
+wait 4
+key Space
+wait_for eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+wait 2
+key Space
+wait_for eatlead: movie Intro returned 60
+wait_for skippable_gate [1-9] 120
+wait 3
+marker K Escape alone
+key Escape
+wait_for eatlead: game_state: paused 30
+wait 2
+marker K Q in the pause menu
+key Q
+wait_for eatlead: cutscenes: skipping cinematic 15
+wait 1
+quit

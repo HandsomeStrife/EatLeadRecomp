@@ -9,12 +9,46 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+
+#include "eatlead_strings.h"
 
 namespace eatlead::cutscenes {
 
 enum class SkipState { kIdle, kClosingMenu, kSkipPending };
 
 enum class Prompt : int { kNone, kPauseThenY, kYInPause, kStartSkips, kMovieSkip };
+
+// The buttons the prompts name, as the player knows them: the pad letters on a pad, the keys bound
+// to them on keyboard and mouse (eatlead_settings_menu PromptKey).
+struct PromptKeys {
+  std::string a = "A";
+  std::string start = "START";
+  std::string y = "Y";
+};
+
+// The prompt's text in the game's language: "<button>  <action>". Empty for kNone.
+inline std::string PromptText(Prompt prompt, Lang lang, const PromptKeys& keys) {
+  const auto line = [](const std::string& button, std::string_view action) {
+    return button + "  " + std::string(action);
+  };
+  const auto then = [&](const std::string& first, const std::string& second) {
+    return Fill(Fill(Tr(lang, "prompt.then"), "first", first), "second", second);
+  };
+  switch (prompt) {
+    case Prompt::kPauseThenY:
+      return line(then(keys.start, keys.y), Tr(lang, "prompt.skip_cutscene"));
+    case Prompt::kYInPause:
+      return line(keys.y, Tr(lang, "prompt.skip_cutscene"));
+    case Prompt::kStartSkips:
+      return line(keys.start, Tr(lang, "prompt.skip_cutscene"));
+    case Prompt::kMovieSkip:
+      return line(keys.a + " / " + keys.start, Tr(lang, "prompt.skip"));
+    case Prompt::kNone:
+      break;
+  }
+  return {};
+}
 
 struct PollResult {
   uint16_t inject = 0;       // buttons to OR into this poll

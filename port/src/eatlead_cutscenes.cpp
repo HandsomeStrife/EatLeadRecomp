@@ -2,7 +2,8 @@
 // See notes/qol-flow.md, "Revised design".
 //
 // In-engine cutscenes: START opens the game's pause menu as before, and a "Y  Skip cutscene" prompt
-// shows. Y closes the menu (we press B for the player) and then fires the game's own cinematic skip
+// shows (on keyboard and mouse the bound keys, "Q  Skip cutscene", in the game's language). Y
+// closes the menu (we press B for the player) and then fires the game's own cinematic skip
 // (CinematicSkip 0x8225F3A8), which fast-forwards the scene muted, so its script still runs.
 // Cutscenes the game already marks skippable keep their retail START skip.
 // Movies: PlayMovie's own skip (A or START after 1.5 s) is allowed for every movie.
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <string>
 
 #include <imgui.h>
 
@@ -26,6 +28,7 @@
 #include "eatlead_cutscenes_logic.h"
 #include "eatlead_game_state.h"
 #include "eatlead_settings.h"
+#include "eatlead_settings_menu.h"
 
 namespace eatlead::cutscenes {
 
@@ -104,9 +107,32 @@ bool Recent(const std::atomic<Clock::rep>& stamp, Clock::time_point now, Clock::
   return now - Clock::time_point(Clock::duration(stamp.load())) < window;
 }
 
+// The prompt's text as the player's buttons and language make it now: on a pad the pad buttons, on
+// keyboard and mouse the bound keys (Escape, then Q by default).
+std::string PromptTextNow(Prompt prompt) {
+  const PromptKeys keys{settings_menu::PromptKey("a", "A"), settings_menu::PromptKey("start", "START"),
+                        settings_menu::PromptKey("y", "Y")};
+  return PromptText(prompt, settings_menu::Language(), keys);
+}
+
+std::string g_logged_text;  // guest thread: the prompt text logged last, empty when none was shown
+
 void ShowPrompt(Prompt prompt, Clock::time_point until) {
+  const auto now = Clock::now();
+  if (now >= Clock::time_point(Clock::duration(g_prompt_until.load()))) {
+    g_logged_text.clear();  // the last one ran out
+  }
   g_prompt = static_cast<int>(prompt);
   g_prompt_until = until.time_since_epoch().count();
+  // Logged here, on the game thread, since the dialog does not draw in headless runs. The dialog
+  // builds the same text each frame, so a device switch while it shows changes it there too.
+  const std::string text = prompt == Prompt::kNone ? std::string() : PromptTextNow(prompt);
+  if (text != g_logged_text) {
+    if (!text.empty()) {
+      REXLOG_INFO("eatlead: cutscenes: prompt shows \"{}\"", text);
+    }
+    g_logged_text = text;
+  }
 }
 
 void MaybeLogCounts(Clock::time_point now) {
@@ -131,23 +157,7 @@ class SkipPrompt final : public rex::ui::DialogBase {
     if (prompt == Prompt::kNone || Clock::now() >= until) {
       return true;
     }
-    const char* text = "";
-    switch (prompt) {
-      case Prompt::kPauseThenY:
-        text = "START, then Y  Skip cutscene";
-        break;
-      case Prompt::kYInPause:
-        text = "Y  Skip cutscene";
-        break;
-      case Prompt::kStartSkips:
-        text = "START  Skip cutscene";
-        break;
-      case Prompt::kMovieSkip:
-        text = "A / START  Skip";
-        break;
-      case Prompt::kNone:
-        break;
-    }
+    const std::string text = PromptTextNow(prompt);
     const float margin = io.DisplaySize.y * 0.05f;
     // Bottom-centre: the SDK's achievement toasts sit bottom-right, and pausing unlocks one.
     ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y - margin),
@@ -158,7 +168,7 @@ class SkipPrompt final : public rex::ui::DialogBase {
         ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_AlwaysAutoResize |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
     if (ImGui::Begin("##eatlead_skip_prompt", nullptr, kFlags)) {
-      ImGui::TextUnformatted(text);
+      ImGui::TextUnformatted(text.c_str());
     }
     ImGui::End();
     return true;
