@@ -49,62 +49,46 @@ std::string WhyNotSameIso(const IsoIdentity& identity) {
 namespace {
 
 /**
- * Watches a delete for the moment the shell decides an item can't go to the Recycle Bin (too big
- * for it, or a drive without one): it then calls PreDeleteItem without TSF_DELETE_RECYCLE_IF_POSSIBLE,
- * and this cancels, so the file is never deleted for good without the player saying so.
+ * The Recycle Bin settings Windows keeps for the volume holding path (Explorer's per-drive
+ * "Custom size" and "Don't move files to the Recycle Bin"), or nothing when they can't be read.
  */
-class RecycleOnlySink final : public IFileOperationProgressSink {
- public:
-  bool would_destroy = false;
-
-  // IUnknown, on the stack for one operation.
-  IFACEMETHODIMP QueryInterface(REFIID riid, void** out) override {
-    if (riid == IID_IUnknown || riid == IID_IFileOperationProgressSink) {
-      *out = static_cast<IFileOperationProgressSink*>(this);
-      return S_OK;
-    }
-    *out = nullptr;
-    return E_NOINTERFACE;
+std::optional<RecycleBinLimits> ReadRecycleBinLimits(const fs::path& path) {
+  wchar_t volume[MAX_PATH] = {};
+  if (!GetVolumeNameForVolumeMountPointW(path.root_path().c_str(), volume, MAX_PATH)) return std::nullopt;
+  // "\\?\Volume{GUID}\" -> "{GUID}".
+  std::wstring guid(volume);
+  const size_t open = guid.find(L'{'), close = guid.find(L'}');
+  if (open == std::wstring::npos || close == std::wstring::npos || close < open) return std::nullopt;
+  guid = guid.substr(open, close - open + 1);
+  const std::wstring key =
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + guid;
+  DWORD max_mb = 0, nuke = 0, size = sizeof(DWORD);
+  if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"MaxCapacity", RRF_RT_REG_DWORD, nullptr, &max_mb, &size) !=
+      ERROR_SUCCESS) {
+    return std::nullopt;
   }
-  IFACEMETHODIMP_(ULONG) AddRef() override { return 2; }
-  IFACEMETHODIMP_(ULONG) Release() override { return 1; }
-
-  IFACEMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override {
-    if (!(flags & TSF_DELETE_RECYCLE_IF_POSSIBLE)) {
-      would_destroy = true;
-      return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    }
-    return S_OK;
+  size = sizeof(DWORD);
+  if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"NukeOnDelete", RRF_RT_REG_DWORD, nullptr, &nuke, &size) !=
+      ERROR_SUCCESS) {
+    nuke = 0;
   }
-
-  IFACEMETHODIMP StartOperations() override { return S_OK; }
-  IFACEMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
-  IFACEMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
-  IFACEMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
-  IFACEMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
-  IFACEMETHODIMP PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override {
-    return S_OK;
-  }
-  IFACEMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
-  IFACEMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override {
-    return S_OK;
-  }
-  IFACEMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT, IShellItem*) override { return S_OK; }
-  IFACEMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
-  IFACEMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override {
-    return S_OK;
-  }
-  IFACEMETHODIMP UpdateProgress(UINT, UINT) override { return S_OK; }
-  IFACEMETHODIMP ResetTimer() override { return S_OK; }
-  IFACEMETHODIMP PauseTimer() override { return S_OK; }
-  IFACEMETHODIMP ResumeTimer() override { return S_OK; }
-};
+  return RecycleBinLimits{static_cast<uint64_t>(max_mb) << 20, nuke != 0};
+}
 
 RecycleResult RecycleWithShell(const fs::path& path) {
   RecycleResult result;
   // Only fixed local drives have a Recycle Bin; a USB stick or network share deletes outright.
   const std::wstring root = path.root_path().wstring();
   if (root.size() < 3 || GetDriveTypeW(root.c_str()) != DRIVE_FIXED) {
+    result.outcome = RecycleOutcome::kNotRecyclable;
+    return result;
+  }
+  // Decided here, before anything is touched: told to recycle a file bigger than the bin allows,
+  // the shell deletes it for good without a word (tested on Dan's PC with a 4 TB sparse dummy;
+  // a progress sink's PreDeleteItem didn't see it coming).
+  std::error_code ec;
+  const uint64_t file_size = fs::file_size(path, ec);
+  if (ec || !FitsRecycleBin(file_size, ReadRecycleBinLimits(path))) {
     result.outcome = RecycleOutcome::kNotRecyclable;
     return result;
   }
@@ -118,35 +102,36 @@ RecycleResult RecycleWithShell(const fs::path& path) {
   IShellItem* item = nullptr;
   HRESULT hr = CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation));
   if (SUCCEEDED(hr)) {
+    // FOF_WANTNUKEWARNING is the last line: should the shell still decide to delete for good, it
+    // asks the player itself rather than doing it silently.
     hr = operation->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_NOCONFIRMATION |
-                                      FOF_SILENT | FOF_NOERRORUI);
+                                      FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NOERRORUI);
   }
   if (SUCCEEDED(hr)) hr = SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item));
-  RecycleOnlySink sink;
-  DWORD cookie = 0;
-  if (SUCCEEDED(hr)) hr = operation->Advise(&sink, &cookie);
   if (SUCCEEDED(hr)) hr = operation->DeleteItem(item, nullptr);
   if (SUCCEEDED(hr)) hr = operation->PerformOperations();
   BOOL aborted = FALSE;
   if (operation) operation->GetAnyOperationsAborted(&aborted);
-  if (cookie) operation->Unadvise(cookie);
   if (item) item->Release();
   if (operation) operation->Release();
   CoUninitialize();
-  std::error_code ec;
-  if (sink.would_destroy) {
-    result.outcome = fs::exists(path, ec) ? RecycleOutcome::kNotRecyclable : RecycleOutcome::kFailed;
-    if (result.outcome == RecycleOutcome::kFailed) result.error = "the file went, but not to the Recycle Bin";
-  } else if (SUCCEEDED(hr) && !aborted && !fs::exists(path, ec)) {
+  if (SUCCEEDED(hr) && !aborted && !fs::exists(path, ec)) {
     result.outcome = RecycleOutcome::kRecycled;
-  } else {
+  } else if (fs::exists(path, ec)) {
     result.error = std::format("Windows said {:#010x}", static_cast<uint32_t>(hr));
+  } else {
+    result.error = "Windows removed it, but not as asked";
   }
   return result;
 }
 
 }  // namespace
 #endif
+
+bool FitsRecycleBin(uint64_t file_size, const std::optional<RecycleBinLimits>& limits) {
+  // Unknown settings count as "won't fit": the player is asked, and nothing goes unannounced.
+  return limits && !limits->nuke_on_delete && file_size <= limits->max_bytes;
+}
 
 IsoRemover SystemIsoRemover() {
   IsoRemover remover;

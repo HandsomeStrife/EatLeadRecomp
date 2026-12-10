@@ -56,6 +56,18 @@ struct IsoRemover {
   std::function<std::string(const fs::path&)> remove;
 };
 
+/** A volume's Recycle Bin settings, as Explorer keeps them per drive. */
+struct RecycleBinLimits {
+  uint64_t max_bytes = 0;       ///< The largest a file may be and still go to the bin.
+  bool nuke_on_delete = false;  ///< "Don't move files to the Recycle Bin".
+};
+
+/**
+ * Whether a file of this size can go to a bin with these settings. Told to recycle anything
+ * bigger, the shell deletes it for good instead, so this is decided before asking it.
+ */
+bool FitsRecycleBin(uint64_t file_size, const std::optional<RecycleBinLimits>& limits);
+
 /** The system's Recycle Bin (Windows) and file deletion. Off Windows nothing is recyclable. */
 IsoRemover SystemIsoRemover();
 

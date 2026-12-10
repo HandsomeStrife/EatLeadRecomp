@@ -566,3 +566,16 @@ TEST(iso_delete_failure_never_fails_the_install) {
   CHECK(CheckInstall(wizard.Record(), w.manifest).health == InstallHealth::kOk);
   CHECK(wizard.Finish().empty() && wizard.Finished());
 }
+
+TEST(iso_recycle_only_when_the_bin_takes_it) {
+  // Told to recycle a file bigger than the bin allows, Windows deletes it for good without a word,
+  // so this decides first. Unknown settings never count as room.
+  const uint64_t iso = 7'651'848ull << 10;  // 7.6 GB.
+  CHECK(FitsRecycleBin(iso, RecycleBinLimits{49'741ull << 20, false}));
+  CHECK(FitsRecycleBin(iso, RecycleBinLimits{iso, false}));
+  CHECK(!FitsRecycleBin(iso, RecycleBinLimits{iso - 1, false}));
+  CHECK(!FitsRecycleBin(iso, RecycleBinLimits{2'998ull << 20, false}));
+  CHECK(!FitsRecycleBin(4ull << 40, RecycleBinLimits{49'741ull << 20, false}));
+  CHECK(!FitsRecycleBin(iso, RecycleBinLimits{49'741ull << 20, true}));  // Bin turned off.
+  CHECK(!FitsRecycleBin(iso, std::nullopt));
+}

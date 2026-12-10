@@ -104,7 +104,7 @@ target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher eatlead_m
 target_compile_definitions(eatlead_launcher_core PRIVATE TOML_EXCEPTIONS=0)
 set_target_properties(eatlead_launcher_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (WIN32)
-  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32)
+  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32 advapi32)
   target_compile_definitions(eatlead_launcher_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif ()
 find_package(Threads REQUIRED)
