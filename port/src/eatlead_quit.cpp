@@ -5,6 +5,7 @@
 #include "eatlead_quit.h"
 
 #include "eatlead_dialog_ops.h"
+#include "eatlead_pad.h"
 #include "eatlead_quit_data.h"
 #include "generated/default/eatlead_funcs.h"
 
@@ -58,6 +59,24 @@ std::atomic<DataFile> g_data_file{DataFile::kOther};
 std::atomic<u32> g_main_menu_confirm{0}, g_pause_confirm{0}, g_yes_hide{0}, g_no_hide{0};
 enum class Confirm : u8 { kNone, kMainMenu, kPause };
 std::atomic<Confirm> g_confirm{Confirm::kNone};
+
+// DG_YesNo has no back: B does nothing on it, for any caller. For the boxes whose first focus is
+// known (ours, and the pause menu's own Quit and Restart: all open on NO) the focus is followed
+// through DG_YesNo's switch handler, and B becomes the presses that answer NO (PadFilter).
+std::atomic<u32> g_pause_quit_confirm{0}, g_restart_confirm{0}, g_switch_return{0};
+std::atomic<bool> g_box_tracked{false};  // one of those boxes is open
+std::atomic<bool> g_box_on_no{true};     // and its focus is on NO
+
+// PadFilter's answer to a B press: A when NO has the focus; otherwise Right, then A once the game
+// has moved the focus to NO. B stays hidden from the game until it is released.
+enum class BackStep : u8 { kIdle, kRight, kWaitForNo, kPressA, kRelease };
+std::atomic<BackStep> g_back_step{BackStep::kIdle};
+std::atomic<u32> g_back_user{0};
+int g_back_polls = 0;  // polling thread only
+std::array<std::atomic<bool>, 4> g_b_held{};
+constexpr u16 kButtonA = 0x1000, kButtonB = 0x2000, kDpadRight = 0x0008;
+constexpr int kPressPolls = 3;    // a press the game sees (pad_inject uses 2)
+constexpr int kWaitPolls = 120;   // about 2 s for the switch to land, then give up
 
 std::chrono::steady_clock::time_point g_front_end_opened{};
 std::atomic<bool> g_front_end_seen{false};
@@ -113,6 +132,69 @@ void QuitGame(PPCContext& ctx, u8* base, const char* source) {
   ctx = saved;
 }
 
+// Runs on the polling thread for every XInputGetState; after the keyboard's filter (main.cpp), so
+// B from keys (E, and Esc in the menus) counts like the pad's.
+void PadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
+  if (user >= g_b_held.size()) {
+    return;
+  }
+  const bool down = connected && (pad.buttons & kButtonB);
+  const bool was_down = g_b_held[user].exchange(down);
+  BackStep step = g_back_step.load();
+  if (step == BackStep::kIdle) {
+    if (!down || was_down || !g_box_tracked.load()) {
+      return;
+    }
+    const bool on_no = g_box_on_no.load();
+    REXLOG_INFO("eatlead_quit: back on DG_YesNo, answering NO ({})",
+                on_no ? "A" : "Right, then A");
+    step = on_no ? BackStep::kPressA : BackStep::kRight;
+    g_back_user = user;
+    g_back_polls = 0;
+  } else if (user != g_back_user.load()) {
+    return;
+  }
+  pad.buttons &= ~kButtonB;
+  switch (step) {
+    case BackStep::kRight:
+      pad.buttons |= kDpadRight;
+      if (++g_back_polls >= kPressPolls) {
+        step = BackStep::kWaitForNo;
+        g_back_polls = 0;
+      }
+      break;
+    case BackStep::kWaitForNo:
+      // A only once the game has said the focus is on NO; a wrong guess must never answer YES.
+      if (!g_box_tracked.load()) {
+        step = BackStep::kRelease;
+      } else if (g_box_on_no.load()) {
+        step = BackStep::kPressA;
+        g_back_polls = 0;
+      } else if (++g_back_polls >= kWaitPolls) {
+        REXLOG_WARN("eatlead_quit: back on DG_YesNo, the focus did not move to NO; left open");
+        step = BackStep::kRelease;
+      }
+      break;
+    case BackStep::kPressA:
+      if (!g_box_tracked.load() || !g_box_on_no.load()) {
+        step = BackStep::kRelease;
+        break;
+      }
+      pad.buttons |= kButtonA;
+      if (++g_back_polls >= kPressPolls) {
+        step = BackStep::kRelease;
+      }
+      break;
+    case BackStep::kRelease:
+    case BackStep::kIdle:
+      if (!down) {
+        step = BackStep::kIdle;
+      }
+      break;
+  }
+  g_back_step = step;
+}
+
 // Dialog ops (eatlead_dialog_ops). Show: the last dialog shown is the one a DG_YesNo answer belongs
 // to. Hide: DG_YesNo's YES and NO close it with 1 and 0; YES on one of our confirmations quits.
 // The pause menu's retail YES actions (fade, load the title map) still start, but the level loops
@@ -129,11 +211,35 @@ bool OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
       shown = Confirm::kPause;
     }
     g_confirm = shown;
+    const bool pause_own = op == g_pause_quit_confirm.load() || op == g_restart_confirm.load();
+    g_box_tracked = false;
     if (shown != Confirm::kNone) {
       REXLOG_INFO("eatlead_quit: {} confirmation shown",
                   shown == Confirm::kMainMenu ? "main menu" : "pause");
+    } else if (pause_own) {
+      REXLOG_INFO("eatlead_quit: pause menu's own {} confirmation shown",
+                  op == g_restart_confirm.load() ? "Restart" : "Quit");
     }
+    const bool on_no = shown == Confirm::kPause || pause_own || g_pause_confirm.load() != 0;
+    if ((shown == Confirm::kNone && !pause_own) || !on_no) {
+      return false;  // not followed: B keeps the game's own (nothing)
+    }
+    // The main menu row shows the pause row's op instead: the same box and question, with the
+    // pause menu's handlers, which open it on NO. The main menu row has none (notes/menu-quit.md,
+    // dead ends). Every box followed here is shown from here, so that the focus moves its own
+    // handlers make while it opens (onto NO) are not counted as the player's.
+    const u32 show = shown == Confirm::kMainMenu && g_pause_confirm.load() != 0
+                         ? g_pause_confirm.load()
+                         : op;
+    const PPCContext saved = ctx;
+    ctx.r3.u32 = show;
+    __imp__sub_82259630(ctx, base);
+    ctx = saved;
+    g_box_on_no = true;
+    g_box_tracked = true;
+    return true;
   } else if (op == g_yes_hide.load()) {
+    g_box_tracked = false;
     const Confirm answered = g_confirm.exchange(Confirm::kNone);
     if (answered == Confirm::kMainMenu) {
       QuitGame(ctx, base, "main menu Quit Game");
@@ -141,8 +247,11 @@ bool OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
       QuitGame(ctx, base, "pause Quit to Desktop");
     }
   } else if (op == g_no_hide.load()) {
+    const bool tracked = g_box_tracked.exchange(false);
     if (g_confirm.exchange(Confirm::kNone) != Confirm::kNone) {
       REXLOG_INFO("eatlead_quit: confirmation answered NO");
+    } else if (tracked) {
+      REXLOG_INFO("eatlead_quit: pause menu's own confirmation answered NO");
     }
   }
   return false;
@@ -160,6 +269,11 @@ u32 PcSettingsOp() {
 
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   dialog_ops::AddListener(OnDialogOp);
+  static bool filter_added = false;  // once: the title can relaunch
+  if (!filter_added) {
+    pad::AddFilter(PadFilter);
+    filter_added = true;
+  }
   g_quit_requested = false;
   g_exit_to_dashboard = false;
   g_front_end_seen = false;
@@ -171,6 +285,11 @@ rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   g_yes_hide = 0;
   g_no_hide = 0;
   g_confirm = Confirm::kNone;
+  g_pause_quit_confirm = 0;
+  g_restart_confirm = 0;
+  g_switch_return = 0;
+  g_box_tracked = false;
+  g_box_on_no = true;
   g_pc_settings_op = 0;
   g_redirects.clear();
   // The menu data always adds PC Settings to the game's Options; menu_items adds the quit rows.
@@ -251,6 +370,7 @@ REX_HOOK_RAW(sub_82268A50) {
     g_front_end_opened = std::chrono::steady_clock::now();
   }
   if (rel.ends_with(".map")) {
+    g_box_tracked = false;  // a map load closes every dialog
     // A map load, for logs and autoplay's wait_for (notes/autoplay.md).
     REXLOG_INFO("eatlead: loading {}", rel);
   }
@@ -309,8 +429,29 @@ REX_HOOK_RAW(sub_82099640) {
       g_yes_hide = object;
     } else if (position == qdata::kGameYesNoNoHide) {
       g_no_hide = object;
+    } else if (position == qdata::kGameYesNoSwitchReturn) {
+      g_switch_return = object;
+    } else if (g_pause_show_dialog_pos != 0) {
+      // The pause menu's own confirmations sit before Quit to Desktop, so they moved as far.
+      const u32 shift = g_pause_show_dialog_pos - qdata::kGamePauseShowDialogUnshifted;
+      if (position == qdata::kGamePauseQuitShowDialog + shift) {
+        g_pause_quit_confirm = object;
+      } else if (position == qdata::kGamePauseRestartShowDialog + shift) {
+        g_restart_confirm = object;
+      }
     }
   }
+}
+
+// gcDoReturn::Execute(op). DG_YesNo's switch handler ends with one: the focus moved to the other
+// button.
+REX_HOOK_RAW(sub_82187110) {
+  if (ctx.r3.u32 != 0 && ctx.r3.u32 == g_switch_return.load() && g_box_tracked.load()) {
+    const bool on_no = !g_box_on_no.load();
+    g_box_on_no = on_no;
+    REXLOG_INFO("eatlead_quit: DG_YesNo focus on {}", on_no ? "NO" : "YES");
+  }
+  __imp__sub_82187110(ctx, base);
 }
 
 // main's post-GameMain launch (0x82269860(launch_data, flags)): records where the game is going.

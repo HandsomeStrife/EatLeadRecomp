@@ -1,0 +1,24 @@
+# Main menu Quit Game on the keyboard (quit_suite.sh run W): Enter off the title, Enter on the
+# autosave notice, Up wraps to Quit Game, Enter opens the confirmation (on NO), Left moves to YES
+# and Enter quits.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for FullscreenUI.Show\( DG_Splash 60
+wait 4
+key Return
+wait_for CurrentUI.Show\( DG_MainMenu 10
+wait 2
+key Return
+wait_for eatlead_resume: hide 15
+wait 2
+key Up
+wait 1
+key Return
+wait_for eatlead_quit: main menu confirmation shown 10
+wait 2
+key Left
+wait_for eatlead_quit: DG_YesNo focus on YES 10
+wait 1
+marker yes
+key Return
+wait_for eatlead_quit: quit to desktop requested 10
+wait 30

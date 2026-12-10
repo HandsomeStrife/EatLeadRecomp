@@ -241,8 +241,9 @@ workable once the file format was understood; Option A (building widgets in code
 - **Pause menu:** the game's own **Quit** (to the main menu) is unchanged; a new **Quit to Desktop** row sits
   below it (Options, Restart, Quit, Quit to Desktop; wraps).
 - Both open the stock **DG_YesNo** box with one question: "Are you sure you want to quit to the desktop?  All
-  unsaved data will be lost." (5 languages). YES quits; NO or B closes the box. The main menu box opens on YES,
-  the pause box on NO (it is the pause menu's own confirmation, which defaults to NO).
+  unsaved data will be lost." (5 languages). YES quits; NO or B closes the box. Both open on NO (the main menu
+  one since fix/quit-box-cancel, see "B and the focus on DG_YesNo" below; before it, it opened on YES and B did
+  nothing).
 - YES runs what script op 0 does: launch data `XLNI_DASH_ARCADE` + RequestExit (0x82093630). The game tears down
   normally, `main` asks for the dashboard, ReXGlue ends the title, and `EatleadApp::OnTitleExit` closes the app
   (exit code 0, about 0.1 s after YES on Linux). Any other title exit (console op 1 relaunch, a crash, unknown)
@@ -313,7 +314,7 @@ factory; the reader stream is one shared object, so `sub_82098860` records which
   pause menu with Options, Restart, Quit, Quit to Desktop (highlighted, readable); both confirmation boxes.
 
 ### Open points
-- The pause confirmation defaults to NO and the main menu one to YES; making both NO would need DG_YesNo focus edits.
+- ~~The pause confirmation defaults to NO and the main menu one to YES~~ Fixed, see "B and the focus on DG_YesNo".
 
 ### Fixed: Quit Game unreadable when highlighted (2026-12-08, eatlead-quit-7)
 - **Symptom (Windows, D3D12):** with Quit Game focused its text turned dark as designed but the bright focus plate
@@ -352,3 +353,39 @@ factory; the reader stream is one shared object, so `sub_82098860` records which
 - **Q4:** the stamp now holds a fingerprint of each source (size and an FNV-1a hash of 16 blocks of 64 KB, about 7 MB
   read instead of 107 MB), plus the outputs' sizes and the two watched object positions. A matching stamp with the
   outputs present skips reading and patching (log: "patched menu data already written"); anything else rebuilds.
+
+### B and the focus on DG_YesNo (fix/quit-box-cancel, 2026-12-10)
+Found in review (notes/review-kbm-back-skip.md Q1): on the main menu's Quit Game box, B (and Esc once it is B in the
+front end, PR #35) did nothing, and the box opened on YES, so Esc then Return quit the game.
+
+What was found (headless probes, static reading of the .gam):
+- **DG_YesNo has no back at all.** B did nothing on every DG_YesNo, the pause menu's own Quit and Restart included
+  (they open on NO, so there it was never a trap). Message 0x14 is *select* (the Yes and No buttons hide the box on
+  it); the dialog's own 0x14 handler (the `menu_cancel` evaluation at 0xA8FA48) never runs on B.
+- **Focus.** The pause rows' ShowDialog carries handlers: one sets the text and runs
+  `gcDoSetValue(gcValUIFocus(DG_YesNo, No = 0x5C150005), 1.0)`, which opens the box on NO. Running that op from code
+  on the main menu box did not work (it focused something, but A still answered YES): it needs the handler's context.
+- **HideDialog(0) from code does not close the box.** Its target is `<Initiator>`-relative; run from KeepRunning it
+  sends the NO answer but leaves the box open, so the next A answers it.
+- Yes and No wrap (each is the other's left and right), and DG_YesNo's switch handler (message 0x1C, `menu_switch`
+  sound) ends with a `gcDoReturn` (0xA9232C) that runs once per focus move. It also runs while a box opens (the
+  handlers' focus on NO).
+
+What shipped (`eatlead_quit.cpp`, no data change, the 7 files are byte-identical):
+- **Main menu box opens on NO:** its ShowDialog is consumed and the pause Quit to Desktop row's op is shown instead
+  (same box, same question, the pause handlers that focus NO). That op lives in the .gam, not the front end map, so
+  the old "nested handlers crash on front end unload" dead end does not apply (checked: NO, then New Game into level 1).
+  YES still quits through the same YES hide and `g_confirm`.
+- **B answers NO** on the boxes whose first focus is known: ours (main menu, Quit to Desktop) and the pause menu's
+  own Quit and Restart (recognised by their ShowDialog positions, moved by the PC Settings insert). Those shows are
+  run from the listener so the focus moves made while opening are not counted, then the focus is NO; each switch
+  Return after that toggles it. A pad filter (after the keyboard's, so E and Esc-as-B count) turns a new B press into
+  A when NO has the focus, or into Right and then A once the game reports the focus on NO; A is never pressed while
+  the tracked focus is YES. B stays hidden from the game until released, so it doesn't reach the menu behind. Any
+  other DG_YesNo keeps the game's own B (nothing).
+- `eatlead_debug.pad_script` presses are injected after the pad filters, so the B tests use autoplay scripts
+  (`port/tests/autoplay/quit_back_pad.txt`, `quit_kbm_back.txt`, `quit_back_pause.txt`, `quit_kbm_yes.txt`).
+
+Found on the way: every map load is logged twice (two CreateFileA calls), so quit_suite U's ">= 2 front end loads"
+passed with one load. U now counts main menu shows instead.
+
