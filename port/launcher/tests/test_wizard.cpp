@@ -486,9 +486,13 @@ TEST(iso_delete_refuses_a_replaced_or_changed_file) {
         fs::resize_file(w.image, fs::file_size(w.image) + 2048);
         fs::last_write_time(w.image, write_time);
         break;
-      case Change::kGone:
-        fs::rename(w.image, w.image.parent_path() / "moved.iso");
+      case Change::kGone: {
+        // Windows refuses while the wizard still has the image open, as it would for the player.
+        std::error_code ec;
+        fs::rename(w.image, w.image.parent_path() / "moved.iso", ec);
+        if (ec) continue;
         break;
+      }
     }
     wizard.SetDeleteIso(true);
     CHECK(wizard.Finish().empty());

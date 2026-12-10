@@ -176,7 +176,7 @@ class MediaWatch {
   explicit MediaWatch(rex::ui::IUISystem& ui) : ui_(ui) {
     if (ui_.IsHeadless()) return;
     auto native = ui_.GetNativeWindow();
-    if (!native || native->type != rex::platform::NativeWindow::Type::kWin32) return;
+    if (!native || native->type != rex::NativeWindow::Type::kWin32) return;
     window_ = static_cast<HWND>(native->window);
     (void)ui_.RunSynchronous([this] {
       if (!SetWindowSubclass(window_, Proc, kId, reinterpret_cast<DWORD_PTR>(this))) window_ = nullptr;
