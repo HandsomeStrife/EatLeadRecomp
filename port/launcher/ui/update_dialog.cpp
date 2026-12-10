@@ -70,8 +70,8 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
         ImGui::TextWrapped("%s", notes_.c_str());
         ImGui::EndChild();
       }
-      Wrapped(in_place_ ? "Updating takes a few seconds and restarts the game. Your saves, settings and "
-                          "game files are not touched."
+      Wrapped(in_place_ ? "Updating downloads the new version, then restarts the game. Your saves, "
+                          "settings and game files are not touched."
                         : "This copy is installed somewhere the game can't write to, so the download "
                           "page will open instead.");
       ImGui::Spacing();
@@ -87,6 +87,10 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
                                           static_cast<float>(ImGui::GetTime());
       ImGui::ProgressBar(fraction, ImVec2(-1, 28 * UiScale()), total_ ? std::format("{:.0f}%", fraction * 100).c_str() : "");
       Wrapped(status_);
+      if (total_) {
+        ImGui::TextDisabled("%s of %s", FormatMegabytes(done_).c_str(), FormatMegabytes(total_).c_str());
+        if (const std::string left = eta_.Update(1, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
+      }
       break;
     }
     case Mode::kFailed:

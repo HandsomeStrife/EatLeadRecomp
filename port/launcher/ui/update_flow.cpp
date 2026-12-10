@@ -109,7 +109,7 @@ bool Restart(const rex::CLIArgList& args) {
 
 }  // namespace
 
-static bool RunStartupUpdatesWith(rex::app::TitleApp& app, UpdateDialog& dialog,
+static bool RunStartupUpdatesWith(rex::app::TitleApp& app, LauncherWindow& window, UpdateDialog& dialog,
                                   std::optional<rex::ScopeGuard>& shown, const LauncherPaths& paths,
                                   const rex::CLIArgList& args) {
   (void)ExePath();  // Remember it before anything is swapped.
@@ -122,7 +122,9 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, UpdateDialog& dialog,
 
   rex::ui::IUISystem& ui = app.GetUI();
   const auto show = [&] {
-    if (!shown) shown.emplace(ui.AddDialog(dialog));
+    if (shown) return;
+    window.Show();
+    shown.emplace(ui.AddDialog(dialog));
   };
   const auto never = [] { return false; };
 
@@ -215,11 +217,12 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, UpdateDialog& dialog,
   return false;
 }
 
-bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, const rex::CLIArgList& args) {
+bool RunStartupUpdates(rex::app::TitleApp& app, LauncherWindow& window, const LauncherPaths& paths,
+                       const rex::CLIArgList& args) {
   UpdateDialog dialog;
   rex::ScopeGuard listening = app.GetUI().AddEventListener(dialog);
   std::optional<rex::ScopeGuard> shown;
-  const bool restarting = RunStartupUpdatesWith(app, dialog, shown, paths, args);
+  const bool restarting = RunStartupUpdatesWith(app, window, dialog, shown, paths, args);
   // Let the dialog close itself (Draw returns false) rather than pulling it out from under the UI;
   // the guard then has nothing left to remove.
   dialog.Close();

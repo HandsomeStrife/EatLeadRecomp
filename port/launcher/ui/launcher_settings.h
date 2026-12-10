@@ -17,8 +17,8 @@ class InstallerSettings final : public rex::SettingOwner {
               "reinstall or repair",
               rex::kRequiresRestart);
   REX_SETTING(bool, verify_on_next_start, false,
-              "Check every game file against the known-good hashes on the next start (about a "
-              "minute)",
+              "Check every game file against the known-good hashes on the next start (a few "
+              "minutes on a hard disk)",
               rex::kRequiresRestart);
 };
 

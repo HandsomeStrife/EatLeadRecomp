@@ -11,6 +11,8 @@
 
 #include <rex/logging/log_category.h>
 
+#include "core/progress_estimate.h"
+
 namespace eatlead::launcher {
 
 namespace {
@@ -162,6 +164,16 @@ bool WizardDialog::Draw(ImGuiIO& io) {
     REXLOG_INFO("wizard: page {}{}{}", static_cast<int>(*logged_page_), logged_found_ ? ", game file found" : "",
                 model_.NoticeHeadline().empty() ? "" : ", notice: " + model_.NoticeHeadline());
   }
+  if (const std::optional<DiscInDrive>& disc = model_.DiscToExplain();
+      (disc ? disc->root : fs::path()) != logged_disc_) {
+    logged_disc_ = disc ? disc->root : fs::path();
+    if (disc) {
+      REXLOG_INFO("wizard: {} in {} (label \"{}\"{}{})", disc->kind == DriveDisc::kMountedImage
+                      ? "the game's image is mounted" : "an Xbox 360 disc the drive can't read is",
+                  disc->DriveName(), disc->label, disc->backing_file.empty() ? "" : ", from ",
+                  PathToUtf8(disc->backing_file));
+    }
+  }
   BeginPanel(io, "##eatlead_wizard");
 
   // While a native picker is open the pages are modal to it. The notice and the footer's Quit stay
@@ -263,6 +275,17 @@ void WizardDialog::DrawWelcome() {
     Wrapped(model_.NoticeDetail());
     ImGui::Spacing();
   }
+  if (const std::optional<DiscInDrive>& disc = model_.DiscToExplain()) {
+    Warning(DiscHeadline(*disc));
+    Wrapped(DiscDetail(*disc));
+    // Offered unless the search below already found that same file.
+    if (disc->kind == DriveDisc::kMountedImage && !disc->backing_file.empty() &&
+        model_.Found() != std::optional<fs::path>(disc->backing_file)) {
+      ImGui::TextDisabled("%s", std::format("It's {}", PathToUtf8(disc->backing_file)).c_str());
+      if (BigButton("Use this file##mounted")) model_.PickSource(disc->backing_file);
+    }
+    ImGui::Spacing();
+  }
   if (model_.Found()) {
     Good(std::format("We found your game: {}", FileName(*model_.Found())));
     ImGui::TextDisabled("in your %s folder", FileName(model_.Found()->parent_path()).c_str());
@@ -273,7 +296,7 @@ void WizardDialog::DrawWelcome() {
     ImGui::TextDisabled("Looking for your game file in Downloads, Desktop and Documents...");
   }
   if (BigButton("Find my game file...")) pick_ = PickRequest::kImage;
-  ImGui::TextDisabled("Or drag your .iso file onto this window.");
+  Wrapped("Or drag your .iso file from a File Explorer window and drop it anywhere on this window.");
   ImGui::Spacing();
   if (LinkButton("How do I get my game file?")) pick_ = PickRequest::kOpenGuide;
   if (Section("More options", welcome_more_)) {
@@ -312,7 +335,7 @@ void WizardDialog::DrawOptions() {
       Warning(status->problem);
     }
   } else {
-    Wrapped("We'll check every file first. This takes about a minute and nothing is copied.");
+    Wrapped("We'll check every file first. Nothing is copied.");
   }
   ImGui::Spacing();
   if (BigButton(model_.Choice() == InstallChoice::kCopy ? "Install" : "Check and continue",
@@ -350,14 +373,28 @@ void WizardDialog::DrawInstalling() {
   if (!job) return;
   const bool copying = !model_.IsVerifying() && model_.Choice() == InstallChoice::kCopy;
   Heading(copying ? "Installing..." : "Checking your game files...");
-  Wrapped(copying ? "This takes a few minutes. You can leave it running."
-                  : "This takes about a minute.");
-  const uint64_t total = std::max<uint64_t>(1, job->BytesTotal());
-  const float fraction = static_cast<float>(double(job->BytesDone()) / double(total));
+  Wrapped(copying ? "You can leave it running. Large files on a hard disk can take a few minutes."
+                  : "Every file is checked against the original disc. Large files on a hard disk can "
+                    "take a few minutes.");
+  // Bytes and files both count: through the thousands of small sound files, bytes alone barely
+  // move and the page looked frozen.
+  const uint64_t files_done = job->FilesDone(), files_total = job->FilesTotal();
+  const double fraction = WorkFraction(job->BytesDone(), job->BytesTotal(), files_done, files_total);
   ImGui::SetWindowFontScale(1.4f * UiScale());
-  ImGui::ProgressBar(fraction, ImVec2(-1, 40 * UiScale()), std::format("{:.0f}%", fraction * 100.0f).c_str());
+  ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1, 40 * UiScale()),
+                     std::format("{:.0f}%", fraction * 100.0).c_str());
   ImGui::SetWindowFontScale(BaseFontScale());
-  ImGui::TextDisabled("%s of %s", Gb(job->BytesDone()).c_str(), Gb(job->BytesTotal()).c_str());
+  ImGui::TextDisabled("%s of %s %s", FormatMegabytes(job->BytesDone()).c_str(),
+                      FormatMegabytes(job->BytesTotal()).c_str(), copying ? "copied" : "checked");
+  if (const std::string folder = DescribeGameFolder(job->CurrentFile()); !folder.empty()) {
+    ImGui::TextDisabled("%s %s: file %s of %s", copying ? "Copying" : "Checking", folder.c_str(),
+                        FormatCount(std::min(files_done + 1, files_total)).c_str(), FormatCount(files_total).c_str());
+  } else {
+    ImGui::TextDisabled("File %s of %s", FormatCount(std::min(files_done + 1, files_total)).c_str(),
+                        FormatCount(files_total).c_str());
+  }
+  const std::string left = install_eta_.Update(model_.JobSerial(), fraction);
+  Wrapped(left.empty() ? std::string("Working out how long this will take...") : left);
   ImGui::Spacing();
   if (!confirm_cancel_) {
     if (Button("Cancel")) confirm_cancel_ = true;
@@ -457,7 +494,7 @@ void WizardDialog::DrawResume() {
 void WizardDialog::DrawPreparingShaders() {
   const ShaderPrepJob* job = model_.ShaderPrep();
   Heading("Preparing the graphics");
-  Wrapped("Getting the game's shaders ready, so nothing pops in later. This takes a few seconds.");
+  Wrapped("Getting the game's shaders ready, so nothing pops in later.");
   const uint64_t total = job ? job->StepsTotal() : 0;
   const float fraction = total ? static_cast<float>(double(job->StepsDone()) / double(total)) : 0.0f;
   ImGui::SetWindowFontScale(1.4f * UiScale());
@@ -467,6 +504,9 @@ void WizardDialog::DrawPreparingShaders() {
     ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 40 * UiScale()), "");
   }
   ImGui::SetWindowFontScale(BaseFontScale());
+  if (total) {
+    if (const std::string left = shader_eta_.Update(model_.ShaderPrepSerial(), fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
+  }
   // It has no Cancel because it's short; if it stalls (a slow or unplugged drive), Skip appears.
   // Quit is always there (QuitPlacementFor).
   const auto now = std::chrono::steady_clock::now();
@@ -501,9 +541,63 @@ void WizardDialog::DrawDone() {
   } else if (Clicked(false)) {
     model_.SetCheckForUpdates(!updates);
   }
+  DrawDeleteIso();
+  const WizardModel::IsoDeleteState iso = model_.IsoState();
+  if (iso == WizardModel::IsoDeleteState::kWorking || iso == WizardModel::IsoDeleteState::kAskPermanent) return;
   ImGui::Spacing();
   if (BigButton("Play")) finish_error_ = model_.Finish();
   Warning(finish_error_);
+}
+
+void WizardDialog::DrawDeleteIso() {
+  using State = WizardModel::IsoDeleteState;
+#ifndef _WIN32
+  // Only Windows' Recycle Bin is wired up; elsewhere every delete would be a permanent one,
+  // explained in Windows' terms. The playtest is Windows only, so it isn't offered.
+  return;
+#endif
+  const std::optional<WizardModel::IsoOffer> offer = model_.DeleteIsoOffer();
+  if (!offer) return;
+  switch (model_.IsoState()) {
+    case State::kNone: {
+      // Unticked until the player ticks it. A missed click only counts the strict way, as for a
+      // destructive button.
+      bool remove = model_.DeleteIso();
+      // A checkbox label doesn't wrap, so the details go underneath it.
+      const bool toggled = ImGui::Checkbox("Delete my game file to free up space", &remove);
+      if (toggled) {
+        model_.SetDeleteIso(remove);
+      } else if (Clicked(false, true)) {
+        model_.SetDeleteIso(!remove);
+      }
+      ImGui::Indent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+      ImGui::TextDisabled("%s", std::format("{}, {}. You'll need it again if you ever reinstall or repair the game.",
+                                            offer->name, FormatGigabytes(offer->size))
+                                    .c_str());
+      if (model_.DeleteIso()) ImGui::TextDisabled("It goes to the Recycle Bin when you press Play.");
+      ImGui::Unindent(ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x);
+      break;
+    }
+    case State::kWorking:
+      ImGui::Spacing();
+      Wrapped(std::format("Making sure the game is saved to the disk, then moving {} to the Recycle Bin...",
+                          offer->name));
+      break;
+    case State::kAskPermanent:
+      ImGui::Spacing();
+      Warning(std::format("{} can't go to the Recycle Bin: it's too big for it, or it's on a USB or "
+                          "network drive. Delete it for good instead? This can't be undone.",
+                          offer->name));
+      ImGui::Spacing();
+      if (BigButton("Keep it")) model_.AnswerPermanentDelete(false);
+      ImGui::SameLine();
+      if (DangerButton("Delete it for good")) model_.AnswerPermanentDelete(true);
+      break;
+    case State::kFailed:
+      ImGui::Spacing();
+      Warning(model_.IsoMessage());
+      break;
+  }
 }
 
 }  // namespace eatlead::launcher

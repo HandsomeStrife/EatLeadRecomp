@@ -3,7 +3,7 @@
 Thanks for helping test the **Eat Lead PC port**. This page walks you through everything, step by step.
 You don't need to know anything about GitHub or programming.
 
-**It takes about 15 minutes**, most of it waiting while the game copies.
+**It takes 15 minutes or so** (longer if your game file is on an older hard disk), most of it waiting while the game copies.
 
 ---
 
@@ -67,26 +67,28 @@ Then click **Next** until it finishes.
 
 ## 5. Set up the game
 
-The first time the game starts, it asks for your game file.
+The first time the game starts, it asks for your game file. This setup opens in a normal window (not full screen), so you can
+see File Explorer next to it. When you click **Play**, the game starts full screen as usual.
 
 **If it finds your game by itself** (it looks in Downloads, Desktop and Documents), just click **Use this file**:
 
 ![The setup found the game file](docs/playtest/1-welcome-found.png)
 
-**If it doesn't find it**, you have two options:
+**If it doesn't find it**, give it the file in one of these ways:
 - Click **Find my game file...** and choose your `.iso`.
-- Or **drag the `.iso` file onto the window**.
+- Or open the folder with your `.iso` in File Explorer, **drag the `.iso` file onto the setup window** and let go.
 - Or click **More options**, paste where the file is into the box, and click **Use**.
 
 Next, it checks the file is the right game. Click **Install**:
 
 ![Ready to install](docs/playtest/2-ready.png)
 
-Copying takes a few minutes. You can **Cancel** and carry on another time; nothing is lost.
+Copying can take a while, especially from a hard disk. The page shows how much is done and roughly how long is left. You can **Cancel** and carry on another time; nothing is lost.
 
 ![Installing](docs/playtest/3-installing.png)
 
-When it says **All set!**, click **Play**:
+When it says **All set!**, click **Play**. If you want the disk space back, you can first tick **Delete my game file**: the
+`.iso` goes to the Recycle Bin (you'll need it again only if you ever reinstall or repair the game):
 
 ![All set](docs/playtest/4-done.png)
 
@@ -130,7 +132,7 @@ before it's saved.
 When a new playtest build is out, the game notices in the background while you play. **The next time you start it**, it
 shows what's new: click **Update**.
 
-It takes a few seconds and restarts by itself. Your saves, settings and game files are kept. If an update ever fails to
+It downloads the new version and restarts by itself. Your saves, settings and game files are kept. If an update ever fails to
 start properly, the game offers to go back to the previous version.
 
 If your PC loses power in the middle of an update and the game won't start at all afterwards, run `EatLeadSetup.exe`
@@ -144,6 +146,10 @@ Open **Settings → Apps → Installed apps**, find **Eat Lead PC port**, and ch
   you keep in that folder stays. If some can't be deleted (another program is using them, say), it tells you which
   folder they are still in;
 - whether to delete your saves and settings. The answer is **No** unless you say otherwise.
+
+If you uninstall quietly (for example from a script, with `/SILENT` or `/VERYSILENT`), it can't ask, so it keeps the game
+files (about 6 GB, normally in `%LOCALAPPDATA%\Programs\EatLeadRecomp\game`) and your saves and settings
+(`%APPDATA%\EatLeadRecomp`). Delete those folders yourself if you don't want them.
 
 ---
 

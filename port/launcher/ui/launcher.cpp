@@ -20,6 +20,7 @@
 #include "core/shader_prep_job.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
+#include "launcher_window.h"
 #include "precompile_screen.h"
 #include "shader_prep_dialog.h"
 #include "update_flow.h"
@@ -37,6 +38,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
+#include <dbt.h>
 #include <shobjidl.h>
 #endif
 
@@ -163,6 +166,47 @@ void ClosePicker(const PickerThread& picker) {
   if (HWND window = PickerWindow(picker)) PostMessageW(window, WM_CLOSE, 0, 0);
 }
 
+/**
+ * Notes when Windows says a disc went in or came out, so the wizard can look at the drives again
+ * then rather than polling them. Windows sends WM_DEVICECHANGE to every top-level window; this
+ * subclasses the game's window to see it.
+ */
+class MediaWatch {
+ public:
+  explicit MediaWatch(rex::ui::IUISystem& ui) : ui_(ui) {
+    if (ui_.IsHeadless()) return;
+    auto native = ui_.GetNativeWindow();
+    if (!native || native->type != rex::NativeWindow::Type::kWin32) return;
+    window_ = static_cast<HWND>(native->window);
+    (void)ui_.RunSynchronous([this] {
+      if (!SetWindowSubclass(window_, Proc, kId, reinterpret_cast<DWORD_PTR>(this))) window_ = nullptr;
+    });
+  }
+  ~MediaWatch() {
+    if (window_) (void)ui_.RunSynchronous([this] { RemoveWindowSubclass(window_, Proc, kId); });
+  }
+  MediaWatch(const MediaWatch&) = delete;
+  MediaWatch& operator=(const MediaWatch&) = delete;
+
+  bool TakeChanged() { return changed_.exchange(false); }
+
+ private:
+  static constexpr UINT_PTR kId = 0x4541544C;  // 'EATL'
+
+  static LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR,
+                               DWORD_PTR self) {
+    if (message == WM_DEVICECHANGE && (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) &&
+        lparam && reinterpret_cast<const DEV_BROADCAST_HDR*>(lparam)->dbch_devicetype == DBT_DEVTYP_VOLUME) {
+      reinterpret_cast<MediaWatch*>(self)->changed_ = true;
+    }
+    return DefSubclassProc(window, message, wparam, lparam);
+  }
+
+  rex::ui::IUISystem& ui_;
+  HWND window_ = nullptr;
+  std::atomic<bool> changed_{false};
+};
+
 /** Brings the picker back in front of the game window. */
 void BringPickerForward(const PickerThread& picker) {
   if (HWND window = PickerWindow(picker)) {
@@ -241,7 +285,7 @@ void LogShaderReport(const ShaderPrepReport& report) {
  * Prepares the shader cache before the title when shaders.state says it was prepared from something
  * else (an update, usually). Returns false when the player closed the window meanwhile.
  */
-bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) {
+bool PrepareShadersAtStart(rex::app::TitleApp& app, LauncherWindow& window, const ShaderPrepPlan& plan) {
   if (!NeedsPreparation(plan)) return true;
   REXLOG_INFO("launcher: shaders: the cache was prepared for another version; preparing it");
   ShaderPrepJob job(plan);
@@ -259,6 +303,7 @@ bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) 
     }
     // Usually done before anyone would notice; the dialog shows only if it isn't.
     if (!shown && std::chrono::steady_clock::now() - started >= std::chrono::seconds(1)) {
+      window.Show();
       shown.emplace(ui.AddDialog(dialog));
     }
     if (dialog.TakeSkip()) break;
@@ -277,7 +322,7 @@ bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) 
 }
 
 /** Runs the wizard until the player presses Play or closes it. Returns the record to launch. */
-std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPaths& paths,
+std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& window, const LauncherPaths& paths,
                                        std::optional<InstallRecord> existing,
                                        const HealthReport& health, bool verify,
                                        WizardModel::ShaderPlanner shader_planner, bool* shaders_attempted) {
@@ -298,18 +343,30 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
       for (const PreflightIssue& issue : issues) REXLOG_WARN("launcher: preflight: {}", issue.headline);
       model.SetPreflight(std::move(issues));
     }
-    if (health.health == InstallHealth::kNotInstalled) model.StartSearch(DefaultSearchFolders());
+    if (health.health == InstallHealth::kNotInstalled) {
+      model.StartSearch(DefaultSearchFolders());
+      // A player who put the Xbox 360 disc in the PC's drive is told why that can't work.
+      model.CheckDiscDrives();
+    }
   }
   WizardDialog dialog(model);
   rex::ui::IUISystem& ui = app.GetUI();
   rex::ScopeGuard listening = ui.AddEventListener(dialog);
+  window.Show();  // Somewhere to drop the game file onto, even when the game plays fullscreen.
   rex::ScopeGuard shown = ui.AddDialog(dialog);
+#ifdef _WIN32
+  MediaWatch media(ui);
+#endif
   fs::path last_folder = existing ? existing->source.parent_path() : fs::path();
   while (app.RunFrame()) {
     if (dialog.Quit()) break;
     {
       auto lock = dialog.Lock();
       if (model.Finished()) break;
+#ifdef _WIN32
+      // Left set on other pages, so a disc that came or went meanwhile is looked at on Welcome.
+      if (model.Page() == WizardPage::kWelcome && media.TakeChanged()) model.CheckDiscDrives();
+#endif
     }
     const PickRequest request = dialog.TakePickRequest();
     if (request == PickRequest::kOpenGuide || request == PickRequest::kOpenLink) {
@@ -412,6 +469,8 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
   REX_TRY_VOID(settings.Register(GetUpdaterSettings()));
   REX_TRY_VOID(settings.Register(GetPrecompileDebugSettings()));
   const LauncherPaths paths = CurrentPaths();
+  // No install yet: the wizard comes first, so open straight into an ordinary window.
+  if (std::error_code ec; !fs::exists(paths.InstallRecord(), ec)) LauncherWindow::OpenWindowed(app.GetUI());
   if (paths.portable) return {};
   // Saves and settings roam in %APPDATA%; caches and logs stay in %LOCALAPPDATA%. The SDK default
   // is the exe folder whenever it's writable, which a per-user install always is.
@@ -440,9 +499,12 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
   // copy of the game mustn't prepare (rename over) those files meanwhile. The OS drops it on a crash.
   ShaderCacheLock shader_lock;
   std::optional<PrecompileRuntime> precompile;
+  // The update prompt, wizard and shader preparation show in an ordinary window; the title gets
+  // the window back in the player's own mode.
+  LauncherWindow window(app.GetUI());
   if (!dev_mode) {
     const LauncherPaths paths = CurrentPaths();
-    if (RunStartupUpdates(app, paths, args)) return app.Shutdown();  // Restarted into another version.
+    if (RunStartupUpdates(app, window, paths, args)) return app.Shutdown();  // Restarted into another version.
     // The SDK's own cache root: portable mode leaves it at the SDK default.
     const ShaderCachePaths shader_paths = ShaderCachePathsFor(paths.exe_dir, REX_PATHS().cache_root.Get());
     if (!shader_lock.TryLock(shader_paths.Lock())) {
@@ -471,7 +533,7 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     if (wizard) {
       if (installer.run_wizard.Get()) ClearOneShot("installer.run_wizard");
       if (installer.verify_on_next_start.Get()) ClearOneShot("installer.verify_on_next_start");
-      record = RunWizard(app, paths, record, health, verify, shader_planner, &shaders_attempted);
+      record = RunWizard(app, window, paths, record, health, verify, shader_planner, &shaders_attempted);
       SaveSettings();
       if (!record) return app.Shutdown();  // Closed without installing.
     }
@@ -482,11 +544,12 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     }
     // After an update (or a skipped page last time). Not again straight after the wizard's page.
     if (!shaders_attempted) {
-      if (const auto plan = shader_planner(*record); plan && !PrepareShadersAtStart(app, *plan)) {
+      if (const auto plan = shader_planner(*record); plan && !PrepareShadersAtStart(app, window, *plan)) {
         return app.Shutdown();
       }
     }
   }
+  window.Restore();
   if (app.LaunchTitle()) {
     // The title is held while its stored pipelines are created (gpu.xenos.precompile_hold_title):
     // the "Optimising shaders" screen, in dev mode too.

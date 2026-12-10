@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 
+#include "core/progress_estimate.h"
 #include "core/pick_wait.h"
 #include "core/wizard_model.h"
 #include "latched_dialog.h"
@@ -64,6 +65,7 @@ class WizardDialog final : public LatchedDialog {
   void DrawResume();
   void DrawPreparingShaders();
   void DrawDone();
+  void DrawDeleteIso();
   void DrawFooter();
   void DrawPickerNotice();
   void DrawPathEntry(const char* label, PickRequest kind);
@@ -90,6 +92,9 @@ class WizardDialog final : public LatchedDialog {
   bool show_files_ = false;
   std::optional<WizardPage> logged_page_;
   bool logged_found_ = false;
+  fs::path logged_disc_;
+  TimeLeftClock install_eta_;
+  TimeLeftClock shader_eta_;
 };
 
 }  // namespace eatlead::launcher

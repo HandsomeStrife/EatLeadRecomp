@@ -10,16 +10,28 @@
 #include "safe_path.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
 #include <format>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace eatlead::launcher {
 
 namespace {
 
 constexpr size_t kChunkSize = 4u << 20;
+constexpr std::chrono::seconds kJournalSyncInterval{2};
 constexpr std::string_view kJournalHeader = "eatlead-install 1";
 
 struct Journal {
@@ -167,6 +179,42 @@ uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manife
   // Deepest folders first; fs::remove only removes empty ones.
   for (auto it = folders.rbegin(); it != folders.rend(); ++it) fs::remove(*it, ec);
   return left;
+}
+
+std::string FlushInstalledFiles(const fs::path& target, const DiscManifest& manifest) {
+#ifndef _WIN32
+  // A file's fsync doesn't make its name durable: each folder that holds one is synced as well.
+  std::set<fs::path> folders;
+#endif
+  for (const ManifestFile& file : manifest.Files()) {
+    if (manifest.IsSkipped(file.path)) continue;
+    const auto path = TargetPath(target, file.path);
+    if (!path) return std::format("{} has an unusable name", file.path);
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(path->c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool ok = handle != INVALID_HANDLE_VALUE && FlushFileBuffers(handle);
+    if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+    const int fd = ::open(path->c_str(), O_RDONLY);
+    const bool ok = fd >= 0 && ::fsync(fd) == 0;
+    if (fd >= 0) ::close(fd);
+#endif
+    if (!ok) return std::format("{} couldn't be saved to the disk", file.path);
+#ifndef _WIN32
+    folders.insert(path->parent_path());
+#endif
+  }
+#ifndef _WIN32
+  for (const fs::path& folder : folders) {
+    const int fd = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY);
+    // Some file systems can't sync a folder (EINVAL): their names are as safe as they get.
+    const bool ok = fd >= 0 && (::fsync(fd) == 0 || errno == EINVAL);
+    if (fd >= 0) ::close(fd);
+    if (!ok) return std::format("the folder {} couldn't be saved to the disk", PathToUtf8(folder));
+  }
+#endif
+  return {};
 }
 
 void DeleteResumeState(const fs::path& target, const DiscManifest& manifest) {
@@ -384,7 +432,7 @@ void InstallJob::Run() {
     }
   }
 
-  uint32_t since_sync = 0;
+  auto last_sync = std::chrono::steady_clock::now();
   uint64_t bytes_since_sync = 0;
   for (const SourceFile* file : work) {
     if (cancel_) break;
@@ -420,11 +468,15 @@ void InstallJob::Run() {
     if (copy) {
       const std::string line = std::format("{} {}\n", matched ? 'D' : 'M', file->path);
       journal_writer.Write(line.data(), line.size());
-      // Persist often enough that a crash loses little: every 50 files or 256 MB.
+      // Persist often enough that a crash loses little: every couple of seconds or 256 MB. Not
+      // by file count: the ~9,000 small sound files made that a disk flush every few dozen
+      // milliseconds, which a hard disk feels. A line lost in a crash only means that file is
+      // copied again on resume.
       bytes_since_sync += file->size;
-      if (++since_sync >= 50 || bytes_since_sync >= (256u << 20)) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last_sync >= kJournalSyncInterval || bytes_since_sync >= (256u << 20)) {
         journal_writer.Sync();
-        since_sync = 0;
+        last_sync = now;
         bytes_since_sync = 0;
       }
     }

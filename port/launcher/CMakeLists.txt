@@ -69,6 +69,7 @@ add_library(eatlead_launcher_core STATIC
   core/probe.cpp
   core/install_job.cpp
   core/install_state.cpp
+  core/iso_cleanup.cpp
   core/paths.cpp
   core/open_url.cpp
   core/preflight.cpp
@@ -80,6 +81,9 @@ add_library(eatlead_launcher_core STATIC
   core/shader_prep_job.cpp
   core/shader_state.cpp
   core/uninstall.cpp
+  core/optical_disc.cpp
+  core/progress_estimate.cpp
+  core/window_layout.cpp
   core/wizard_model.cpp
   core/precompile_model.cpp
   core/shader_lists.cpp
@@ -100,7 +104,7 @@ target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher eatlead_m
 target_compile_definitions(eatlead_launcher_core PRIVATE TOML_EXCEPTIONS=0)
 set_target_properties(eatlead_launcher_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (WIN32)
-  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32)
+  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32 advapi32 virtdisk)
   target_compile_definitions(eatlead_launcher_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif ()
 find_package(Threads REQUIRED)
@@ -134,7 +138,10 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_uninstall.cpp
     tests/test_shaders.cpp
     tests/test_precompile.cpp
-    tests/test_shader_lists.cpp)
+    tests/test_shader_lists.cpp
+    tests/test_window.cpp
+    tests/test_optical_disc.cpp
+    tests/test_progress.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
@@ -155,8 +162,16 @@ else ()
     ui/update_dialog.cpp
     ui/update_flow.cpp
     ui/shader_prep_dialog.cpp
-    ui/precompile_screen.cpp)
+    ui/precompile_screen.cpp
+    ui/launcher_window.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   rexglue_setup_host_library(eatlead_launcher_ui)
   target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)
+  # The launcher's screens put the game's window in an ordinary window (ui/launcher_window.cpp),
+  # through the same shared SDL3 the SDK's UI driver uses.
+  target_link_libraries(eatlead_launcher_ui PRIVATE SDL3::SDL3)
+  if (WIN32)
+    # The wizard notices discs going in and out by subclassing the game's window.
+    target_link_libraries(eatlead_launcher_ui PRIVATE comctl32)
+  endif ()
 endif ()

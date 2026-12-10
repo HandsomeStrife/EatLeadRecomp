@@ -17,6 +17,8 @@
 #include "disc_manifest.h"
 #include "install_job.h"
 #include "install_state.h"
+#include "iso_cleanup.h"
+#include "optical_disc.h"
 #include "paths.h"
 #include "preflight.h"
 #include "probe.h"
@@ -105,6 +107,16 @@ class WizardModel {
   void UseFound();
   ~WizardModel();
 
+  using DriveScanner = std::function<std::vector<OpticalVolume>()>;
+  /**
+   * Looks in the PC's own disc drives, in the background, for an Xbox 360 disc they can't read.
+   * Call when the wizard opens and when a disc goes in or comes out; a call while one is running
+   * runs it again afterwards, so a change is never missed.
+   */
+  void CheckDiscDrives(DriveScanner scanner = ScanOpticalDrives);
+  /** The Xbox 360 disc found in a drive at the last check, to explain on the Welcome page. */
+  const std::optional<DiscInDrive>& DiscToExplain() const { return disc_to_explain_; }
+
   /** Advances background work. Call every frame. */
   void Tick();
   WizardPage Page() const { return page_; }
@@ -185,6 +197,33 @@ class WizardModel {
   void AcceptProblems();
   void Back();
   const InstallReport& Report() const { return report_; }
+  /** Counts install and check jobs started, so a page can tell a new job from the last one. */
+  uint64_t JobSerial() const { return job_serial_; }
+
+  // Done: offering to delete the disc image the copy came from (unticked unless the player ticks).
+  struct IsoOffer {
+    std::string name;
+    uint64_t size = 0;
+  };
+  /**
+   * The offer, only for a fresh copy from a disc image in which every file was checked and matched
+   * in this run (not a folder, not a resumed copy, nothing accepted as damaged).
+   */
+  std::optional<IsoOffer> DeleteIsoOffer() const;
+  void SetDeleteIso(bool yes) { delete_iso_ = yes; }
+  bool DeleteIso() const { return delete_iso_; }
+  enum class IsoDeleteState {
+    kNone,
+    kWorking,       ///< Checking it's the same file, then moving it to the Recycle Bin.
+    kAskPermanent,  ///< It can't go to the Recycle Bin: delete it for good, or keep it?
+    kFailed,        ///< Left where it was; IsoMessage says why. Play finishes.
+  };
+  IsoDeleteState IsoState() const { return iso_state_; }
+  const std::string& IsoMessage() const { return iso_message_; }
+  /** After kAskPermanent: true deletes it for good, false keeps it. */
+  void AnswerPermanentDelete(bool delete_it);
+  /** For tests: a pretend Recycle Bin and delete. */
+  void SetIsoRemover(IsoRemover remover) { iso_remover_ = std::move(remover); }
 
   // Preparing shaders.
   /**
@@ -196,6 +235,8 @@ class WizardModel {
   const ShaderPrepJob* ShaderPrep() const { return shader_prep_.get(); }
   /** True once preparation ran (or was skipped) in this wizard: the start doesn't run it again. */
   bool ShaderPrepAttempted() const { return shader_prep_attempted_; }
+  /** Counts shader preparations started, for the page's time-left. */
+  uint64_t ShaderPrepSerial() const { return shader_prep_serial_; }
   /** The page's one line about how it went, once it finished. */
   const std::string& ShaderPrepSummary() const { return shader_summary_; }
   const ShaderPrepReport& ShaderPrepResult() const { return shader_report_; }
@@ -288,6 +329,19 @@ class WizardModel {
   std::atomic<bool> stop_search_{false};
   std::future<std::optional<fs::path>> searching_;
   std::optional<fs::path> found_;
+  DriveScanner drive_scanner_;
+  std::future<std::optional<DiscInDrive>> drive_check_;
+  bool drive_check_again_ = false;
+  std::optional<DiscInDrive> disc_to_explain_;
+
+  std::optional<IsoIdentity> iso_identity_;  ///< The image as it was when probed.
+  bool delete_iso_ = false;
+  IsoDeleteState iso_state_ = IsoDeleteState::kNone;
+  std::string iso_message_;
+  IsoRemover iso_remover_ = SystemIsoRemover();
+  std::future<RecycleResult> iso_job_;
+  uint64_t job_serial_ = 0;
+  uint64_t shader_prep_serial_ = 0;
 };
 
 }  // namespace eatlead::launcher

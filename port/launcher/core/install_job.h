@@ -85,6 +85,13 @@ uint64_t BytesStillNeeded(const InstallPlan& plan);
  */
 uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manifest);
 
+/**
+ * Asks the OS to put every installed game file in target on the disk itself (a copy is closed
+ * and renamed but not flushed, for speed). Returns an error naming the first file that couldn't
+ * be, or empty. Run before the source is deleted, so a power cut can't lose both.
+ */
+std::string FlushInstalledFiles(const fs::path& target, const DiscManifest& manifest);
+
 /** Deletes only the resume journal and any .partial files: the installed files stay. */
 void DeleteResumeState(const fs::path& target, const DiscManifest& manifest);
 

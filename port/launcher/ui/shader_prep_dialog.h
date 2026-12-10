@@ -10,6 +10,7 @@
 #include <chrono>
 #include <mutex>
 
+#include "core/progress_estimate.h"
 #include "core/shader_prep_job.h"
 #include "latched_dialog.h"
 
@@ -32,6 +33,7 @@ class ShaderPrepDialog final : public LatchedDialog {
  private:
   const ShaderPrepJob& job_;
   const std::chrono::steady_clock::time_point started_;
+  TimeLeftClock eta_;
   std::mutex mutex_;
   bool skip_ = false;
   bool quit_ = false;
