@@ -115,7 +115,7 @@ class WizardModel {
    */
   void CheckDiscDrives(DriveScanner scanner = ScanOpticalDrives);
   /** The Xbox 360 disc found in a drive at the last check, to explain on the Welcome page. */
-  const std::optional<DiscInDrive>& UnreadableDisc() const { return unreadable_disc_; }
+  const std::optional<DiscInDrive>& DiscToExplain() const { return disc_to_explain_; }
 
   /** Advances background work. Call every frame. */
   void Tick();
@@ -332,7 +332,7 @@ class WizardModel {
   DriveScanner drive_scanner_;
   std::future<std::optional<DiscInDrive>> drive_check_;
   bool drive_check_again_ = false;
-  std::optional<DiscInDrive> unreadable_disc_;
+  std::optional<DiscInDrive> disc_to_explain_;
 
   std::optional<IsoIdentity> iso_identity_;  ///< The image as it was when probed.
   bool delete_iso_ = false;

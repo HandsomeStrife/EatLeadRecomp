@@ -164,10 +164,15 @@ bool WizardDialog::Draw(ImGuiIO& io) {
     REXLOG_INFO("wizard: page {}{}{}", static_cast<int>(*logged_page_), logged_found_ ? ", game file found" : "",
                 model_.NoticeHeadline().empty() ? "" : ", notice: " + model_.NoticeHeadline());
   }
-  if (const std::optional<DiscInDrive>& disc = model_.UnreadableDisc();
+  if (const std::optional<DiscInDrive>& disc = model_.DiscToExplain();
       (disc ? disc->root : fs::path()) != logged_disc_) {
     logged_disc_ = disc ? disc->root : fs::path();
-    if (disc) REXLOG_INFO("wizard: an Xbox 360 disc the drive can't read is in {}", disc->DriveName());
+    if (disc) {
+      REXLOG_INFO("wizard: {} in {} (label \"{}\"{}{})", disc->kind == DriveDisc::kMountedImage
+                      ? "the game's image is mounted" : "an Xbox 360 disc the drive can't read is",
+                  disc->DriveName(), disc->label, disc->backing_file.empty() ? "" : ", from ",
+                  PathToUtf8(disc->backing_file));
+    }
   }
   BeginPanel(io, "##eatlead_wizard");
 
@@ -270,9 +275,15 @@ void WizardDialog::DrawWelcome() {
     Wrapped(model_.NoticeDetail());
     ImGui::Spacing();
   }
-  if (const std::optional<DiscInDrive>& disc = model_.UnreadableDisc()) {
-    Warning(UnreadableDiscHeadline(*disc));
-    Wrapped(UnreadableDiscDetail());
+  if (const std::optional<DiscInDrive>& disc = model_.DiscToExplain()) {
+    Warning(DiscHeadline(*disc));
+    Wrapped(DiscDetail(*disc));
+    // Offered unless the search below already found that same file.
+    if (disc->kind == DriveDisc::kMountedImage && !disc->backing_file.empty() &&
+        model_.Found() != std::optional<fs::path>(disc->backing_file)) {
+      ImGui::TextDisabled("%s", std::format("It's {}", PathToUtf8(disc->backing_file)).c_str());
+      if (BigButton("Use this file##mounted")) model_.PickSource(disc->backing_file);
+    }
     ImGui::Spacing();
   }
   if (model_.Found()) {
@@ -540,6 +551,11 @@ void WizardDialog::DrawDone() {
 
 void WizardDialog::DrawDeleteIso() {
   using State = WizardModel::IsoDeleteState;
+#ifndef _WIN32
+  // Only Windows' Recycle Bin is wired up; elsewhere every delete would be a permanent one,
+  // explained in Windows' terms. The playtest is Windows only, so it isn't offered.
+  return;
+#endif
   const std::optional<WizardModel::IsoOffer> offer = model_.DeleteIsoOffer();
   if (!offer) return;
   switch (model_.IsoState()) {

@@ -55,26 +55,74 @@ TEST(disc_found_among_several_drives) {
   film.root = "D:\\";
   OpticalVolume xbox = XboxDisc();
   xbox.root = "E:\\";
-  const std::optional<DiscInDrive> found = FindUnreadableXboxDisc({film, xbox});
+  const std::optional<DiscInDrive> found = FindDiscToExplain({film, xbox});
   CHECK(found.has_value());
   CHECK(found && found->root == fs::path("E:\\"));
-  CHECK(!FindUnreadableXboxDisc({film}).has_value());
+  CHECK(!FindDiscToExplain({film}).has_value());
   // A drive whose game files are readable isn't the "can't read it" case.
   OpticalVolume readable = XboxDisc(7800ull << 20);
   readable.has_default_xex = true;
-  CHECK(!FindUnreadableXboxDisc({readable}).has_value());
-  CHECK(!FindUnreadableXboxDisc({}).has_value());
+  CHECK(!FindDiscToExplain({readable}).has_value());
+  CHECK(!FindDiscToExplain({}).has_value());
 }
 
 TEST(disc_message_names_the_drive_in_plain_words) {
   const DiscInDrive disc{fs::path("E:\\"), DriveDisc::kXbox360VideoOnly};
-  const std::string headline = UnreadableDiscHeadline(disc);
+  const std::string headline = DiscHeadline(disc);
 #ifdef _WIN32
   CHECK(headline.find("drive E:") != std::string::npos);
 #endif
   CHECK(headline.find("Xbox 360") != std::string::npos);
-  CHECK(UnreadableDiscDetail().find(".iso") != std::string::npos);
-  CHECK(UnreadableDiscDetail().find("How do I get my game file?") != std::string::npos);
+  CHECK(DiscDetail(disc).find(".iso") != std::string::npos);
+  CHECK(DiscDetail(disc).find("How do I get my game file?") != std::string::npos);
+}
+
+TEST(disc_message_says_if_unless_the_label_is_a_360_one) {
+  // A small home-video DVD has the same layout, so without the 360 label it's only "if".
+  DiscInDrive disc{fs::path("E:\\"), DriveDisc::kXbox360VideoOnly};
+  CHECK(DiscHeadline(disc).starts_with("If the disc"));
+  disc.label = "MY_HOLIDAY";
+  CHECK(DiscHeadline(disc).starts_with("If the disc"));
+  disc.label = "XGD2DVD_NTSC";  // Dan's disc image, mounted.
+  CHECK(DiscHeadline(disc).starts_with("The disc"));
+  CHECK(DiscHeadline(disc).find("is an Xbox 360 game disc") != std::string::npos);
+  CHECK(IsXboxDiscLabel("xgd3dvd_pal"));
+  CHECK(!IsXboxDiscLabel(""));
+  CHECK(!IsXboxDiscLabel("DVD_XGD"));
+}
+
+TEST(disc_mounted_image_is_not_a_disc_to_copy) {
+  // Double-clicking the .iso mounts it as a DVD drive showing the same small video partition
+  // (Dan's: 5,576,704 bytes, VIDEO_TS and AUDIO_TS, label XGD2DVD_NTSC). The player has the file.
+  OpticalVolume mounted = XboxDisc(5'576'704);
+  mounted.root = "E:\\";
+  mounted.label = "XGD2DVD_NTSC";
+  mounted.file_backed = true;
+  mounted.backing_file = "D:\\iso\\Eat Lead.iso";
+  CHECK(ClassifyOpticalVolume(mounted) == DriveDisc::kMountedImage);
+  const std::optional<DiscInDrive> found = FindDiscToExplain({mounted});
+  CHECK(found && found->kind == DriveDisc::kMountedImage);
+  CHECK(found && found->backing_file == mounted.backing_file);
+  if (found) {
+    const std::string headline = DiscHeadline(*found);
+    CHECK(headline.find("Your game file is open as drive") != std::string::npos);
+    CHECK(headline.find("That's fine") != std::string::npos);
+    CHECK(headline.find("can't read") == std::string::npos);
+    CHECK(DiscDetail(*found).find("Choose the .iso file itself, or drop it here") != std::string::npos);
+    CHECK(DiscDetail(*found).find("How do I get") == std::string::npos);
+  }
+  // The same image on a real disc in a real drive is still the "can't read it" case.
+  mounted.file_backed = false;
+  CHECK(ClassifyOpticalVolume(mounted) == DriveDisc::kXbox360VideoOnly);
+  // Some other image mounted (a film, an installer) isn't mentioned at all.
+  OpticalVolume other = XboxDisc(4500ull << 20);
+  other.file_backed = true;
+  CHECK(ClassifyOpticalVolume(other) == DriveDisc::kNone);
+  other = XboxDisc();
+  other.has_video_ts = false;
+  other.file_backed = true;
+  CHECK(ClassifyOpticalVolume(other) == DriveDisc::kNone);
+  CHECK(!FindDiscToExplain({other}).has_value());
 }
 
 TEST(disc_layout_read_from_the_volume) {

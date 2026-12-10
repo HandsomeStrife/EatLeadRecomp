@@ -107,7 +107,7 @@ void WizardModel::CheckDiscDrives(DriveScanner scanner) {
     return;
   }
   drive_check_ = std::async(std::launch::async,
-                            [scan = drive_scanner_] { return FindUnreadableXboxDisc(scan()); });
+                            [scan = drive_scanner_] { return FindDiscToExplain(scan()); });
 }
 
 void WizardModel::UseFound() {
@@ -178,7 +178,7 @@ void WizardModel::Tick() {
     }
   }
   if (drive_check_.valid() && drive_check_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-    unreadable_disc_ = drive_check_.get();
+    disc_to_explain_ = drive_check_.get();
     if (std::exchange(drive_check_again_, false)) CheckDiscDrives(std::move(drive_scanner_));
   }
   if (page_ == WizardPage::kChecking && probing_.valid() &&

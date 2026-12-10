@@ -248,18 +248,18 @@ TEST(wizard_explains_an_xbox_disc_in_the_pc_drive) {
   // Opened with an empty drive: nothing to say.
   wizard.CheckDiscDrives(scanner);
   settle();
-  CHECK(!wizard.UnreadableDisc().has_value());
+  CHECK(!wizard.DiscToExplain().has_value());
   // The player puts the disc in: the media-arrival check finds it.
   drives = {xbox};
   wizard.CheckDiscDrives(scanner);
   settle();
-  CHECK(wizard.UnreadableDisc().has_value());
-  CHECK(wizard.UnreadableDisc() && wizard.UnreadableDisc()->root == fs::path("E:\\"));
+  CHECK(wizard.DiscToExplain().has_value());
+  CHECK(wizard.DiscToExplain() && wizard.DiscToExplain()->root == fs::path("E:\\"));
   // And takes it out again.
   drives.clear();
   wizard.CheckDiscDrives(scanner);
   settle();
-  CHECK(!wizard.UnreadableDisc().has_value());
+  CHECK(!wizard.DiscToExplain().has_value());
   CHECK_EQ(scans.load(), 3);  // Once per call: no polling.
 }
 
@@ -284,11 +284,11 @@ TEST(wizard_disc_check_during_a_check_runs_again_after) {
   wizard.CheckDiscDrives(scanner);  // Media arrived while the first scan ran.
   release = true;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (!wizard.UnreadableDisc() && std::chrono::steady_clock::now() < deadline) {
+  while (!wizard.DiscToExplain() && std::chrono::steady_clock::now() < deadline) {
     wizard.Tick();
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  CHECK(wizard.UnreadableDisc().has_value());
+  CHECK(wizard.DiscToExplain().has_value());
   CHECK_EQ(scans.load(), 2);
 }
 
@@ -450,9 +450,9 @@ TEST(iso_delete_not_offered_after_a_resumed_copy) {
 TEST(iso_delete_refuses_a_replaced_or_changed_file) {
   // Each way the file at that path can stop being the one installed from. The install is kept
   // and the file is left alone; nothing is recycled or deleted.
-  enum class Change { kCopiedOver, kReplacedSameSize, kTouched, kResized, kGone };
+  enum class Change { kCopiedOver, kReplacedSameSize, kTouched, kResized, kTruncated, kGone };
   for (Change change : {Change::kCopiedOver, Change::kReplacedSameSize, Change::kTouched, Change::kResized,
-                        Change::kGone}) {
+                        Change::kTruncated, Change::kGone}) {
     World w = MakeWorld("iso_changed_" + std::to_string(static_cast<int>(change)));
     FakeBin bin;  // Outlives the wizard, whose delete may still be running.
     WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
@@ -484,6 +484,11 @@ TEST(iso_delete_refuses_a_replaced_or_changed_file) {
         break;
       case Change::kResized:
         fs::resize_file(w.image, fs::file_size(w.image) + 2048);
+        fs::last_write_time(w.image, write_time);
+        break;
+      case Change::kTruncated:
+        // Cut short (a copy that stopped), with the time put back: still opens, same root.
+        fs::resize_file(w.image, fs::file_size(w.image) - 2048);
         fs::last_write_time(w.image, write_time);
         break;
       case Change::kGone: {
@@ -548,6 +553,61 @@ TEST(iso_delete_checks_again_before_deleting_for_good) {
   CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
   CHECK(fs::exists(w.image) && bin.removed.empty());
   CHECK(wizard.Finish().empty() && wizard.Finished());
+}
+
+TEST(iso_delete_for_good_only_answers_its_own_question) {
+  // AnswerPermanentDelete(true) is the one call that deletes for good. Anywhere but on its own
+  // question it does nothing: before Play, after the file went to the bin, after a failure.
+  World w = MakeWorld("iso_nuke_stray");
+  FakeBin bin;  // Outlives the wizard, whose delete may still be running.
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  IsoRemover remover = bin.Remover();
+  remover.recycle = [&bin](const fs::path& path) {
+    std::lock_guard lock(bin.mutex);
+    bin.recycled.push_back(path);  // "Recycled", but left in place so a stray delete would show.
+    return RecycleResult{bin.outcome, bin.outcome == RecycleOutcome::kFailed ? "in use" : ""};
+  };
+  wizard.SetIsoRemover(remover);
+  CopyToDone(wizard, w.image);
+  CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kNone);
+  wizard.SetDeleteIso(true);
+  wizard.AnswerPermanentDelete(true);  // Ticked, but Play not pressed.
+  CHECK(fs::exists(w.image) && bin.removed.empty() && !wizard.Finished());
+  CHECK(wizard.Finish().empty());
+  TickDelete(wizard);
+  CHECK(wizard.Finished() && bin.recycled.size() == 1);
+  wizard.AnswerPermanentDelete(true);  // After the bin took it.
+  CHECK(fs::exists(w.image) && bin.removed.empty());
+
+  World w2 = MakeWorld("iso_nuke_stray_failed");
+  FakeBin bin2;
+  WizardModel failed(w2.manifest, w2.paths, std::nullopt, {});
+  bin2.outcome = RecycleOutcome::kFailed;
+  failed.SetIsoRemover(bin2.Remover());
+  CopyToDone(failed, w2.image);
+  failed.SetDeleteIso(true);
+  CHECK(failed.Finish().empty());
+  TickDelete(failed);
+  CHECK(failed.IsoState() == WizardModel::IsoDeleteState::kFailed);
+  failed.AnswerPermanentDelete(true);  // After a failure.
+  CHECK(fs::exists(w2.image) && bin2.removed.empty());
+  CHECK(failed.IsoState() == WizardModel::IsoDeleteState::kFailed);
+}
+
+TEST(iso_identity_with_nothing_recorded_is_refused) {
+  World w = MakeWorld("iso_identity_empty");
+  CHECK(!WhyNotSameIso(IsoIdentity{}).empty());
+  const std::optional<IsoIdentity> real = IdentifyIso(w.image);
+  CHECK(real.has_value());
+  if (!real) return;
+  CHECK(WhyNotSameIso(*real).empty());
+  // The right file, but nothing known about its contents: not enough to delete it.
+  IsoIdentity no_stamp = *real;
+  no_stamp.root_stamp.clear();
+  CHECK(!WhyNotSameIso(no_stamp).empty());
+  IsoIdentity no_path = *real;
+  no_path.path.clear();
+  CHECK(!WhyNotSameIso(no_path).empty());
 }
 
 TEST(iso_delete_failure_never_fails_the_install) {

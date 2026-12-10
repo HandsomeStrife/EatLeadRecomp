@@ -10,6 +10,7 @@
 #include "safe_path.h"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <format>
 #include <set>
@@ -181,6 +182,10 @@ uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manife
 }
 
 std::string FlushInstalledFiles(const fs::path& target, const DiscManifest& manifest) {
+#ifndef _WIN32
+  // A file's fsync doesn't make its name durable: each folder that holds one is synced as well.
+  std::set<fs::path> folders;
+#endif
   for (const ManifestFile& file : manifest.Files()) {
     if (manifest.IsSkipped(file.path)) continue;
     const auto path = TargetPath(target, file.path);
@@ -196,7 +201,19 @@ std::string FlushInstalledFiles(const fs::path& target, const DiscManifest& mani
     if (fd >= 0) ::close(fd);
 #endif
     if (!ok) return std::format("{} couldn't be saved to the disk", file.path);
+#ifndef _WIN32
+    folders.insert(path->parent_path());
+#endif
   }
+#ifndef _WIN32
+  for (const fs::path& folder : folders) {
+    const int fd = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY);
+    // Some file systems can't sync a folder (EINVAL): their names are as safe as they get.
+    const bool ok = fd >= 0 && (::fsync(fd) == 0 || errno == EINVAL);
+    if (fd >= 0) ::close(fd);
+    if (!ok) return std::format("the folder {} couldn't be saved to the disk", PathToUtf8(folder));
+  }
+#endif
   return {};
 }
 
