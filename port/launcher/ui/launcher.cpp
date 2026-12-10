@@ -38,6 +38,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
+#include <dbt.h>
 #include <shobjidl.h>
 #endif
 
@@ -163,6 +165,47 @@ HWND PickerWindow(const PickerThread& picker) {
 void ClosePicker(const PickerThread& picker) {
   if (HWND window = PickerWindow(picker)) PostMessageW(window, WM_CLOSE, 0, 0);
 }
+
+/**
+ * Notes when Windows says a disc went in or came out, so the wizard can look at the drives again
+ * then rather than polling them. Windows sends WM_DEVICECHANGE to every top-level window; this
+ * subclasses the game's window to see it.
+ */
+class MediaWatch {
+ public:
+  explicit MediaWatch(rex::ui::IUISystem& ui) : ui_(ui) {
+    if (ui_.IsHeadless()) return;
+    auto native = ui_.GetNativeWindow();
+    if (!native || native->type != rex::platform::NativeWindow::Type::kWin32) return;
+    window_ = static_cast<HWND>(native->window);
+    (void)ui_.RunSynchronous([this] {
+      if (!SetWindowSubclass(window_, Proc, kId, reinterpret_cast<DWORD_PTR>(this))) window_ = nullptr;
+    });
+  }
+  ~MediaWatch() {
+    if (window_) (void)ui_.RunSynchronous([this] { RemoveWindowSubclass(window_, Proc, kId); });
+  }
+  MediaWatch(const MediaWatch&) = delete;
+  MediaWatch& operator=(const MediaWatch&) = delete;
+
+  bool TakeChanged() { return changed_.exchange(false); }
+
+ private:
+  static constexpr UINT_PTR kId = 0x4541544C;  // 'EATL'
+
+  static LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR,
+                               DWORD_PTR self) {
+    if (message == WM_DEVICECHANGE && (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) &&
+        lparam && reinterpret_cast<const DEV_BROADCAST_HDR*>(lparam)->dbch_devicetype == DBT_DEVTYP_VOLUME) {
+      reinterpret_cast<MediaWatch*>(self)->changed_ = true;
+    }
+    return DefSubclassProc(window, message, wparam, lparam);
+  }
+
+  rex::ui::IUISystem& ui_;
+  HWND window_ = nullptr;
+  std::atomic<bool> changed_{false};
+};
 
 /** Brings the picker back in front of the game window. */
 void BringPickerForward(const PickerThread& picker) {
@@ -300,19 +343,29 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& 
       for (const PreflightIssue& issue : issues) REXLOG_WARN("launcher: preflight: {}", issue.headline);
       model.SetPreflight(std::move(issues));
     }
-    if (health.health == InstallHealth::kNotInstalled) model.StartSearch(DefaultSearchFolders());
+    if (health.health == InstallHealth::kNotInstalled) {
+      model.StartSearch(DefaultSearchFolders());
+      // A player who put the Xbox 360 disc in the PC's drive is told why that can't work.
+      model.CheckDiscDrives();
+    }
   }
   WizardDialog dialog(model);
   rex::ui::IUISystem& ui = app.GetUI();
   rex::ScopeGuard listening = ui.AddEventListener(dialog);
   window.Show();  // Somewhere to drop the game file onto, even when the game plays fullscreen.
   rex::ScopeGuard shown = ui.AddDialog(dialog);
+#ifdef _WIN32
+  MediaWatch media(ui);
+#endif
   fs::path last_folder = existing ? existing->source.parent_path() : fs::path();
   while (app.RunFrame()) {
     if (dialog.Quit()) break;
     {
       auto lock = dialog.Lock();
       if (model.Finished()) break;
+#ifdef _WIN32
+      if (media.TakeChanged() && model.Page() == WizardPage::kWelcome) model.CheckDiscDrives();
+#endif
     }
     const PickRequest request = dialog.TakePickRequest();
     if (request == PickRequest::kOpenGuide || request == PickRequest::kOpenLink) {

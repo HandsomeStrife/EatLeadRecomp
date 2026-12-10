@@ -1,5 +1,6 @@
 // eatlead launcher tests - the wizard flow, driven the way the dialog drives it
 
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -220,4 +221,71 @@ TEST(wizard_shader_page_quit_is_a_button_not_the_footer_link) {
                           WizardPage::kResume, WizardPage::kDone}) {
     CHECK(QuitPlacementFor(page) == QuitPlacement::kNone);
   }
+}
+
+TEST(wizard_explains_an_xbox_disc_in_the_pc_drive) {
+  World w = MakeWorld("disc_in_drive");
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  OpticalVolume xbox;
+  xbox.root = "E:\\";
+  xbox.total_bytes = 390ull << 20;
+  xbox.has_video_ts = true;
+  std::vector<OpticalVolume> drives;  // What the drives hold now.
+  std::atomic<int> scans{0};
+  const auto scanner = [&drives, &scans] {
+    ++scans;
+    return drives;
+  };
+  const auto settle = [&wizard] {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    for (int i = 0; i < 20 && std::chrono::steady_clock::now() < deadline; ++i) {
+      wizard.Tick();
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  };
+  // Opened with an empty drive: nothing to say.
+  wizard.CheckDiscDrives(scanner);
+  settle();
+  CHECK(!wizard.UnreadableDisc().has_value());
+  // The player puts the disc in: the media-arrival check finds it.
+  drives = {xbox};
+  wizard.CheckDiscDrives(scanner);
+  settle();
+  CHECK(wizard.UnreadableDisc().has_value());
+  CHECK(wizard.UnreadableDisc() && wizard.UnreadableDisc()->root == fs::path("E:\\"));
+  // And takes it out again.
+  drives.clear();
+  wizard.CheckDiscDrives(scanner);
+  settle();
+  CHECK(!wizard.UnreadableDisc().has_value());
+  CHECK_EQ(scans.load(), 3);  // Once per call: no polling.
+}
+
+TEST(wizard_disc_check_during_a_check_runs_again_after) {
+  World w = MakeWorld("disc_twice");
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  OpticalVolume xbox;
+  xbox.root = "E:\\";
+  xbox.total_bytes = 390ull << 20;
+  xbox.has_video_ts = true;
+  std::atomic<bool> release{false};
+  std::atomic<int> scans{0};
+  const auto scanner = [&] {
+    // The first scan is slow and sees an empty drive; the disc arrives meanwhile.
+    if (++scans == 1) {
+      while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return std::vector<OpticalVolume>{};
+    }
+    return std::vector<OpticalVolume>{xbox};
+  };
+  wizard.CheckDiscDrives(scanner);
+  wizard.CheckDiscDrives(scanner);  // Media arrived while the first scan ran.
+  release = true;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!wizard.UnreadableDisc() && std::chrono::steady_clock::now() < deadline) {
+    wizard.Tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  CHECK(wizard.UnreadableDisc().has_value());
+  CHECK_EQ(scans.load(), 2);
 }

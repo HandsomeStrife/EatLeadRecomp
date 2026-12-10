@@ -162,6 +162,11 @@ bool WizardDialog::Draw(ImGuiIO& io) {
     REXLOG_INFO("wizard: page {}{}{}", static_cast<int>(*logged_page_), logged_found_ ? ", game file found" : "",
                 model_.NoticeHeadline().empty() ? "" : ", notice: " + model_.NoticeHeadline());
   }
+  if (const std::optional<DiscInDrive>& disc = model_.UnreadableDisc();
+      (disc ? disc->root : fs::path()) != logged_disc_) {
+    logged_disc_ = disc ? disc->root : fs::path();
+    if (disc) REXLOG_INFO("wizard: an Xbox 360 disc the drive can't read is in {}", disc->DriveName());
+  }
   BeginPanel(io, "##eatlead_wizard");
 
   // While a native picker is open the pages are modal to it. The notice and the footer's Quit stay
@@ -261,6 +266,11 @@ void WizardDialog::DrawWelcome() {
   if (!model_.NoticeHeadline().empty()) {
     Warning(model_.NoticeHeadline());
     Wrapped(model_.NoticeDetail());
+    ImGui::Spacing();
+  }
+  if (const std::optional<DiscInDrive>& disc = model_.UnreadableDisc()) {
+    Warning(UnreadableDiscHeadline(*disc));
+    Wrapped(UnreadableDiscDetail());
     ImGui::Spacing();
   }
   if (model_.Found()) {

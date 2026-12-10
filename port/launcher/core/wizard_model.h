@@ -17,6 +17,7 @@
 #include "disc_manifest.h"
 #include "install_job.h"
 #include "install_state.h"
+#include "optical_disc.h"
 #include "paths.h"
 #include "preflight.h"
 #include "probe.h"
@@ -104,6 +105,16 @@ class WizardModel {
   const std::optional<fs::path>& Found() const { return found_; }
   void UseFound();
   ~WizardModel();
+
+  using DriveScanner = std::function<std::vector<OpticalVolume>()>;
+  /**
+   * Looks in the PC's own disc drives, in the background, for an Xbox 360 disc they can't read.
+   * Call when the wizard opens and when a disc goes in or comes out; a call while one is running
+   * runs it again afterwards, so a change is never missed.
+   */
+  void CheckDiscDrives(DriveScanner scanner = ScanOpticalDrives);
+  /** The Xbox 360 disc found in a drive at the last check, to explain on the Welcome page. */
+  const std::optional<DiscInDrive>& UnreadableDisc() const { return unreadable_disc_; }
 
   /** Advances background work. Call every frame. */
   void Tick();
@@ -288,6 +299,10 @@ class WizardModel {
   std::atomic<bool> stop_search_{false};
   std::future<std::optional<fs::path>> searching_;
   std::optional<fs::path> found_;
+  DriveScanner drive_scanner_;
+  std::future<std::optional<DiscInDrive>> drive_check_;
+  bool drive_check_again_ = false;
+  std::optional<DiscInDrive> unreadable_disc_;
 };
 
 }  // namespace eatlead::launcher

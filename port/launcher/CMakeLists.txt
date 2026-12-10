@@ -80,6 +80,7 @@ add_library(eatlead_launcher_core STATIC
   core/shader_prep_job.cpp
   core/shader_state.cpp
   core/uninstall.cpp
+  core/optical_disc.cpp
   core/window_layout.cpp
   core/wizard_model.cpp
   core/precompile_model.cpp
@@ -136,7 +137,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_shaders.cpp
     tests/test_precompile.cpp
     tests/test_shader_lists.cpp
-    tests/test_window.cpp)
+    tests/test_window.cpp
+    tests/test_optical_disc.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
@@ -165,4 +167,8 @@ else ()
   # The launcher's screens put the game's window in an ordinary window (ui/launcher_window.cpp),
   # through the same shared SDL3 the SDK's UI driver uses.
   target_link_libraries(eatlead_launcher_ui PRIVATE SDL3::SDL3)
+  if (WIN32)
+    # The wizard notices discs going in and out by subclassing the game's window.
+    target_link_libraries(eatlead_launcher_ui PRIVATE comctl32)
+  endif ()
 endif ()

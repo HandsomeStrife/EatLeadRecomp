@@ -7,6 +7,7 @@
 #include <chrono>
 #include <algorithm>
 #include <format>
+#include <utility>
 
 namespace eatlead::launcher {
 
@@ -99,6 +100,16 @@ bool WizardModel::Searching() const {
   return searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
 }
 
+void WizardModel::CheckDiscDrives(DriveScanner scanner) {
+  drive_scanner_ = std::move(scanner);
+  if (drive_check_.valid()) {
+    drive_check_again_ = true;
+    return;
+  }
+  drive_check_ = std::async(std::launch::async,
+                            [scan = drive_scanner_] { return FindUnreadableXboxDisc(scan()); });
+}
+
 void WizardModel::UseFound() {
   if (found_) PickSource(*found_);
 }
@@ -134,6 +145,10 @@ void WizardModel::Tick() {
   StartRequestedInstall();
   if (searching_.valid() && searching_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     found_ = searching_.get();
+  }
+  if (drive_check_.valid() && drive_check_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    unreadable_disc_ = drive_check_.get();
+    if (std::exchange(drive_check_again_, false)) CheckDiscDrives(std::move(drive_scanner_));
   }
   if (page_ == WizardPage::kChecking && probing_.valid() &&
       probing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
