@@ -13,7 +13,8 @@ wait 4
 marker title, no input yet
 screenshot prompts_title
 key Return
-wait_for eatlead: game_state: unpaused 10
+# Only the main menu: the unpause is logged in the same frame, and a wait_for only counts lines after
+# the previous match, so waiting for both raced (review T5). prompts_suite.sh checks the unpause.
 wait_for CurrentUI.Show\( DG_MainMenu 10
 wait 4
 marker main menu, pad
