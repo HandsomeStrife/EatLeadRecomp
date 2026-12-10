@@ -38,7 +38,7 @@ isn't needed. Building one target alone (`--target eatlead`) skips it.
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
 disc at `<repo>/game/disc` (or `EATLEAD_GAME_ROOT`). Logs go to `${EATLEAD_TEST_OUT:-/tmp/eatlead-tests}/<run>/all.log`.
 ```
-port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E
+port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E K
 ```
 | Run | What it boots | Checks |
 |-|-|-|
@@ -47,6 +47,7 @@ port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D
 | C | both settings off | retail behaviour |
 | D | new game into level 1 (`autoplay/skips_D.txt`: START, A x3, Intro skipped with A, each step waiting for the game), then START and Y in the opening cutscene | START pauses without skipping, CinematicSkip's gate stays shut until Y, Y closes the menu and skips with the game's own skip (windows bounded by the script's markers) |
 | E | same (`autoplay/skips_E.txt`), Y without pausing | the cutscene is reached, nothing happens |
+| K | run D on the keyboard only (`autoplay/skips_K.txt`: Return, Space, Escape, Q) | the skip prompts name the bound keys ("Space / Esc  Skip", "Q  Skip cutscene"), none names a pad button, and Q skips; D checks the pad prompt says Y |
 
 ```
 port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P T G

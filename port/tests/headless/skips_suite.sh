@@ -1,6 +1,6 @@
 #!/bin/bash
 # Headless checks for the intro skip and the cutscene skip. Needs the Linux Release build and the
-# disc (see port/tests/README.md). Usage: skips_suite.sh [A B C D E]. Exit code = failing checks.
+# disc (see port/tests/README.md). Usage: skips_suite.sh [A B C D E K]. Exit code = failing checks.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -34,7 +34,7 @@ none_between() {
 # cutscene, driven by autoplay scripts that wait for each step (a wall-clock pad script pressed into
 # the wrong screen on a loaded machine, notes/bugs.md "Flaky under load: skips run D").
 scripts=$here/../autoplay
-for run in ${*:-A B C D E}; do case $run in
+for run in ${*:-A B C D E K}; do case $run in
   A) "$here/run_game.sh" A 100
      check "all four intro movies skipped" A "has" "skipped movie Dolby"
      check "Legal skipped" A "has" "skipped movie Legal"
@@ -57,6 +57,7 @@ for run in ${*:-A B C D E}; do case $run in
      check "Y in the pause menu is taken" D "has" "Y in the pause menu"
      check "the menu closes" D "has" "pause menu closed"
      check "Y skips the cutscene with the game's own skip" D "has" "skipping cinematic [0-9A-F]+ \(Y\)"
+     check "on a pad the pause menu prompt names Y" D "has" 'prompt shows "Y  Skip cutscene"'
      none_between "START alone pauses and does not skip" D "MARKER D START alone" \
        "MARKER D Y in the pause menu" "skipping cinematic"
      # This cutscene is not content-skippable, so CinematicSkip only gets past its skippable gate
@@ -71,6 +72,14 @@ for run in ${*:-A B C D E}; do case $run in
      none_between "nothing skips the cutscene" E "MARKER E Y without pause" "MARKER E end" \
        "skipping cinematic"
      check "the skippable gate is never forced without Y" E "lacks" "skip_trigger [1-9]" ;;
+  # K: run D on the keyboard only (headless has no controller). The prompts name the bound keys
+  # (Dan, v0.1.0-playtest.1: the pause menu said Y while Y was Q on the keyboard).
+  K) "$here/run_game.sh" K 400 --eatlead_debug.log_game_state=true "--eatlead.autoplay=$scripts/skips_K.txt"
+     check "the script reached every step" K "has" "autoplay: finished, 0 failure\(s\)"
+     check "the movie prompt names Space and Esc" K "has" 'prompt shows "Space / Esc  Skip"'
+     check "the pause menu prompt names Q" K "has" 'prompt shows "Q  Skip cutscene"'
+     check "no prompt names a pad button" K "lacks" 'prompt shows "(.* )?(A|B|X|Y|START)[ ,]'
+     check "Q skips the cutscene with the game's own skip" K "has" "skipping cinematic [0-9A-F]+ \(Y\)" ;;
 esac; done
 echo "failures: $fails"
 exit $fails

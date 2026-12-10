@@ -6,8 +6,12 @@
 
 #pragma once
 
+#include <string>
+
 #include <rex/result.h>
 #include <rex/setting.h>
+
+#include "eatlead_strings.h"
 
 namespace rex::hid {
 class IInputSystem;
@@ -61,5 +65,11 @@ void Open(Origin origin);
 // Any thread. While open, the game sees no pad input (buttons, triggers, sticks) and the keyboard
 // and mouse layer must not move the camera.
 bool IsOpen();
+
+// Any thread. A pad button as the player knows it: pad_letter on a pad, or in keyboard and mouse
+// mode the first key bound to it (binding: its eatlead_keys name), named in the game's language.
+std::string PromptKey(const char* binding, const char* pad_letter);
+// Any thread. The game's language (English until the title launches).
+Lang Language();
 
 }  // namespace eatlead::settings_menu

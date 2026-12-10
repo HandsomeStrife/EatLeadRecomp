@@ -38,6 +38,15 @@ constexpr Text kTexts[] = {
     {"prompt.remove_key", {"Remove key", "Retirer une touche", "Taste entfernen", "Rimuovi tasto", "Quitar tecla"}},
     {"prompt.yes", {"Yes", "Oui", "Ja", "Sì", "Sí"}},
     {"prompt.no", {"No", "Non", "Nein", "No", "No"}},
+    // The cutscene and movie skip prompts (eatlead_cutscenes): "{first}, then {second}" is two
+    // presses in a row, such as START, then Y.
+    {"prompt.skip_cutscene",
+     {"Skip cutscene", "Passer la cinématique", "Zwischensequenz überspringen", "Salta la scena",
+      "Saltar escena"}},
+    {"prompt.skip", {"Skip", "Passer", "Überspringen", "Salta", "Saltar"}},
+    {"prompt.then",
+     {"{first}, then {second}", "{first}, puis {second}", "{first}, dann {second}", "{first}, poi {second}",
+      "{first}, luego {second}"}},
     {"tag.restart", {"Restart", "Redémarrage", "Neustart", "Riavvio", "Reinicio"}},
     {"tag.next_start", {"Next start", "Prochain lancement", "Nächster Start", "Prossimo avvio", "Próximo inicio"}},
     {"tag.locked", {"Locked", "Verrouillé", "Gesperrt", "Bloccato", "Bloqueado"}},

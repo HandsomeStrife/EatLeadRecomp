@@ -492,3 +492,16 @@ What headless runs showed (the debug pad script drives the menus; dialog names l
   run. **Cheapest way to close it:** Dan, at the PC, plays level 1 with `--eatlead_debug.log_game_state=true`, dies once, alt-tabs on
   the death screen and sends the log. Expect `focus: lost, pause pending`, no `pressed START` while `DG_PlayerDeath` shows, and the
   camera-writes line absent. A scripted route needs either screenshots to navigate (an unlocked PC) or the damage function.
+
+## Skip prompts name the player's buttons (fix/kbm-skip-prompt, 2026-12-10)
+- **Bug (Dan, v0.1.0-playtest.1, keyboard):** the pause menu in a cutscene said "Y  Skip cutscene", but on the keyboard Y is Q.
+  The text was the port's own ImGui prompt (`eatlead_cutscenes.cpp`), hard-coded with pad letters and in English only. It was not the
+  game's string or a button sprite, so PR #31's sheet swap could not cover it.
+- **Fix:** `PromptText` (`eatlead_cutscenes_logic.h`) builds the text from the buttons as the player knows them. Those come from
+  `settings_menu::PromptKey`, the PC Settings menu's own label: the pad letter on a pad, the first bound key on keyboard and mouse.
+  It follows the device switch live and uses the game's language: new strings `prompt.skip_cutscene`, `prompt.skip`, `prompt.then` in all five.
+  Keyboard defaults: "Esc, then Q  Skip cutscene", "Q  Skip cutscene", "Space / Esc  Skip".
+- **Log:** `eatlead: cutscenes: prompt shows "<text>"`, written from the game thread when the shown text changes. The dialog itself does not draw headless.
+- **Tests:** unit `TestPromptNamesThePlayersButtons`; skips suite run K (keyboard only) and a new D check (pad says Y).
+  - Mutation: prompt built from the pad letters again → K fails 3 checks.
+  - Mutation: `kYInPause` hard-coded to "Y" in English → the unit test fails 7 checks.

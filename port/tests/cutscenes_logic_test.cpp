@@ -2,14 +2,18 @@
 //   c++ -std=c++20 -I port/src port/tests/cutscenes_logic_test.cpp -o cutscenes_logic_test
 //   ./cutscenes_logic_test
 // (port/tests/run_unit_tests.sh does both.)
+// test-sources: eatlead_strings.cpp
 
 #include "eatlead_cutscenes_logic.h"
 
 #include <cstdio>
 #include <initializer_list>
 #include <iterator>
+#include <string>
 
 using namespace eatlead::cutscenes;
+using eatlead::IsComplete;
+using eatlead::Lang;
 
 namespace {
 
@@ -476,6 +480,42 @@ void TestMovieIgnored() {
   Check(g.m.state() == SkipState::kIdle && g.b_polls == 0, "movies are left to PlayMovie");
 }
 
+// The prompt names the buttons the player has: pad letters on a pad, bound keys on keyboard and
+// mouse (Dan, v0.1.0-playtest.1: "press Y to skip" while Y was Q), in every language.
+void TestPromptNamesThePlayersButtons() {
+  const PromptKeys pad;
+  Check(PromptText(Prompt::kYInPause, Lang::kEnglish, pad) == "Y  Skip cutscene", "pad: Y in pause");
+  Check(PromptText(Prompt::kPauseThenY, Lang::kEnglish, pad) == "START, then Y  Skip cutscene",
+        "pad: START, then Y");
+  Check(PromptText(Prompt::kStartSkips, Lang::kEnglish, pad) == "START  Skip cutscene", "pad: START");
+  Check(PromptText(Prompt::kMovieSkip, Lang::kEnglish, pad) == "A / START  Skip", "pad: movie");
+  Check(PromptText(Prompt::kNone, Lang::kEnglish, pad).empty(), "no prompt, no text");
+
+  const PromptKeys keys{"Space", "Esc", "Q"};
+  Check(PromptText(Prompt::kYInPause, Lang::kEnglish, keys) == "Q  Skip cutscene", "keys: Q in pause");
+  Check(PromptText(Prompt::kPauseThenY, Lang::kEnglish, keys) == "Esc, then Q  Skip cutscene",
+        "keys: Esc, then Q");
+  Check(PromptText(Prompt::kStartSkips, Lang::kEnglish, keys) == "Esc  Skip cutscene", "keys: Esc");
+  Check(PromptText(Prompt::kMovieSkip, Lang::kEnglish, keys) == "Space / Esc  Skip", "keys: movie");
+
+  Check(PromptText(Prompt::kYInPause, Lang::kFrench, keys) == "Q  Passer la cinématique", "French");
+  Check(PromptText(Prompt::kPauseThenY, Lang::kGerman, keys) == "Esc, dann Q  Zwischensequenz überspringen",
+        "German");
+  Check(PromptText(Prompt::kMovieSkip, Lang::kSpanish, keys) == "Space / Esc  Saltar", "Spanish");
+  for (const char* key : {"prompt.skip_cutscene", "prompt.skip", "prompt.then"}) {
+    Check(IsComplete(key), key);
+  }
+  for (int lang = 0; lang < static_cast<int>(Lang::kCount); ++lang) {
+    for (Prompt prompt : {Prompt::kPauseThenY, Prompt::kYInPause, Prompt::kStartSkips, Prompt::kMovieSkip}) {
+      const std::string text = PromptText(prompt, static_cast<Lang>(lang), keys);
+      Check(text.find('{') == std::string::npos, "every placeholder is filled");
+      Check(text.find("Y ") == std::string::npos && text.find("START") == std::string::npos &&
+                text.find("A /") == std::string::npos,
+            "keyboard prompts name no pad button");
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -497,6 +537,7 @@ int main() {
   TestNoHintDuringSkip();
   TestRetailSkippableHint();
   TestMovieIgnored();
+  TestPromptNamesThePlayersButtons();
   if (g_failures == 0) {
     std::printf("cutscenes_logic_test: all passed\n");
   }
