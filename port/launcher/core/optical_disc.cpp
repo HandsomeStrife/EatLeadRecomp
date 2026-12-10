@@ -74,14 +74,19 @@ void ReadMount(wchar_t letter, OpticalVolume& volume) {
     auto* dependency = reinterpret_cast<STORAGE_DEPENDENCY_INFO*>(info);
     dependency->Version = STORAGE_DEPENDENCY_INFO_VERSION_2;
     ULONG used = 0;
-    if (GetStorageDependencyInformation(drive, GET_STORAGE_DEPENDENCY_FLAG_NONE, sizeof(info), dependency, &used) ==
+    // Without HOST_VOLUMES Windows answers with no entries for a mounted .iso (seen on Dan's PC).
+    if (GetStorageDependencyInformation(drive, GET_STORAGE_DEPENDENCY_FLAG_HOST_VOLUMES, sizeof(info), dependency,
+                                        &used) ==
             ERROR_SUCCESS &&
         dependency->NumberEntries > 0) {
       const STORAGE_DEPENDENCY_INFO_TYPE_2& entry = dependency->Version2Entries[0];
       wchar_t names[1024] = {};
       DWORD length = 0;
-      if (entry.HostVolumeName && entry.DependentVolumeRelativePath &&
-          GetVolumePathNamesForVolumeNameW(entry.HostVolumeName, names, 1024, &length) && names[0]) {
+      // The volume comes as "\\?\Volume{GUID}", which the lookup only takes with a closing backslash.
+      std::wstring host = entry.HostVolumeName ? entry.HostVolumeName : L"";
+      if (!host.empty() && host.back() != L'\\') host += L'\\';
+      if (!host.empty() && entry.DependentVolumeRelativePath &&
+          GetVolumePathNamesForVolumeNameW(host.c_str(), names, 1024, &length) && names[0]) {
         // "D:\" and "\games\Eat Lead.iso"; the first of the volume's names is enough.
         std::wstring relative = entry.DependentVolumeRelativePath;
         while (!relative.empty() && relative.front() == L'\\') relative.erase(0, 1);
