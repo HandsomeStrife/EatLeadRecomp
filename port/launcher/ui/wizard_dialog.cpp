@@ -383,7 +383,7 @@ void WizardDialog::DrawInstalling() {
     ImGui::TextDisabled("File %llu of %llu", static_cast<unsigned long long>(std::min(files_done + 1, files_total)),
                         static_cast<unsigned long long>(files_total));
   }
-  const std::string left = install_eta_.Update(job, fraction);
+  const std::string left = install_eta_.Update(model_.JobSerial(), fraction);
   Wrapped(left.empty() ? std::string("Working out how long this will take...") : left);
   ImGui::Spacing();
   if (!confirm_cancel_) {
@@ -495,7 +495,7 @@ void WizardDialog::DrawPreparingShaders() {
   }
   ImGui::SetWindowFontScale(BaseFontScale());
   if (total) {
-    if (const std::string left = shader_eta_.Update(job, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
+    if (const std::string left = shader_eta_.Update(model_.ShaderPrepSerial(), fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
   }
   // It has no Cancel because it's short; if it stalls (a slow or unplugged drive), Skip appears.
   // Quit is always there (QuitPlacementFor).
@@ -565,7 +565,8 @@ void WizardDialog::DrawDeleteIso() {
     }
     case State::kWorking:
       ImGui::Spacing();
-      Wrapped(std::format("Moving {} to the Recycle Bin...", offer->name));
+      Wrapped(std::format("Making sure the game is saved to the disk, then moving {} to the Recycle Bin...",
+                          offer->name));
       break;
     case State::kAskPermanent:
       ImGui::Spacing();

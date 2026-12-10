@@ -46,6 +46,8 @@ enum class RecycleOutcome {
 struct RecycleResult {
   RecycleOutcome outcome = RecycleOutcome::kFailed;
   std::string error;
+  /** False when the file was never handed to the Recycle Bin (a check before it refused). */
+  bool touched = true;
 };
 
 /** How a file is removed. The wizard uses the system's; tests count the calls. */

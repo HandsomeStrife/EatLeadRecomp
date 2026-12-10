@@ -16,6 +16,15 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 namespace eatlead::launcher {
 
 namespace {
@@ -169,6 +178,26 @@ uint64_t DeletePartialInstall(const fs::path& target, const DiscManifest& manife
   // Deepest folders first; fs::remove only removes empty ones.
   for (auto it = folders.rbegin(); it != folders.rend(); ++it) fs::remove(*it, ec);
   return left;
+}
+
+std::string FlushInstalledFiles(const fs::path& target, const DiscManifest& manifest) {
+  for (const ManifestFile& file : manifest.Files()) {
+    if (manifest.IsSkipped(file.path)) continue;
+    const auto path = TargetPath(target, file.path);
+    if (!path) return std::format("{} has an unusable name", file.path);
+#ifdef _WIN32
+    const HANDLE handle = CreateFileW(path->c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const bool ok = handle != INVALID_HANDLE_VALUE && FlushFileBuffers(handle);
+    if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+#else
+    const int fd = ::open(path->c_str(), O_RDONLY);
+    const bool ok = fd >= 0 && ::fsync(fd) == 0;
+    if (fd >= 0) ::close(fd);
+#endif
+    if (!ok) return std::format("{} couldn't be saved to the disk", file.path);
+  }
+  return {};
 }
 
 void DeleteResumeState(const fs::path& target, const DiscManifest& manifest) {

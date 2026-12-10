@@ -364,7 +364,8 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& 
       auto lock = dialog.Lock();
       if (model.Finished()) break;
 #ifdef _WIN32
-      if (media.TakeChanged() && model.Page() == WizardPage::kWelcome) model.CheckDiscDrives();
+      // Left set on other pages, so a disc that came or went meanwhile is looked at on Welcome.
+      if (model.Page() == WizardPage::kWelcome && media.TakeChanged()) model.CheckDiscDrives();
 #endif
     }
     const PickRequest request = dialog.TakePickRequest();

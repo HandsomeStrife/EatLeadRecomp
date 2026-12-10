@@ -498,7 +498,7 @@ TEST(iso_delete_refuses_a_replaced_or_changed_file) {
     CHECK(wizard.Finish().empty());
     TickDelete(wizard);
     CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
-    CHECK(wizard.IsoMessage().find("still there") != std::string::npos);
+    CHECK(wizard.IsoMessage().find("left alone") != std::string::npos);
     CHECK(bin.recycled.empty() && bin.removed.empty());
     CHECK(change == Change::kGone || fs::exists(w.image));
     // A failed delete never fails the install: the record is saved and Play finishes.
@@ -578,4 +578,42 @@ TEST(iso_recycle_only_when_the_bin_takes_it) {
   CHECK(!FitsRecycleBin(4ull << 40, RecycleBinLimits{49'741ull << 20, false}));
   CHECK(!FitsRecycleBin(iso, RecycleBinLimits{49'741ull << 20, true}));  // Bin turned off.
   CHECK(!FitsRecycleBin(iso, std::nullopt));
+}
+
+TEST(iso_delete_waits_for_the_installed_game_to_be_on_disk) {
+  World w = MakeWorld("iso_flush");
+  FakeBin bin;
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  wizard.SetIsoRemover(bin.Remover());
+  CopyToDone(wizard, w.image);
+  const fs::path target = wizard.EffectiveTarget();
+  CHECK(FlushInstalledFiles(target, w.manifest).empty());
+  // A game file that can't be flushed (gone, here) keeps the image: the only other copy.
+  fs::rename(target / "Maps" / "A.map", target / "Maps" / "A.map.away");
+  CHECK(!FlushInstalledFiles(target, w.manifest).empty());
+  wizard.SetDeleteIso(true);
+  CHECK(wizard.Finish().empty());
+  TickDelete(wizard);
+  CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
+  CHECK(wizard.IsoMessage().find("saved to the disk") != std::string::npos);
+  CHECK(fs::exists(w.image) && bin.recycled.empty());
+}
+
+TEST(iso_delete_says_so_when_the_file_went_anyway) {
+  World w = MakeWorld("iso_went");
+  FakeBin bin;
+  WizardModel wizard(w.manifest, w.paths, std::nullopt, {});
+  IsoRemover remover = bin.Remover();
+  remover.recycle = [](const fs::path& path) {
+    fs::remove(path);  // Gone, but reported as not done properly.
+    return RecycleResult{RecycleOutcome::kFailed, "removed outright"};
+  };
+  wizard.SetIsoRemover(remover);
+  CopyToDone(wizard, w.image);
+  wizard.SetDeleteIso(true);
+  CHECK(wizard.Finish().empty());
+  TickDelete(wizard);
+  CHECK(wizard.IsoState() == WizardModel::IsoDeleteState::kFailed);
+  CHECK(wizard.IsoMessage().find("still there") == std::string::npos);
+  CHECK(wizard.IsoMessage().find("is gone") != std::string::npos);
 }

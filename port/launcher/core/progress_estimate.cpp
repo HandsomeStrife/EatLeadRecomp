@@ -79,7 +79,7 @@ void TimeLeft::Sample(double elapsed_seconds, double fraction) {
 
 std::string TimeLeft::Text() const { return shown_ ? FormatTimeLeft(*shown_) : std::string(); }
 
-std::string TimeLeftClock::Update(const void* job, double fraction) {
+std::string TimeLeftClock::Update(uint64_t job, double fraction) {
   const auto now = std::chrono::steady_clock::now();
   if (job != job_) {
     job_ = job;

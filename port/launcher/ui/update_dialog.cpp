@@ -89,7 +89,7 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
       Wrapped(status_);
       if (total_) {
         ImGui::TextDisabled("%s of %s", FormatMegabytes(done_).c_str(), FormatMegabytes(total_).c_str());
-        if (const std::string left = eta_.Update(this, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
+        if (const std::string left = eta_.Update(1, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
       }
       break;
     }

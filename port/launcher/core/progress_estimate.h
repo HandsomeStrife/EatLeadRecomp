@@ -63,11 +63,14 @@ std::string FormatTimeLeft(double seconds);
 /** A TimeLeft on the steady clock, for a page to call every frame. Starts over for a new job. */
 class TimeLeftClock {
  public:
-  /** The text to show for this job at this fraction, empty while unknown. */
-  std::string Update(const void* job, double fraction);
+  /**
+   * The text to show at this fraction, empty while unknown. A different job key starts over: a
+   * serial number, not an address, which a new job often reuses.
+   */
+  std::string Update(uint64_t job, double fraction);
 
  private:
-  const void* job_ = nullptr;
+  std::optional<uint64_t> job_;
   std::chrono::steady_clock::time_point start_;
   TimeLeft eta_;
 };

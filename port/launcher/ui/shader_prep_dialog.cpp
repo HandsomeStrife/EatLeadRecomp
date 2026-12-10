@@ -42,7 +42,7 @@ bool ShaderPrepDialog::Draw(ImGuiIO& io) {
   }
   ImGui::SetWindowFontScale(BaseFontScale());
   if (total) {
-    if (const std::string left = eta_.Update(&job_, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
+    if (const std::string left = eta_.Update(1, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
   }
   if (std::chrono::steady_clock::now() - started_ >= kShaderPrepSkipAfter) {
     ImGui::Spacing();

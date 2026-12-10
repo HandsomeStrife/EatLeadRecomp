@@ -197,6 +197,8 @@ class WizardModel {
   void AcceptProblems();
   void Back();
   const InstallReport& Report() const { return report_; }
+  /** Counts install and check jobs started, so a page can tell a new job from the last one. */
+  uint64_t JobSerial() const { return job_serial_; }
 
   // Done: offering to delete the disc image the copy came from (unticked unless the player ticks).
   struct IsoOffer {
@@ -233,6 +235,8 @@ class WizardModel {
   const ShaderPrepJob* ShaderPrep() const { return shader_prep_.get(); }
   /** True once preparation ran (or was skipped) in this wizard: the start doesn't run it again. */
   bool ShaderPrepAttempted() const { return shader_prep_attempted_; }
+  /** Counts shader preparations started, for the page's time-left. */
+  uint64_t ShaderPrepSerial() const { return shader_prep_serial_; }
   /** The page's one line about how it went, once it finished. */
   const std::string& ShaderPrepSummary() const { return shader_summary_; }
   const ShaderPrepReport& ShaderPrepResult() const { return shader_report_; }
@@ -336,6 +340,8 @@ class WizardModel {
   std::string iso_message_;
   IsoRemover iso_remover_ = SystemIsoRemover();
   std::future<RecycleResult> iso_job_;
+  uint64_t job_serial_ = 0;
+  uint64_t shader_prep_serial_ = 0;
 };
 
 }  // namespace eatlead::launcher

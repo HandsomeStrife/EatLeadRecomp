@@ -156,12 +156,20 @@ void WizardModel::Tick() {
       case RecycleOutcome::kNotRecyclable:
         iso_state_ = IsoDeleteState::kAskPermanent;
         break;
-      case RecycleOutcome::kFailed:
+      case RecycleOutcome::kFailed: {
         iso_state_ = IsoDeleteState::kFailed;
-        iso_message_ = std::format("Your game file couldn't be deleted ({}), so it's still there. The "
-                                   "game is installed; you can delete the file yourself.",
-                                   result.error);
+        std::error_code ec;
+        iso_message_ =
+            !result.touched ? std::format("Your game file was left alone: {}. The game is installed.", result.error)
+            : fs::exists(iso_identity_->path, ec)
+                ? std::format("Your game file couldn't be deleted ({}), so it's still there. The game is "
+                              "installed; you can delete the file yourself.",
+                              result.error)
+                : std::format("Your game file is gone, but not to the Recycle Bin as it should have ({}). "
+                              "The game is installed.",
+                              result.error);
         break;
+      }
     }
   }
   if (drive_check_.valid() && drive_check_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
@@ -412,6 +420,7 @@ void WizardModel::StartRequestedInstall() {
 }
 
 void WizardModel::StartJob() {
+  ++job_serial_;
   InstallPlan plan;
   plan.source = probe_->source.get();
   plan.manifest = &manifest_;
@@ -535,6 +544,7 @@ void WizardModel::JobSucceeded() {
   }
   shader_prep_ = std::make_unique<ShaderPrepJob>(std::move(*plan));
   shader_prep_attempted_ = true;
+  ++shader_prep_serial_;
   shader_summary_.clear();
   shader_prep_started_ = std::chrono::steady_clock::now();
   shader_prep_->Start();
@@ -646,9 +656,16 @@ std::string WizardModel::Finish() {
   // The install is saved: whatever happens to the file from here can't undo it.
   probe_->source.reset();  // Close the image, or Windows won't let it go.
   iso_state_ = IsoDeleteState::kWorking;
-  iso_job_ = std::async(std::launch::async, [identity = *iso_identity_, recycle = iso_remover_.recycle] {
+  iso_job_ = std::async(std::launch::async, [identity = *iso_identity_, recycle = iso_remover_.recycle,
+                                              target = record_->game_path, manifest = &manifest_] {
+    // The copy was checked as it was read, but not yet flushed to the disk: make sure it's there
+    // before the only other copy goes.
+    if (const std::string error = FlushInstalledFiles(target, *manifest); !error.empty()) {
+      return RecycleResult{RecycleOutcome::kFailed, "the installed game couldn't be saved to the disk first: " + error,
+                           false};
+    }
     if (const std::string why = WhyNotSameIso(identity); !why.empty()) {
-      return RecycleResult{RecycleOutcome::kFailed, "it isn't the file the game was installed from: " + why};
+      return RecycleResult{RecycleOutcome::kFailed, "it isn't the file the game was installed from: " + why, false};
     }
     return recycle(identity.path);
   });
