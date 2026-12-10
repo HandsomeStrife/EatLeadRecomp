@@ -331,7 +331,8 @@ conflicts are checked per pad button (`BindingConfig::conflict_mask/shares_with`
   last controller is unplugged (counted as keyboard input then, so `Settle` does not hand the game straight back to a pad that was
   used in the last 250 ms). Plugging one in changes nothing until it is used. Before the first check the pad stays the default.
   Pad input still switches with the usual hysteresis when no controller is seen (autoplay's presses and the walk's own presses
-  are pad input). Logged: "no controller connected: keyboard and mouse" / "a controller is connected". `eatlead_kbm.debug_fake_pad`
+  are pad input). Logged: "no controller connected" / "a controller is connected" (only what was seen: in `mode = pad`
+  keys do nothing either way). `eatlead_kbm.debug_fake_pad`
   makes headless runs (which have no controller) behave as with one. Not yet checked on Windows with a real pad.
 - Settings: `eatlead_kbm.mode = auto | kbm | pad` (default auto).
 
@@ -344,6 +345,8 @@ conflict, and it is harmless here: **on the title, the keys bound to A press STA
 Enter stays A, so it confirms in the menus as before.
 - Title up = the last dialog shown was `DG_Splash` (the glyph code's dialog classifier, `glyphs::SplashShown`) and the game is
   paused. Hide ops do not name their dialog, so the pause is what ends it: START unpauses the front end.
+  The name must match whole (`ShowsTitleSplash`): the demo's `DG_Splash_Marketing` is in the disc's data too (PR #31 review T2).
+  Off the title Enter stays A on paused screens as well: prompts suite run M presses it on the pause menu (review T1).
 - The choice is made on the key press and held until release: a key that pressed START keeps pressing START while the main menu
   comes up, so it never reaches the menu as an A press on its first item; a key already held when the title comes up stays A.
 - **Rebinding:** it follows the A binding, not the Enter key. A player who moves Enter to another action keeps that action on the

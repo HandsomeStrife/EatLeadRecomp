@@ -47,6 +47,7 @@
 #include "eatlead_frame_capture.h"
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_kbm.h"
+#include "eatlead_kbm_logic.h"
 #include "eatlead_pad.h"
 
 namespace eatlead::glyphs {
@@ -555,7 +556,7 @@ Dialog DialogOf(PPCContext& ctx, u8* base, u32 op, const char* what) {
   }
   const std::string text = PrintOp(ctx, base, op);
   const Dialog dialog = text.find("ControllerLayout") != std::string::npos ? Dialog::kLayout
-                        : text.find("DG_Splash") != std::string::npos      ? Dialog::kSplash
+                        : kbm::ShowsTitleSplash(text)                       ? Dialog::kSplash
                                                                            : Dialog::kOther;
   if (kbm::Settings().debug_log.Get() || dialog != Dialog::kOther) {
     REXLOG_INFO("eatlead_glyphs: {} op {:08X} '{}'", what, op, text);

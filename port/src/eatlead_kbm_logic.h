@@ -93,6 +93,23 @@ class DeviceSwitch {
   int pad_present_ = -1;  // -1 not known yet, 0 no controller, 1 a controller
 };
 
+// A dialog Show op's debug text names the title screen: DG_Splash as a whole name (the printer
+// gives "FullscreenUI.Show( DG_Splash, 1 handler "). The demo's DG_Splash_Marketing, in the disc's
+// data too, is not the title.
+inline bool ShowsTitleSplash(std::string_view text) {
+  constexpr std::string_view kName = "DG_Splash";
+  auto name_char = [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+  };
+  for (size_t at = text.find(kName); at != std::string_view::npos; at = text.find(kName, at + 1)) {
+    const size_t end = at + kName.size();
+    if ((at == 0 || !name_char(text[at - 1])) && (end == text.size() || !name_char(text[end]))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The title screen ("Press START") takes only START, and A does nothing there. So on the title the
 // keys bound to A (Enter and Space by default) press START instead: a keyboard player presses
 // Enter. Only keys bound to A, so a player who moved Enter to another action keeps that action.

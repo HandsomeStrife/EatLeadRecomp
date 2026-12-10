@@ -1,0 +1,25 @@
+# Enter off the title: on the pause menu, a paused screen like the title, Enter is A and takes the
+# first item (Options), not START (which would close the menu). The new-game path is skips_D.txt's:
+# title, new game, the Intro movie skipped with A, into level 1, where START in the opening
+# cutscene opens the pause menu. Each step waits for the game, not the clock.
+# Needs the logging of prompts.txt.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+wait_for skippable_gate [1-9] 120
+wait 3
+marker pause menu
+press START
+wait_for eatlead: game_state: paused 30
+wait 2
+marker enter on the pause menu
+key Return
+wait_for Show\( DG_Options 15
+marker end
+wait 1
+quit

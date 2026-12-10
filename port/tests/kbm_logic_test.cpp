@@ -161,6 +161,21 @@ void TestTitleStart() {
   Check(t.Apply(kButtonA | kButtonB, false) == (kButtonA | kButtonB), "elsewhere A is untouched");
 }
 
+// The title is DG_Splash by its whole name (review T2: not the demo's DG_Splash_Marketing).
+void TestTitleSplashName() {
+  Check(ShowsTitleSplash("FullscreenUI.Show( DG_Splash, 1 handler "), "the title's Show op");
+  Check(ShowsTitleSplash("DG_Splash"), "the bare name");
+  Check(ShowsTitleSplash("Show(DG_Splash)"), "the name between brackets");
+  Check(!ShowsTitleSplash("FullscreenUI.Show( DG_Splash_Marketing, 1 handler "),
+        "the demo's marketing splash is not the title");
+  Check(!ShowsTitleSplash("Show( DG_SplashScreen "), "a longer name is not the title");
+  Check(!ShowsTitleSplash("Show( XDG_Splash "), "a name ending in DG_Splash is not the title");
+  Check(ShowsTitleSplash("Show( DG_Splash_Marketing ) Show( DG_Splash, "),
+        "the title after a near miss in the same text");
+  Check(!ShowsTitleSplash("CurrentUI.Show( DG_MainMenu "), "another dialog");
+  Check(!ShowsTitleSplash("<Initiator>.Hide( "), "a Hide op");
+}
+
 void TestPadActivity() {
   Gamepad idle;
   Check(!IsPadActive(idle), "neutral pad is idle");
@@ -435,6 +450,7 @@ int main() {
   TestDeviceSwitch();
   TestPadPresence();
   TestTitleStart();
+  TestTitleSplashName();
   TestPadActivity();
   TestAimAssist();
   TestMovement();

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Headless checks for the keyboard and mouse button prompts (notes/kbm.md 7) and Enter on the title
 # screen, driven by tests/autoplay/prompts*.txt. Needs the Linux Release build and the disc (see
-# port/tests/README.md). Usage: prompts_suite.sh [K R O P E]. Exit code = failures.
+# port/tests/README.md). Usage: prompts_suite.sh [K R O P E M]. Exit code = failures.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -31,6 +31,10 @@ count_since() {  # count_since <desc> <run> <n> <marker regex> <regex>
   local n; n=$(since "$2" "$4" "$5" | wc -l)
   if [ "$n" -eq "$3" ]; then pass "$2" "$1"; else fail "$2" "$1 (matches=$n, want $3)"; fi
 }
+has_since() {  # has_since <desc> <run> <marker regex> <regex>: at least one line after the marker
+  local n; n=$(since "$2" "$3" "$4" | wc -l)
+  if [ "$n" -gt 0 ]; then pass "$2" "$1"; else fail "$2" "$1 (none after the marker)"; fi
+}
 last_before() {  # last_before <desc> <run> <marker regex> <regex> <expected regex>: of the lines
   # matching regex before the marker, the last one matches expected
   local l; l=$(awk -v m="$3" -v r="$4" '$0 ~ m { exit } $0 ~ r { last = $0 } END { print last }' "$out/$2/all.log")
@@ -42,14 +46,14 @@ KBM_SHEET="eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard an
 ANY_SHEET="eatlead_glyphs: fetch constant at [0-9A-F]+ now shows"
 TITLE="MARKER title, no input yet"
 TITLE_START="eatlead_kbm: title screen: the A keys press START"
-for run in ${*:-K R O P E}; do case $run in
+for run in ${*:-K R O P E M}; do case $run in
   # Default bindings, no controller (headless has none).
   K) "$here/run_game.sh" K 240 $LOG "--eatlead.autoplay=$script" "--eatlead_kbm.debug_dump_prompts=$out/K-dump"
      check "the script ran without failures" K has "autoplay: finished, 0 failure\(s\)"
      check "the game's sheet is found through the asset table" K has "eatlead_glyphs: button sheet at [0-9A-F]+, fetch constant at"
      count "the port's 512x512 sheet is allocated once" K 1 "keyboard and mouse sheet \(512x512\) at [0-9A-F]+"
      check "drawn from the bindings" K has "drawing the keyboard and mouse sheet: A=SPACE X=F B=E Y=Q BACK=BKSP START=ESC LS=WASD RS=mousemove LB=SHIFT"
-     check "no controller is seen" K has "eatlead_kbm: no controller connected: keyboard and mouse"
+     check "no controller is seen" K has "eatlead_kbm: no controller connected"
      check "and the game never thinks one is" K lacks "eatlead_kbm: a controller is connected"
      # With keys from the start, the sheet the game loads at boot is swapped too, and the front end
      # reloads it ("no longer holds the sheet", then found again): before the title, timing dependent.
@@ -89,6 +93,14 @@ for run in ${*:-K R O P E}; do case $run in
      check "the script ran without failures" E has "autoplay: finished, 0 failure\(s\)"
      before "Enter (now X) does not leave the title" E "MARKER space on the title" "game_state: unpaused"
      before "Space (A) does" E "MARKER space on the title" "$TITLE_START" ;;
+  # Enter on the pause menu, paused like the title: A, not START (review T1). Through level 1's
+  # opening cutscene, so it takes about 30 s longer than the others.
+  M) "$here/run_game.sh" M 300 $LOG "--eatlead.autoplay=$here/../autoplay/prompts_pause.txt"
+     check "the script ran without failures" M has "autoplay: finished, 0 failure\(s\)"
+     has_since "the pause menu is up (paused)" M "MARKER pause menu" "game_state: paused$"
+     count_since "Enter on the pause menu does not press START" M 0 "MARKER enter on the pause menu" "$TITLE_START"
+     has_since "Enter on the pause menu takes its first item (A)" M "MARKER enter on the pause menu" "Show[(] DG_Options"
+     count_since "and the pause menu stays (no unpause from START)" M 0 "MARKER enter on the pause menu" "game_state: unpaused" ;;
   *) echo "unknown run $run"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"

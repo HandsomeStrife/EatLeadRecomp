@@ -771,8 +771,8 @@ void BuildFrame(u8* base, u32 ticks) {
   const bool pad_present = PadPresent();
   if (static_cast<int>(pad_present) != g_pad_present_logged) {
     g_pad_present_logged = pad_present;
-    REXLOG_INFO("eatlead_kbm: {}", pad_present ? "a controller is connected"
-                                               : "no controller connected: keyboard and mouse");
+    REXLOG_INFO("eatlead_kbm: {}",
+                pad_present ? "a controller is connected" : "no controller connected");
   }
   {
     std::lock_guard lock(g_switch_mutex);
