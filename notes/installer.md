@@ -1303,3 +1303,23 @@ graphics" dialog.
 
 **Windows test run:** 178 launcher tests; the only failures are `minisign_matches_the_real_tool` and
 `shader_audit_refuses_microcode_and_bad_lists`, which fail the same way on main (139 tests, 3 failing checks).
+
+**Review round (independent reviewer, then a re-review of the fixes).** No path found that deletes without consent. Fixed:
+- **The bin check used the drive letter's volume.** It now resolves the volume that really holds the file through its handle
+  (`GetFinalPathNameByHandleW`, `VOLUME_NAME_GUID`), so a mounted folder, junction or symlink can't borrow C:'s bigger bin. An
+  Explorer Recycle Bin policy (`NoRecycleFiles`, `RecycleBinSize`) means "ask".
+- **The copy is checked as it's read, but wasn't flushed.** Every installed file is now flushed (`FlushInstalledFiles`) before the image
+  is touched, and the image is kept if that fails. That case is worded as a drive problem, with the way to repair. It took 1.3 s for
+  11,265 files on Dan's HDD.
+- **A refused delete said the file was "still there" even when it wasn't.** Messages now tell "left alone", "still there" and
+  "gone some other way" apart.
+- **A disc change seen on another page was dropped.** It is now looked at once back on Welcome.
+- **Time left was keyed by the job's address**, which a new job often reuses. It now uses a serial.
+- From the screenshots:
+  - sizes now use File Explorer's 1024-based units (the ISO Explorer lists as 7,651,848 KB showed as 7.8 GB, now 7.3 GB);
+  - counts have commas;
+  - the delete checkbox label ran off the page and now wraps underneath;
+  - PC Settings' verify help no longer promises "about a minute", in all five languages.
+- Checked on Dan's PC: `GetDriveTypeW` accepts the `\\?\Volume{GUID}\` path (the 1 MB dummy is recycled, and the 4 TB sparse dummy is
+  refused and left in place). A cached ISO install took about 100 s; the bar kept moving through the sound files ("Copying sounds
+  (Spanish): file 2,203 of 11,265", then 43% to 74%). A cold run like Dan's was not reproduced.
