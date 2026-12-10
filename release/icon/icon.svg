@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Eat Lead PC port app icon, 48 px and up. Original artwork made for this project: a crosshair
+     around the letters EL. Not derived from the game's art. 16 and 24/32 px have their own
+     simplified drawings (icon-16.svg, icon-32.svg). Rebuild the .ico with make_icon.py. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#343a44"/>
+      <stop offset="1" stop-color="#1a1d22"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ff8a2a"/>
+      <stop offset="1" stop-color="#e8431a"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="48" fill="url(#tile)"/>
+  <rect x="8.5" y="8.5" width="239" height="239" rx="47.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <!-- Crosshair: ring and four ticks. -->
+  <g fill="url(#ring)">
+    <path fill-rule="evenodd" d="M128 34a94 94 0 1 1 0 188a94 94 0 1 1 0-188zm0 18a76 76 0 1 0 0 152a76 76 0 1 0 0-152z"/>
+    <rect x="119" y="22" width="18" height="44" rx="3"/>
+    <rect x="119" y="190" width="18" height="44" rx="3"/>
+    <rect x="22" y="119" width="44" height="18" rx="3"/>
+    <rect x="190" y="119" width="44" height="18" rx="3"/>
+  </g>
+  <!-- E and L as plain blocks (no font), with a hard drop shadow. -->
+  <g fill="#0e1013" fill-opacity="0.55" transform="translate(4 5)">
+    <path d="M80 84h44v18h-26v15h22v18h-22v15h26v18h-44z"/>
+    <path d="M136 84h18v66h24v18h-42z"/>
+  </g>
+  <g fill="#f4efe6">
+    <path d="M80 84h44v18h-26v15h22v18h-22v15h26v18h-44z"/>
+    <path d="M136 84h18v66h24v18h-42z"/>
+  </g>
+</svg>

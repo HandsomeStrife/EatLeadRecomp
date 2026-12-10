@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Eat Lead PC port app icon, 24 and 32 px: icon.svg drawn on a 32 px grid. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+  <rect x="0" y="0" width="32" height="32" rx="6" fill="#23272e"/>
+  <g fill="#ff6a1f">
+    <path fill-rule="evenodd" d="M16 3a13 13 0 1 1 0 26a13 13 0 1 1 0-26zm0 2a11 11 0 1 0 0 22a11 11 0 1 0 0-22z"/>
+    <rect x="15" y="1" width="2" height="6"/>
+    <rect x="15" y="25" width="2" height="6"/>
+    <rect x="1" y="15" width="6" height="2"/>
+    <rect x="25" y="15" width="6" height="2"/>
+  </g>
+  <g fill="#f4efe6">
+    <path d="M9 10h6v2h-4v3h3v2h-3v3h4v2h-6z"/>
+    <path d="M17 10h2v10h4v2h-6z"/>
+  </g>
+</svg>

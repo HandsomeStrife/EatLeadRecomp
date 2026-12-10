@@ -15,6 +15,8 @@ What the port's own sources use that someone else wrote, and under which licence
 
 - **Button prompt glyphs (keycaps, mice, arrows):** original, drawn by the port's own code at run time
   (`eatlead_glyph_sheet.cpp`). No icon pack or glyph image is used or shipped.
+- **App icon (`release/icon`):** original, made for this project (a crosshair around the letters
+  EL, drawn from rectangles and circles). Not taken or traced from the game, its logo or its box art.
 - **Fonts:** none shipped. The key labels use a bold system font found on the player's machine at
   run time (Windows: Segoe UI Bold, Arial Bold, Tahoma Bold or Verdana Bold; Linux: DejaVu Sans
   Bold), or the file named by `eatlead_kbm.prompt_font`. Without one, a 5x7 pixel font of our own

@@ -1,0 +1,3 @@
+// The app icon (release/icon/eatlead.ico). The first icon in the exe is what Explorer, the
+// installer's shortcuts and uninstall entry, and SDL's window class (window and taskbar) all use.
+1 ICON "@EATLEAD_ICON@"
