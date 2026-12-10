@@ -37,6 +37,7 @@
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
 
+#include "eatlead_game_state.h"
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_glyphs.h"
 #include "eatlead_settings_menu.h"
@@ -252,6 +253,9 @@ std::mutex g_frame_mutex;
 Frame g_frame;
 std::mutex g_switch_mutex;
 DeviceSwitch g_switch;
+TitleStart g_title_start;  // game thread
+bool g_title_start_down = false;  // game thread: the A keys are pressing START this frame
+int g_pad_present_logged = -1;    // game thread: the controller presence logged last, -1 none
 std::atomic<bool> g_kbm_active{false};
 GameplayCameraGate g_camera_gate;
 int64_t g_last_gameplay_ms = INT64_MIN / 2;  // game thread
@@ -674,6 +678,20 @@ void ApplyRawAim(u8* base, const Frame& frame) {
   g_carry_pitch.Wrote(pitch, pitch_delta);
 }
 
+// A real controller on any user. The SDK's idle pad (user 0 always looks connected) and its own
+// keyboard pad are not pads here: GetPadInfo skips them.
+bool PadPresent() {
+  if (g_settings.debug_fake_pad.Get()) {
+    return true;
+  }
+  for (u32 user = 0; user < 4; ++user) {
+    if (g_input->GetPadInfo(user)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void BuildFrame(u8* base, u32 ticks) {
   Frame frame;
   frame.ticks = ticks;
@@ -722,6 +740,16 @@ void BuildFrame(u8* base, u32 ticks) {
         frame.keys.buttons = static_cast<u16>(frame.keys.buttons | kBindingButtons[i]);
       }
     }
+    // The title screen holds the game paused with DG_Splash up; the main menu that START opens
+    // unpauses it (notes/kbm.md 6.1).
+    const u16 keys = frame.keys.buttons;
+    frame.keys.buttons =
+        g_title_start.Apply(keys, glyphs::SplashShown() && game_state::Paused());
+    const bool title_start = (keys & kButtonA) && !(frame.keys.buttons & kButtonA);
+    if (title_start && !g_title_start_down) {
+      REXLOG_INFO("eatlead_kbm: title screen: the A keys press START");
+    }
+    g_title_start_down = title_start;
     frame.keys.left_trigger = down[kBindLT];
     frame.keys.right_trigger = down[kBindRT];
     MoveStick(down[kBindForward], down[kBindBackward], down[kBindLeft], down[kBindRight],
@@ -737,9 +765,18 @@ void BuildFrame(u8* base, u32 ticks) {
   } else {
     g_wheel_up = {};
     g_wheel_down = {};
+    g_title_start = {};
+    g_title_start_down = false;
+  }
+  const bool pad_present = PadPresent();
+  if (static_cast<int>(pad_present) != g_pad_present_logged) {
+    g_pad_present_logged = pad_present;
+    REXLOG_INFO("eatlead_kbm: {}", pad_present ? "a controller is connected"
+                                               : "no controller connected: keyboard and mouse");
   }
   {
     std::lock_guard lock(g_switch_mutex);
+    g_switch.OnPadPresence(pad_present, NowMs());
     g_switch.Settle(NowMs());
     frame.kbm_active = usable && g_switch.IsKbm(mode);
   }

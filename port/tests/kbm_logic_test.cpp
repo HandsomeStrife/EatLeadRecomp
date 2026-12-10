@@ -84,6 +84,83 @@ void TestDeviceSwitch() {
   Check(held.IsKbm(Mode::kAuto), "a pad nudged while keys are held does not take over");
 }
 
+// No controller plugged in: keyboard and mouse own the game (and the prompts) from the first frame,
+// before any key. A controller plugged in keeps the old start on the pad.
+void TestPadPresence() {
+  DeviceSwitch none;
+  none.OnPadPresence(false, 0);
+  none.Settle(0);
+  Check(none.IsKbm(Mode::kAuto), "no controller: starts on keyboard and mouse");
+  Check(!none.IsKbm(Mode::kPad), "no controller: pad mode still ignores keys");
+  for (int64_t t = 16; t <= 1000; t += 16) {
+    none.OnPadPresence(false, t);
+    none.Settle(t);
+  }
+  Check(none.IsKbm(Mode::kAuto), "no controller: stays on keyboard and mouse frame after frame");
+  // Pad input with no controller (autoplay's presses) still switches, with the usual hysteresis.
+  none.OnPadInput(1100);
+  none.Settle(1100);
+  Check(!none.IsKbm(Mode::kAuto), "pad input still takes over with no controller");
+  none.OnPadPresence(false, 1116);
+  none.Settle(1116);
+  Check(!none.IsKbm(Mode::kAuto), "and the absent controller does not take it straight back");
+  none.OnKbmInput(1200);  // 100 ms after the pad
+  none.Settle(1200);
+  Check(!none.IsKbm(Mode::kAuto), "a key inside the hysteresis waits");
+  none.Settle(1350);
+  Check(none.IsKbm(Mode::kAuto), "and switches back 250 ms after the pad");
+
+  DeviceSwitch pad;
+  pad.OnPadPresence(true, 0);
+  pad.Settle(0);
+  Check(!pad.IsKbm(Mode::kAuto), "a controller connected: starts on the pad");
+  pad.OnKbmInput(500);
+  Check(pad.IsKbm(Mode::kAuto), "a controller connected: a key switches as before");
+  pad.OnPadPresence(true, 600);
+  Check(pad.IsKbm(Mode::kAuto), "a connected controller does not take the game back unused");
+
+  // Unknown (no check yet) keeps the old default.
+  DeviceSwitch unknown;
+  unknown.Settle(0);
+  Check(!unknown.IsKbm(Mode::kAuto), "nothing known about controllers: starts on the pad");
+
+  // The last controller unplugged while it was in use: keyboard and mouse at once.
+  DeviceSwitch unplugged;
+  unplugged.OnPadPresence(true, 0);
+  unplugged.OnPadInput(1000);
+  unplugged.OnPadPresence(false, 1010);
+  unplugged.Settle(1010);
+  Check(unplugged.IsKbm(Mode::kAuto), "unplugging the controller switches to keyboard and mouse");
+  unplugged.Settle(1500);
+  Check(unplugged.IsKbm(Mode::kAuto), "and stays there");
+  // Plugged back in: nothing changes until it is used.
+  unplugged.OnPadPresence(true, 2000);
+  unplugged.Settle(2000);
+  Check(unplugged.IsKbm(Mode::kAuto), "plugging one in does not switch by itself");
+  unplugged.OnPadInput(2100);
+  Check(!unplugged.IsKbm(Mode::kAuto), "using it does");
+}
+
+// On the title screen the A keys (Enter, Space) press START, nowhere else, decided at the press.
+void TestTitleStart() {
+  TitleStart t;
+  Check(t.Apply(0, true) == 0, "title, no keys: nothing");
+  Check(t.Apply(kButtonA, true) == kStart, "title: A from the keys becomes START");
+  Check(t.Apply(kButtonA, false) == kStart,
+        "held while the title goes: stays START, never lands on the main menu as A");
+  Check(t.Apply(0, false) == 0, "released: nothing");
+  Check(t.Apply(kButtonA, false) == kButtonA, "main menu: A is A (Enter confirms)");
+  Check(t.Apply(kButtonA, true) == kButtonA,
+        "held into the title: stays A (the title ignores it, no surprise START)");
+  Check(t.Apply(0, true) == 0, "released on the title");
+  Check(t.Apply(kButtonA | kDpadDown, true) == (kStart | kDpadDown),
+        "title: other keys pass through, A becomes START");
+  Check(t.Apply(kDpadDown, true) == kDpadDown, "A released, another key held: no START");
+  Check(t.Apply(kStart, true) == kStart, "Esc (START) on the title is untouched");
+  Check(t.Apply(kButtonB, false) == kButtonB, "elsewhere nothing is changed");
+  Check(t.Apply(kButtonA | kButtonB, false) == (kButtonA | kButtonB), "elsewhere A is untouched");
+}
+
 void TestPadActivity() {
   Gamepad idle;
   Check(!IsPadActive(idle), "neutral pad is idle");
@@ -356,6 +433,8 @@ void TestPadInUse() {
 
 int main() {
   TestDeviceSwitch();
+  TestPadPresence();
+  TestTitleStart();
   TestPadActivity();
   TestAimAssist();
   TestMovement();

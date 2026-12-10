@@ -74,6 +74,9 @@ class KbmSettings final : public rex::SettingOwner {
               "Debug: F8 / F9 turn the camera heading / pitch by 5 degrees for one frame");
   REX_SETTING(std::string, debug_dump_prompts, "",
               "Debug: a folder to write each keyboard and mouse prompt sheet to, as a PNG");
+  REX_SETTING(bool, debug_fake_pad, false,
+              "Debug: act as if a controller is connected (headless tests have none)",
+              rex::kDebugOnly);
   REX_SETTING(bool, debug_auto_nudge, false,
               "Debug: turn the camera heading by 5 degrees every 15 s of gameplay and trace it");
 };

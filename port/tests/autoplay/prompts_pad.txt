@@ -1,0 +1,13 @@
+# Button prompts with a controller connected (--eatlead_kbm.debug_fake_pad=true, since headless has
+# none): the prompts stay on the game's sheet until a key is pressed, as before. The key is Enter on
+# the title screen, which presses START there with a controller too. Needs the logging of prompts.txt.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for FullscreenUI.Show\( DG_Splash 60
+wait 4
+marker title, no input yet
+key Return
+wait_for eatlead: game_state: unpaused 10
+# The switch to the keyboard sheet can come before or after the unpause; prompts_suite.sh checks it.
+marker end
+wait 1
+quit

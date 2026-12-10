@@ -413,6 +413,8 @@ void Apply(bool want, const std::shared_ptr<const std::vector<uint8_t>>& kbm_tex
 // The Controller Layout screen: a keyboard and mouse controls panel over the pad picture.
 
 std::atomic<bool> g_layout_shown{false};
+// The title screen ("Press START", DG_Splash) was the last dialog shown.
+std::atomic<bool> g_splash_shown{false};
 std::atomic<bool> g_panel_wanted{false};
 std::atomic<bool> g_panel_added{false};
 rex::ui::IUISystem* g_ui = nullptr;
@@ -513,11 +515,12 @@ std::mutex g_op_mutex;
 // Keyed by op address, valid only while the op's first 0x48 bytes are unchanged (an op freed and
 // reused by a level load is looked at again).
 constexpr u32 kOpKeyBytes = 0x48;
-struct LayoutEntry {
+enum class Dialog : u8 { kOther, kLayout, kSplash };
+struct OpEntry {
   std::array<u8, kOpKeyBytes> bytes;
-  bool layout;
+  Dialog dialog;
 };
-std::unordered_map<u32, LayoutEntry> g_op_is_layout;
+std::unordered_map<u32, OpEntry> g_op_dialog;
 
 std::array<u8, kOpKeyBytes> OpBytes(u8* base, u32 op) {
   std::array<u8, kOpKeyBytes> bytes;
@@ -542,22 +545,24 @@ void LayoutPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   }
 }
 
-bool IsLayoutOp(PPCContext& ctx, u8* base, u32 op, const char* what) {
+Dialog DialogOf(PPCContext& ctx, u8* base, u32 op, const char* what) {
   {
     std::lock_guard lock(g_op_mutex);
-    if (const auto it = g_op_is_layout.find(op);
-        it != g_op_is_layout.end() && it->second.bytes == OpBytes(base, op)) {
-      return it->second.layout;
+    if (const auto it = g_op_dialog.find(op);
+        it != g_op_dialog.end() && it->second.bytes == OpBytes(base, op)) {
+      return it->second.dialog;
     }
   }
   const std::string text = PrintOp(ctx, base, op);
-  const bool layout = text.find("ControllerLayout") != std::string::npos;
-  if (kbm::Settings().debug_log.Get() || layout) {
+  const Dialog dialog = text.find("ControllerLayout") != std::string::npos ? Dialog::kLayout
+                        : text.find("DG_Splash") != std::string::npos      ? Dialog::kSplash
+                                                                           : Dialog::kOther;
+  if (kbm::Settings().debug_log.Get() || dialog != Dialog::kOther) {
     REXLOG_INFO("eatlead_glyphs: {} op {:08X} '{}'", what, op, text);
   }
   std::lock_guard lock(g_op_mutex);
-  g_op_is_layout.insert_or_assign(op, LayoutEntry{OpBytes(base, op), layout});
-  return layout;
+  g_op_dialog.insert_or_assign(op, OpEntry{OpBytes(base, op), dialog});
+  return dialog;
 }
 
 }  // namespace
@@ -573,18 +578,24 @@ void InitUi(rex::ui::IUISystem& ui) {
 
 namespace {
 
-// Dialog ops (eatlead_dialog_ops): notice the Controller Layout screen. Showing the layout opens
-// the panel; showing anything else closes it.
+// Dialog ops (eatlead_dialog_ops): notice the Controller Layout screen and the title screen.
+// Showing the layout opens the panel; showing anything else closes it.
 bool OnDialogOp(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
   if (kind == dialog_ops::Kind::kShow) {
-    g_layout_shown.store(IsLayoutOp(ctx, base, op, "show"));
-  } else if (IsLayoutOp(ctx, base, op, "hide")) {
+    const Dialog dialog = DialogOf(ctx, base, op, "show");
+    g_layout_shown.store(dialog == Dialog::kLayout);
+    g_splash_shown.store(dialog == Dialog::kSplash);
+  } else if (DialogOf(ctx, base, op, "hide") == Dialog::kLayout) {
     g_layout_shown.store(false);
   }
   return false;
 }
 
 }  // namespace
+
+bool SplashShown() {
+  return g_splash_shown.load();
+}
 
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) {
   dialog_ops::AddListener(OnDialogOp);

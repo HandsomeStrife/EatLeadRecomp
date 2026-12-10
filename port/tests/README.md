@@ -87,14 +87,17 @@ with a level 1 save (the `user` folder of a `flow_suite.sh G` run has one). The 
 | Y | a stick push on the load prompt | the walk is cancelled and never answers the prompt (no op 6), no level loads |
 
 ```
-port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O
+port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O P E
 ```
-Drives `port/tests/autoplay/prompts.txt` (main menu: a key, a pad press, a key).
+K, R and O drive `port/tests/autoplay/prompts.txt` (Enter on the title; main menu: a pad press, a key, a pad press and a key
+at once, Enter). Headless runs have no controller.
 | Run | What it boots | Checks |
 |-|-|-|
-| K | default bindings | the game's sheet is found, the port's 512x512 sheet is drawn from the bindings and allocated once, the sheet's fetch constant switches to it on a key, back to the game's on the pad, and to it again; the sheet as the GPU gets it is dumped (`eatlead_kbm.debug_dump_prompts`) at 512x512 |
-| R | A on G, forward on I | the sheet is drawn with the rebound keys and differs from K's |
+| K | default bindings | no controller is seen and the prompts show keys on the title before any input; Enter on the title presses START and the title takes it; the game's sheet is found, the port's 512x512 sheet is drawn from the bindings and allocated once, the sheet's fetch constant goes back to the game's on the pad and to ours on a key; Enter on the main menu takes the first item; the sheet as the GPU gets it is dumped (`eatlead_kbm.debug_dump_prompts`) at 512x512 |
+| R | A on G and Enter, forward on I | the sheet is drawn with the rebound keys and differs from K's |
 | O | `eatlead_kbm.prompt_icons=false` | the fetch constant is never changed, nothing is allocated |
+| P | a controller faked (`eatlead_kbm.debug_fake_pad`), `autoplay/prompts_pad.txt` | the prompts stay on the game's sheet until the first key; Enter on the title still presses START |
+| E | Enter moved to X, A on Space only, `autoplay/prompts_enter_rebound.txt` | Enter does not leave the title; Space does |
 
 ```
 port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md

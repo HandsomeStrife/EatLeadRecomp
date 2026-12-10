@@ -52,6 +52,17 @@ class DeviceSwitch {
     last_pad_ms_ = now_ms;
     Settle(now_ms);
   }
+  // Every frame: whether a controller is plugged in. With none, keyboard and mouse are all the
+  // player has, so they take over at once, at start-up (the prompts show keys before the first key
+  // press) and when the last controller is unplugged. Plugging one in changes nothing until it is
+  // used. Until the first call nothing is known, and the pad stays the default.
+  void OnPadPresence(bool present, int64_t now_ms) {
+    if (!present && pad_present_ != 0) {
+      kbm_ = true;
+      last_kbm_ms_ = std::max(last_kbm_ms_, now_ms);
+    }
+    pad_present_ = present ? 1 : 0;
+  }
   // Every frame, so a switch held back by the hysteresis happens when it runs out.
   void Settle(int64_t now_ms) {
     if (!kbm_ && last_kbm_ms_ > last_pad_ms_ && now_ms - last_pad_ms_ >= kHysteresisMs) {
@@ -61,7 +72,8 @@ class DeviceSwitch {
     }
   }
   // True when keyboard and mouse own the game: always in kbm mode, never in pad mode, and in auto
-  // mode when they were used last. Starts on the pad until a key or the mouse is used.
+  // mode when they were used last. Starts on the pad until a key or the mouse is used, or until
+  // OnPadPresence says no controller is plugged in.
   bool IsKbm(Mode mode) const {
     switch (mode) {
       case Mode::kKbm:
@@ -78,6 +90,33 @@ class DeviceSwitch {
   bool kbm_ = false;
   int64_t last_kbm_ms_ = INT64_MIN / 2;
   int64_t last_pad_ms_ = INT64_MIN / 2;
+  int pad_present_ = -1;  // -1 not known yet, 0 no controller, 1 a controller
+};
+
+// The title screen ("Press START") takes only START, and A does nothing there. So on the title the
+// keys bound to A (Enter and Space by default) press START instead: a keyboard player presses
+// Enter. Only keys bound to A, so a player who moved Enter to another action keeps that action.
+// The choice is made when the key goes down and kept until it is released: a key that pressed
+// START on the title stays START while the main menu comes up, so it never lands there as an A
+// press on the first item, and a key held down before the title came up stays A.
+class TitleStart {
+ public:
+  // keys: the pad buttons the keys press this frame. title_up: the title screen holds the game.
+  uint16_t Apply(uint16_t keys, bool title_up) {
+    if ((keys & kButtonA) == 0) {
+      held_ = false;
+      return keys;
+    }
+    if (!held_) {
+      held_ = true;
+      as_start_ = title_up;
+    }
+    return as_start_ ? static_cast<uint16_t>((keys & ~kButtonA) | kStart) : keys;
+  }
+
+ private:
+  bool held_ = false;
+  bool as_start_ = false;
 };
 
 // Pad "in use": any button, a trigger past the XInput threshold, or a stick past a quarter. A
