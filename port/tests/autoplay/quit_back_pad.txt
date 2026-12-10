@@ -1,0 +1,41 @@
+# Main menu Quit Game on the pad, then B (quit_suite.sh run K): the trap from
+# notes/review-kbm-back-skip.md Q1. The box opens on NO; B answers NO. Then the box again, Left to
+# YES, and B: it moves back to NO and answers NO. Last, the box opens on NO a third time and A
+# answers NO. Nothing quits. Autoplay presses go through the pad filters, where B is seen
+# (eatlead_debug.pad_script presses do not).
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for FullscreenUI.Show\( DG_Splash 60
+wait 4
+press_until START 3 CurrentUI.Show\( DG_MainMenu 30
+# The autosave notice sits on the main menu until A.
+wait 2
+press_until A 3 eatlead_resume: hide 15
+wait 2
+press UP
+wait 1
+press A
+wait_for eatlead_quit: main menu confirmation shown 10
+wait 2
+marker back on no
+press B
+wait_for eatlead_quit: confirmation answered NO 10
+wait 2
+press A
+wait_for eatlead_quit: main menu confirmation shown 10
+wait 2
+press LEFT
+wait_for eatlead_quit: DG_YesNo focus on YES 10
+wait 2
+marker back on yes
+press B
+wait_for eatlead_quit: confirmation answered NO 10
+wait 2
+marker a after back
+press A
+wait_for eatlead_quit: main menu confirmation shown 10
+wait 2
+press A
+wait_for eatlead_quit: confirmation answered NO 10
+marker end
+wait 3
+quit

@@ -488,6 +488,16 @@ u32 PatchGame(Bytes& d) {
   Put32(d, 0x9B1B18, 0x37C8 + kInstanceHeadroom);
   Insert(d, c.insert_at, Rebase(item, 0, item.size(), c.insert_at));
   Put32(d, kGroupMainCount, 7);
+  // eatlead_quit.cpp follows DG_YesNo's focus on these confirmations (B answers NO).
+  const Bytes show = Hex("0000008abbbbbbbb");
+  for (const u32 at : {kGamePauseQuitShowDialog, kGamePauseRestartShowDialog}) {
+    Expect(std::equal(show.begin(), show.end(), d.begin() + at) &&
+               Find(d, kYesNoDialog, at, at + 0x110) == at + 0x104,
+           "pause Quit / Restart ShowDialog(DG_YesNo)");
+  }
+  Expect(Get32(d, kGameYesNoSwitchReturn) == 0x77 && Get32(d, kGameYesNoSwitchReturn + 4) == kBegin,
+         "DG_YesNo switch handler");
+  Expect(c.insert_at + show_dialog == kGamePauseShowDialogUnshifted, "Quit to Desktop position");
   return static_cast<u32>(c.insert_at + show_dialog);
 }
 

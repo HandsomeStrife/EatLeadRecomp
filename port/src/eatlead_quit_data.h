@@ -19,6 +19,16 @@ namespace eatlead::quit::data {
 // patch only changes the .gam after them, so they are the retail positions.
 inline constexpr u32 kGameYesNoYesHide = 0xA929A4;  // DG_YesNo "Yes": HideDialog(1)
 inline constexpr u32 kGameYesNoNoHide = 0xA93B28;   // DG_YesNo "No": HideDialog(0)
+// DG_YesNo's switch handler (message 0x1C, the menu_switch sound): its closing Return runs once
+// each time the focus moves between YES and NO (they wrap, so every move toggles).
+inline constexpr u32 kGameYesNoSwitchReturn = 0xA9232C;
+// The pause menu's own Quit (to the main menu) and Restart: ShowDialog(DG_YesNo) positions in the
+// retail .gam. The patch moves them by what it inserts before them; see PauseConfirmShift.
+inline constexpr u32 kGamePauseQuitShowDialog = 0x262724C;
+inline constexpr u32 kGamePauseRestartShowDialog = 0x265E5C8;
+// Where PatchGame puts the Quit to Desktop ShowDialog, before the Options edit inserts PC Settings
+// ahead of it: Built::pause_show_dialog minus this is how far the pause rows moved.
+inline constexpr u32 kGamePauseShowDialogUnshifted = 0x265F680;
 
 // Disc paths (relative, lower case) of the files the patch replaces.
 inline constexpr char kFrontEndMap[] = "maps\\ce314ea5f3f1f99e.map";

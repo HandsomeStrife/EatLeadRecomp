@@ -1,0 +1,40 @@
+# B on the pause menu's confirmations (quit_suite.sh run R): Quit to Desktop (B on NO), then the
+# pause menu's own Quit to the main menu (Left to YES, then B). B answers NO on both and the level
+# stays paused. The new-game path is prompts_pause.txt's.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+wait_for skippable_gate [1-9] 120
+wait 3
+press START
+wait_for eatlead: game_state: paused 30
+wait 2
+marker quit to desktop
+press UP
+wait 1
+press A
+wait_for eatlead_quit: pause confirmation shown 10
+wait 2
+press B
+wait_for eatlead_quit: confirmation answered NO 10
+wait 2
+marker pause quit
+press UP
+wait 1
+press A
+wait_for eatlead_quit: pause menu's own Quit confirmation shown 10
+wait 2
+press LEFT
+wait_for eatlead_quit: DG_YesNo focus on YES 10
+wait 2
+press B
+wait_for eatlead_quit: pause menu's own confirmation answered NO 10
+wait 2
+marker end
+wait 5
+quit

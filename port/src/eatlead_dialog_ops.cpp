@@ -52,7 +52,7 @@ using namespace eatlead::dialog_ops;
 // gcDoUIShowDialog::Execute(op).
 REX_HOOK_RAW(sub_82259630) {
   if (Notify(Kind::kShow, ctx, base)) {
-    REXLOG_INFO("eatlead_dialog_ops: show op {:08X} consumed, the game skips it", ctx.r3.u32);
+    REXLOG_INFO("eatlead_dialog_ops: show op {:08X} consumed by a listener", ctx.r3.u32);
     return;
   }
   __imp__sub_82259630(ctx, base);
@@ -61,7 +61,7 @@ REX_HOOK_RAW(sub_82259630) {
 // gcDoUIHideDialog::Execute(op).
 REX_HOOK_RAW(sub_82259258) {
   if (Notify(Kind::kHide, ctx, base)) {
-    REXLOG_INFO("eatlead_dialog_ops: hide op {:08X} consumed, the game skips it", ctx.r3.u32);
+    REXLOG_INFO("eatlead_dialog_ops: hide op {:08X} consumed by a listener", ctx.r3.u32);
     return;
   }
   __imp__sub_82259258(ctx, base);
