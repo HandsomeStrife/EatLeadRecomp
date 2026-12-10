@@ -8,6 +8,7 @@
 #include <rex/cli.h>
 
 #include "core/paths.h"
+#include "launcher_window.h"
 
 namespace eatlead::launcher {
 
@@ -16,7 +17,8 @@ namespace eatlead::launcher {
  * offers a rollback after repeated failed starts, and offers an update found by the last check.
  * Returns true when the program restarted itself and this copy should shut down.
  */
-bool RunStartupUpdates(rex::app::TitleApp& app, const LauncherPaths& paths, const rex::CLIArgList& args);
+bool RunStartupUpdates(rex::app::TitleApp& app, LauncherWindow& window, const LauncherPaths& paths,
+                       const rex::CLIArgList& args);
 
 /** Starts the background update check for the next start, when it's due and allowed. */
 void StartBackgroundCheck(const LauncherPaths& paths);

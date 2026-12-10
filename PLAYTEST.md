@@ -67,15 +67,16 @@ Then click **Next** until it finishes.
 
 ## 5. Set up the game
 
-The first time the game starts, it asks for your game file.
+The first time the game starts, it asks for your game file. This setup opens in a normal window (not full screen), so you can
+see File Explorer next to it. When you click **Play**, the game starts full screen as usual.
 
 **If it finds your game by itself** (it looks in Downloads, Desktop and Documents), just click **Use this file**:
 
 ![The setup found the game file](docs/playtest/1-welcome-found.png)
 
-**If it doesn't find it**, you have two options:
+**If it doesn't find it**, give it the file in one of these ways:
 - Click **Find my game file...** and choose your `.iso`.
-- Or **drag the `.iso` file onto the window**.
+- Or open the folder with your `.iso` in File Explorer, **drag the `.iso` file onto the setup window** and let go.
 - Or click **More options**, paste where the file is into the box, and click **Use**.
 
 Next, it checks the file is the right game. Click **Install**:

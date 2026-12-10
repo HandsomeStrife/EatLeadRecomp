@@ -20,6 +20,7 @@
 #include "core/shader_prep_job.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
+#include "launcher_window.h"
 #include "precompile_screen.h"
 #include "shader_prep_dialog.h"
 #include "update_flow.h"
@@ -241,7 +242,7 @@ void LogShaderReport(const ShaderPrepReport& report) {
  * Prepares the shader cache before the title when shaders.state says it was prepared from something
  * else (an update, usually). Returns false when the player closed the window meanwhile.
  */
-bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) {
+bool PrepareShadersAtStart(rex::app::TitleApp& app, LauncherWindow& window, const ShaderPrepPlan& plan) {
   if (!NeedsPreparation(plan)) return true;
   REXLOG_INFO("launcher: shaders: the cache was prepared for another version; preparing it");
   ShaderPrepJob job(plan);
@@ -259,6 +260,7 @@ bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) 
     }
     // Usually done before anyone would notice; the dialog shows only if it isn't.
     if (!shown && std::chrono::steady_clock::now() - started >= std::chrono::seconds(1)) {
+      window.Show();
       shown.emplace(ui.AddDialog(dialog));
     }
     if (dialog.TakeSkip()) break;
@@ -277,7 +279,7 @@ bool PrepareShadersAtStart(rex::app::TitleApp& app, const ShaderPrepPlan& plan) 
 }
 
 /** Runs the wizard until the player presses Play or closes it. Returns the record to launch. */
-std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPaths& paths,
+std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& window, const LauncherPaths& paths,
                                        std::optional<InstallRecord> existing,
                                        const HealthReport& health, bool verify,
                                        WizardModel::ShaderPlanner shader_planner, bool* shaders_attempted) {
@@ -303,6 +305,7 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, const LauncherPa
   WizardDialog dialog(model);
   rex::ui::IUISystem& ui = app.GetUI();
   rex::ScopeGuard listening = ui.AddEventListener(dialog);
+  window.Show();  // Somewhere to drop the game file onto, even when the game plays fullscreen.
   rex::ScopeGuard shown = ui.AddDialog(dialog);
   fs::path last_folder = existing ? existing->source.parent_path() : fs::path();
   while (app.RunFrame()) {
@@ -412,6 +415,8 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
   REX_TRY_VOID(settings.Register(GetUpdaterSettings()));
   REX_TRY_VOID(settings.Register(GetPrecompileDebugSettings()));
   const LauncherPaths paths = CurrentPaths();
+  // No install yet: the wizard comes first, so open straight into an ordinary window.
+  if (std::error_code ec; !fs::exists(paths.InstallRecord(), ec)) LauncherWindow::OpenWindowed(app.GetUI());
   if (paths.portable) return {};
   // Saves and settings roam in %APPDATA%; caches and logs stay in %LOCALAPPDATA%. The SDK default
   // is the exe folder whenever it's writable, which a per-user install always is.
@@ -440,9 +445,12 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
   // copy of the game mustn't prepare (rename over) those files meanwhile. The OS drops it on a crash.
   ShaderCacheLock shader_lock;
   std::optional<PrecompileRuntime> precompile;
+  // The update prompt, wizard and shader preparation show in an ordinary window; the title gets
+  // the window back in the player's own mode.
+  LauncherWindow window(app.GetUI());
   if (!dev_mode) {
     const LauncherPaths paths = CurrentPaths();
-    if (RunStartupUpdates(app, paths, args)) return app.Shutdown();  // Restarted into another version.
+    if (RunStartupUpdates(app, window, paths, args)) return app.Shutdown();  // Restarted into another version.
     // The SDK's own cache root: portable mode leaves it at the SDK default.
     const ShaderCachePaths shader_paths = ShaderCachePathsFor(paths.exe_dir, REX_PATHS().cache_root.Get());
     if (!shader_lock.TryLock(shader_paths.Lock())) {
@@ -471,7 +479,7 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     if (wizard) {
       if (installer.run_wizard.Get()) ClearOneShot("installer.run_wizard");
       if (installer.verify_on_next_start.Get()) ClearOneShot("installer.verify_on_next_start");
-      record = RunWizard(app, paths, record, health, verify, shader_planner, &shaders_attempted);
+      record = RunWizard(app, window, paths, record, health, verify, shader_planner, &shaders_attempted);
       SaveSettings();
       if (!record) return app.Shutdown();  // Closed without installing.
     }
@@ -482,11 +490,12 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     }
     // After an update (or a skipped page last time). Not again straight after the wizard's page.
     if (!shaders_attempted) {
-      if (const auto plan = shader_planner(*record); plan && !PrepareShadersAtStart(app, *plan)) {
+      if (const auto plan = shader_planner(*record); plan && !PrepareShadersAtStart(app, window, *plan)) {
         return app.Shutdown();
       }
     }
   }
+  window.Restore();
   if (app.LaunchTitle()) {
     // The title is held while its stored pipelines are created (gpu.xenos.precompile_hold_title):
     // the "Optimising shaders" screen, in dev mode too.

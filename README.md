@@ -27,7 +27,8 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 2. Double-click it. Windows may show a blue box saying *"Windows protected your PC"*. That's normal for small fan projects that haven't paid for a
    signing certificate. Click **More info**, then **Run anyway**.
 3. Click **Next** until it finishes. It puts an *Eat Lead* shortcut on your desktop.
-4. The first time it starts, it asks for your game. **Drag your `.iso` file onto the window**, or let it find the file in your Downloads, Desktop or Documents folder.
+4. The first time it starts, it asks for your game in a normal window. It looks in your Downloads, Desktop and Documents folders by itself. If it
+   doesn't find the file, click **Find my game file...** and choose your `.iso`, or drag the `.iso` from File Explorer onto the window.
 5. It checks that it's the right game and copies it across. This takes a few minutes, and you can pause and carry on later.
 6. It prepares the graphics once (so the game doesn't stutter later), then you're straight into the game.
 

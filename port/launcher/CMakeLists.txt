@@ -80,6 +80,7 @@ add_library(eatlead_launcher_core STATIC
   core/shader_prep_job.cpp
   core/shader_state.cpp
   core/uninstall.cpp
+  core/window_layout.cpp
   core/wizard_model.cpp
   core/precompile_model.cpp
   core/shader_lists.cpp
@@ -134,7 +135,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_uninstall.cpp
     tests/test_shaders.cpp
     tests/test_precompile.cpp
-    tests/test_shader_lists.cpp)
+    tests/test_shader_lists.cpp
+    tests/test_window.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
@@ -155,8 +157,12 @@ else ()
     ui/update_dialog.cpp
     ui/update_flow.cpp
     ui/shader_prep_dialog.cpp
-    ui/precompile_screen.cpp)
+    ui/precompile_screen.cpp
+    ui/launcher_window.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   rexglue_setup_host_library(eatlead_launcher_ui)
   target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)
+  # The launcher's screens put the game's window in an ordinary window (ui/launcher_window.cpp),
+  # through the same shared SDL3 the SDK's UI driver uses.
+  target_link_libraries(eatlead_launcher_ui PRIVATE SDL3::SDL3)
 endif ()

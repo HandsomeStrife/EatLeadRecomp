@@ -273,7 +273,7 @@ void WizardDialog::DrawWelcome() {
     ImGui::TextDisabled("Looking for your game file in Downloads, Desktop and Documents...");
   }
   if (BigButton("Find my game file...")) pick_ = PickRequest::kImage;
-  ImGui::TextDisabled("Or drag your .iso file onto this window.");
+  Wrapped("Or drag your .iso file from a File Explorer window and drop it anywhere on this window.");
   ImGui::Spacing();
   if (LinkButton("How do I get my game file?")) pick_ = PickRequest::kOpenGuide;
   if (Section("More options", welcome_more_)) {
