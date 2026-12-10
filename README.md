@@ -13,7 +13,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 
 **Playtesting? Follow the step-by-step guide with pictures: [PLAYTEST.md](PLAYTEST.md).**
 
-> **Status: first playtest release out.** Download [v0.1.0-playtest.1](https://github.com/HandsomeStrife/EatLeadRecomp/releases/tag/v0.1.0-playtest.1) (a test build: expect rough edges, and please report problems).
+> **Status: second playtest release out.** Download [v0.1.0-playtest.2](https://github.com/HandsomeStrife/EatLeadRecomp/releases/tag/v0.1.0-playtest.2) (a test build: expect rough edges, and please report problems).
 
 **What you need**
 - A Windows 10 or 11 PC (64-bit) with a reasonably modern graphics card (anything from the last ~8 years should be fine).
