@@ -11,6 +11,8 @@
 
 #include <rex/logging/log_category.h>
 
+#include "core/progress_estimate.h"
+
 namespace eatlead::launcher {
 
 namespace {
@@ -322,7 +324,7 @@ void WizardDialog::DrawOptions() {
       Warning(status->problem);
     }
   } else {
-    Wrapped("We'll check every file first. This takes about a minute and nothing is copied.");
+    Wrapped("We'll check every file first. Nothing is copied.");
   }
   ImGui::Spacing();
   if (BigButton(model_.Choice() == InstallChoice::kCopy ? "Install" : "Check and continue",
@@ -360,14 +362,29 @@ void WizardDialog::DrawInstalling() {
   if (!job) return;
   const bool copying = !model_.IsVerifying() && model_.Choice() == InstallChoice::kCopy;
   Heading(copying ? "Installing..." : "Checking your game files...");
-  Wrapped(copying ? "This takes a few minutes. You can leave it running."
-                  : "This takes about a minute.");
-  const uint64_t total = std::max<uint64_t>(1, job->BytesTotal());
-  const float fraction = static_cast<float>(double(job->BytesDone()) / double(total));
+  Wrapped(copying ? "You can leave it running. Large files on a hard disk can take a few minutes."
+                  : "Every file is checked against the original disc. Large files on a hard disk can "
+                    "take a few minutes.");
+  // Bytes and files both count: through the thousands of small sound files, bytes alone barely
+  // move and the page looked frozen.
+  const uint64_t files_done = job->FilesDone(), files_total = job->FilesTotal();
+  const double fraction = WorkFraction(job->BytesDone(), job->BytesTotal(), files_done, files_total);
   ImGui::SetWindowFontScale(1.4f * UiScale());
-  ImGui::ProgressBar(fraction, ImVec2(-1, 40 * UiScale()), std::format("{:.0f}%", fraction * 100.0f).c_str());
+  ImGui::ProgressBar(static_cast<float>(fraction), ImVec2(-1, 40 * UiScale()),
+                     std::format("{:.0f}%", fraction * 100.0).c_str());
   ImGui::SetWindowFontScale(BaseFontScale());
-  ImGui::TextDisabled("%s of %s", Gb(job->BytesDone()).c_str(), Gb(job->BytesTotal()).c_str());
+  ImGui::TextDisabled("%s of %s %s", FormatMegabytes(job->BytesDone()).c_str(),
+                      FormatMegabytes(job->BytesTotal()).c_str(), copying ? "copied" : "checked");
+  if (const std::string folder = DescribeGameFolder(job->CurrentFile()); !folder.empty()) {
+    ImGui::TextDisabled("%s %s: file %llu of %llu", copying ? "Copying" : "Checking", folder.c_str(),
+                        static_cast<unsigned long long>(std::min(files_done + 1, files_total)),
+                        static_cast<unsigned long long>(files_total));
+  } else {
+    ImGui::TextDisabled("File %llu of %llu", static_cast<unsigned long long>(std::min(files_done + 1, files_total)),
+                        static_cast<unsigned long long>(files_total));
+  }
+  const std::string left = install_eta_.Update(job, fraction);
+  Wrapped(left.empty() ? std::string("Working out how long this will take...") : left);
   ImGui::Spacing();
   if (!confirm_cancel_) {
     if (Button("Cancel")) confirm_cancel_ = true;
@@ -467,7 +484,7 @@ void WizardDialog::DrawResume() {
 void WizardDialog::DrawPreparingShaders() {
   const ShaderPrepJob* job = model_.ShaderPrep();
   Heading("Preparing the graphics");
-  Wrapped("Getting the game's shaders ready, so nothing pops in later. This takes a few seconds.");
+  Wrapped("Getting the game's shaders ready, so nothing pops in later.");
   const uint64_t total = job ? job->StepsTotal() : 0;
   const float fraction = total ? static_cast<float>(double(job->StepsDone()) / double(total)) : 0.0f;
   ImGui::SetWindowFontScale(1.4f * UiScale());
@@ -477,6 +494,9 @@ void WizardDialog::DrawPreparingShaders() {
     ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1, 40 * UiScale()), "");
   }
   ImGui::SetWindowFontScale(BaseFontScale());
+  if (total) {
+    if (const std::string left = shader_eta_.Update(job, fraction); !left.empty()) ImGui::TextDisabled("%s", left.c_str());
+  }
   // It has no Cancel because it's short; if it stalls (a slow or unplugged drive), Skip appears.
   // Quit is always there (QuitPlacementFor).
   const auto now = std::chrono::steady_clock::now();

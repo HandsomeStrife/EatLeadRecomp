@@ -3,7 +3,7 @@
 Thanks for helping test the **Eat Lead PC port**. This page walks you through everything, step by step.
 You don't need to know anything about GitHub or programming.
 
-**It takes about 15 minutes**, most of it waiting while the game copies.
+**It takes 15 minutes or so** (longer if your game file is on an older hard disk), most of it waiting while the game copies.
 
 ---
 
@@ -83,7 +83,7 @@ Next, it checks the file is the right game. Click **Install**:
 
 ![Ready to install](docs/playtest/2-ready.png)
 
-Copying takes a few minutes. You can **Cancel** and carry on another time; nothing is lost.
+Copying can take a while, especially from a hard disk. The page shows how much is done and roughly how long is left. You can **Cancel** and carry on another time; nothing is lost.
 
 ![Installing](docs/playtest/3-installing.png)
 
@@ -131,7 +131,7 @@ before it's saved.
 When a new playtest build is out, the game notices in the background while you play. **The next time you start it**, it
 shows what's new: click **Update**.
 
-It takes a few seconds and restarts by itself. Your saves, settings and game files are kept. If an update ever fails to
+It downloads the new version and restarts by itself. Your saves, settings and game files are kept. If an update ever fails to
 start properly, the game offers to go back to the previous version.
 
 If your PC loses power in the middle of an update and the game won't start at all afterwards, run `EatLeadSetup.exe`

@@ -10,6 +10,7 @@
 #include "safe_path.h"
 
 #include <algorithm>
+#include <chrono>
 #include <format>
 #include <set>
 #include <unordered_map>
@@ -20,6 +21,7 @@ namespace eatlead::launcher {
 namespace {
 
 constexpr size_t kChunkSize = 4u << 20;
+constexpr std::chrono::seconds kJournalSyncInterval{2};
 constexpr std::string_view kJournalHeader = "eatlead-install 1";
 
 struct Journal {
@@ -384,7 +386,7 @@ void InstallJob::Run() {
     }
   }
 
-  uint32_t since_sync = 0;
+  auto last_sync = std::chrono::steady_clock::now();
   uint64_t bytes_since_sync = 0;
   for (const SourceFile* file : work) {
     if (cancel_) break;
@@ -420,11 +422,15 @@ void InstallJob::Run() {
     if (copy) {
       const std::string line = std::format("{} {}\n", matched ? 'D' : 'M', file->path);
       journal_writer.Write(line.data(), line.size());
-      // Persist often enough that a crash loses little: every 50 files or 256 MB.
+      // Persist often enough that a crash loses little: every couple of seconds or 256 MB. Not
+      // by file count: the ~9,000 small sound files made that a disk flush every few dozen
+      // milliseconds, which a hard disk feels. A line lost in a crash only means that file is
+      // copied again on resume.
       bytes_since_sync += file->size;
-      if (++since_sync >= 50 || bytes_since_sync >= (256u << 20)) {
+      const auto now = std::chrono::steady_clock::now();
+      if (now - last_sync >= kJournalSyncInterval || bytes_since_sync >= (256u << 20)) {
         journal_writer.Sync();
-        since_sync = 0;
+        last_sync = now;
         bytes_since_sync = 0;
       }
     }

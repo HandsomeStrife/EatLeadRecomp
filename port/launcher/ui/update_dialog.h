@@ -6,6 +6,7 @@
 #include <mutex>
 #include <string>
 
+#include "core/progress_estimate.h"
 #include "latched_dialog.h"
 
 namespace eatlead::launcher {
@@ -43,6 +44,7 @@ class UpdateDialog final : public LatchedDialog {
   std::string heading_, body_, version_, from_, notes_, status_, error_;
   bool in_place_ = true;
   uint64_t done_ = 0, total_ = 0;
+  TimeLeftClock eta_;
   bool closed_ = false;
   std::atomic<bool> gone_{false};
 };
