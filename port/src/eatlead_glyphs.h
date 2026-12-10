@@ -22,5 +22,9 @@ void InitUi(rex::ui::IUISystem& ui);
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
 // Once per game frame on the game thread (from InputTick): find, verify and swap the sheet.
 void Tick();
+// Any thread. The title screen ("Press START", DG_Splash) is the last dialog the game showed. The
+// game's Hide ops do not name their dialog, so it stays true until another dialog is shown: check
+// that the game is still paused too (eatlead_kbm does).
+bool SplashShown();
 
 }  // namespace eatlead::glyphs

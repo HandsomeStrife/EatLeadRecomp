@@ -1,26 +1,30 @@
-# Keyboard and mouse button prompts (notes/kbm.md 7): on the main menu, a key switches the prompt
-# sheet's fetch constant to the port's 512x512 sheet, a pad press puts the game's back, a key
-# switches again, and once more with the key straight after the pad press. Needs
-# --eatlead_kbm.debug_log=true for the fetch constant lines.
+# Keyboard and mouse button prompts (notes/kbm.md 7) with no controller connected (headless has
+# none): the prompts start on the port's 512x512 sheet before any input, Enter on the title screen
+# presses START, then on the main menu a pad press puts the game's sheet back, a key switches again,
+# and once more with the key straight after the pad press; last, Enter confirms on the main menu.
+# Needs --eatlead_kbm.debug_log=true for the fetch constant lines, --eatlead_debug.log_game_state=true
+# for the pause lines and --eatlead_resume.debug_log=true for the dialog lines.
 # Waits for the front end map only: the button sheet is found around the same time, before or after
 # it depending on the build (a wait_for only counts lines after the previous one), and
-# prompts_suite.sh checks the "button sheet at" line itself.
+# prompts_suite.sh checks the "button sheet at" line and the first switch itself.
 wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
-wait 8
-press START
+wait_for FullscreenUI.Show\( DG_Splash 60
 wait 4
-marker main menu, keyboard
-key Down
-wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 20
-screenshot prompts_kbm
-marker pad
+marker title, no input yet
+screenshot prompts_title
+key Return
+# Only the main menu: the unpause is logged in the same frame, and a wait_for only counts lines after
+# the previous match, so waiting for both raced (review T5). prompts_suite.sh checks the unpause.
+wait_for CurrentUI.Show\( DG_MainMenu 10
+wait 4
+marker main menu, pad
 press DOWN
 wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the game's sheet 10
 screenshot prompts_pad
 marker keyboard again
 key Up
 wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 10
-screenshot prompts_kbm2
+screenshot prompts_kbm
 # A key straight after a pad press, inside the 250 ms the device switch waits for the other device
 # to go quiet: it must still switch once that time is up (notes/bugs.md "Intermittent: prompts
 # suite run R"; before the fix the key was dropped and the pad kept the prompts).
@@ -29,6 +33,12 @@ press DOWN
 wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the game's sheet 10
 key Up
 wait_for eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet 10
+# Back on the first item (Down, Down, Up, Up). Enter is A on the menus: it takes the first item,
+# which checks the storage device.
+marker enter on the main menu
+wait 2
+key Return
+wait_for Show\( DG_MemCardWait 10
 marker end
 wait 1
 quit

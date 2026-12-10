@@ -324,7 +324,34 @@ conflicts are checked per pad button (`BindingConfig::conflict_mask/shares_with`
   atomic read by the camera hook, the glyph hook and the pointer-lock logic.
 - **Pointer lock:** `SetPointerMode(kLocked)` when `kbm_active` and in gameplay (not in a menu or pause, see 7.2), otherwise `kFree` with
   the cursor hidden after `ui.cursor_timeout`. The SDK already frees it for overlays and focus loss.
+- **No controller (fix/kbm-title-enter, 2026-12-10):** auto mode used to start on the pad, so a player with no controller saw
+  START on the title until their first key press. Every frame `BuildFrame` now asks the SDK whether any user holds a real
+  pad (`GetPadInfo` for users 0-3; it skips the SDK's idle pad, which makes user 0 always look connected, and its own keyboard pad)
+  and passes the answer to `DeviceSwitch::OnPadPresence`. With none, keyboard and mouse take over at once, at start-up and when the
+  last controller is unplugged (counted as keyboard input then, so `Settle` does not hand the game straight back to a pad that was
+  used in the last 250 ms). Plugging one in changes nothing until it is used. Before the first check the pad stays the default.
+  Pad input still switches with the usual hysteresis when no controller is seen (autoplay's presses and the walk's own presses
+  are pad input). Logged: "no controller connected" / "a controller is connected" (only what was seen: in `mode = pad`
+  keys do nothing either way). `eatlead_kbm.debug_fake_pad`
+  makes headless runs (which have no controller) behave as with one. Not yet checked on Windows with a real pad.
 - Settings: `eatlead_kbm.mode = auto | kbm | pad` (default auto).
+
+### 6.1 Enter on the title screen
+
+The title ("Press START", the front end's `DG_Splash`) takes only START; A does nothing there (checked headless: the title
+holds the game paused, A changes nothing, START unpauses it and shows `DG_MainMenu`). Esc is START, but a keyboard player
+presses Enter, and Enter was already bound to A (`eatlead_keys.a = Space,Return`, menu accept). So that binding is the
+conflict, and it is harmless here: **on the title, the keys bound to A press START instead** (`TitleStart`). Everywhere else
+Enter stays A, so it confirms in the menus as before.
+- Title up = the last dialog shown was `DG_Splash` (the glyph code's dialog classifier, `glyphs::SplashShown`) and the game is
+  paused. Hide ops do not name their dialog, so the pause is what ends it: START unpauses the front end.
+  The name must match whole (`ShowsTitleSplash`): the demo's `DG_Splash_Marketing` is in the disc's data too (PR #31 review T2).
+  Off the title Enter stays A on paused screens as well: prompts suite run M presses it on the pause menu (review T1).
+- The choice is made on the key press and held until release: a key that pressed START keeps pressing START while the main menu
+  comes up, so it never reaches the menu as an A press on its first item; a key already held when the title comes up stays A.
+- **Rebinding:** it follows the A binding, not the Enter key. A player who moves Enter to another action keeps that action on the
+  title (their A keys start the game instead); a player who adds keys to A gets them on the title too. Space starts the game as
+  well by default. The pad's A is untouched. Logged once per press: "title screen: the A keys press START".
 
 ## 7. UI: glyphs and menus
 

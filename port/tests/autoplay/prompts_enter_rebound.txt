@@ -1,0 +1,15 @@
+# Enter moved off A (prompts_suite.sh run E binds it to X, A to Space only): Enter keeps the
+# player's binding, so the title does not take it; Space, the A key left, presses START there.
+# Needs the logging of prompts.txt.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for FullscreenUI.Show\( DG_Splash 60
+wait 4
+marker enter on the title
+key Return
+wait 4
+marker space on the title
+key Space
+wait_for eatlead: game_state: unpaused 10
+marker end
+wait 1
+quit
