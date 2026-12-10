@@ -3,6 +3,7 @@
 #include "launcher.h"
 
 #include <rex/gpu/graphics_system.h>
+#include <rex/hid/input_system.h>
 #include <rex/logging/log_category.h>
 #include <rex/path_settings.h>
 #include <rex/platform/file.h>
@@ -17,18 +18,22 @@
 #include "core/report.h"
 #include "core/uninstall.h"
 #include "core/paths.h"
+#include "core/save_slots.h"
 #include "core/shader_prep_job.h"
+#include "core/slot_picker.h"
 #include "core/wizard_model.h"
 #include "launcher_settings.h"
 #include "launcher_window.h"
 #include "precompile_screen.h"
 #include "shader_prep_dialog.h"
+#include "slot_picker_dialog.h"
 #include "update_flow.h"
 #include "wizard_dialog.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <future>
 #include <optional>
@@ -46,6 +51,9 @@
 namespace eatlead::launcher {
 
 namespace {
+
+/** The save slot Configure pointed app.user_root at, before the SDK froze it. */
+SlotStart g_slot_start;
 
 /** Dev setups keep everything next to the exe: portable.txt, or an eatlead.toml already there. */
 LauncherPaths CurrentPaths() {
@@ -440,6 +448,139 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& 
   return model.Record();
 }
 
+
+/**
+ * Shows the save picker until the player plays a slot or quits. The controller is read here: the
+ * dialog takes no exclusive input, which would hide the pads. Returns the slot, or nothing.
+ */
+std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker) {
+  SlotPickerDialog dialog(picker, LauncherLanguage());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::ScopeGuard listening = ui.AddEventListener(dialog);
+  // In the player's own window mode: it is a pad-friendly full-window screen, nothing to drop files on.
+  rex::ScopeGuard shown = ui.AddDialog(dialog);
+  rex::hid::IInputSystem& input = app.GetInput();
+  for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) (void)input.TakePadPresses(user);
+  PickerPad pad;
+  const auto started = std::chrono::steady_clock::now();
+  if (const std::string debug = GetSaveSlotSettings().debug_pick.Get(); !debug.empty()) {
+    auto lock = dialog.Lock();
+    if (debug == "new") {
+      picker.NewSlot();
+    } else if (const auto slot = ParseSlotNumber(debug)) {
+      for (size_t i = 0; i < picker.Slots().size(); ++i) {
+        if (picker.Slots()[i].number == *slot) picker.SetCursor(i);
+      }
+    }
+    picker.Play();
+    if (!picker.Chosen()) {
+      REXLOG_WARN("launcher: slots: debug pick {} refused ({})", debug, static_cast<int>(picker.Message()));
+      picker.Handle(PickerInput::kQuit);
+    }
+  }
+  while (true) {
+    {
+      auto lock = dialog.Lock();
+      for (const std::string& line : picker.TakeLog()) REXLOG_INFO("launcher: slots: {}", line);
+      if (picker.Chosen() || picker.QuitRequested()) break;
+    }
+    if (!app.RunFrame()) return std::nullopt;
+    uint16_t presses = 0;
+    uint16_t held = 0;
+    int16_t lx = 0;
+    int16_t ly = 0;
+    for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) {
+      if (auto taken = input.TakePadPresses(user)) presses |= *taken;
+      if (auto state = input.GetState(user)) {
+        held |= state->state.buttons;
+        if (std::abs(state->state.thumb_lx) > std::abs(lx)) lx = state->state.thumb_lx;
+        if (std::abs(state->state.thumb_ly) > std::abs(ly)) ly = state->state.thumb_ly;
+      }
+    }
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const std::vector<PickerInput> inputs = pad.Update(dialog.Screen(), presses, held, lx, ly, now);
+    if (!inputs.empty()) dialog.PadInput(inputs);
+  }
+  auto lock = dialog.Lock();
+  return picker.Chosen();
+}
+
+/**
+ * Settles which save slot this run plays, before the title starts: takes the slot's lock, shows the
+ * picker when it should, restarts into another slot when one is picked, and backs up the save.
+ * Returns false when this copy should shut down (the player quit, or it restarted into another slot).
+ * With app.user_root on the command line (the dev setups), none of this runs.
+ */
+bool SettleSaveSlot(rex::app::TitleApp& app, const rex::CLIArgList& args, SlotLock& lock) {
+  auto& user_root = REX_PATHS().user_root;
+  if (user_root.GetLayer() > rex::SettingLayer::kTitle) {
+    REXLOG_INFO("launcher: slots: the user folder is set outside the launcher ({}); no save slots",
+                PathToUtf8(user_root.Get()));
+    return true;
+  }
+  const SlotLayout layout{CurrentPaths().config_root};
+  const SlotStart start = g_slot_start;
+  if (user_root.Get().lexically_normal().make_preferred() != layout.Root(start.slot).lexically_normal().make_preferred()) {
+    // Never pick or lock a slot that isn't the folder the game will use.
+    REXLOG_WARN("launcher: slots: the user folder is {}, not slot {}'s; no save slots", PathToUtf8(user_root.Get()),
+                start.slot);
+    return true;
+  }
+  std::string warning;
+  SlotMetadata metadata = SlotMetadata::Load(layout.MetadataFile(), &warning);
+  if (!warning.empty()) REXLOG_WARN("launcher: slots: {}; using default names", warning);
+  SaveSlotSettings& settings = GetSaveSlotSettings();
+  const bool asked = settings.choose_on_next_start.Get();
+  if (asked) {
+    ClearOneShot("save_slots.choose_on_next_start");
+    SaveSettings();
+  }
+  // After a restart the old copy may still be closing: give it a moment to let go.
+  const bool locked = lock.TryLock(layout, start.slot, start.from_restart ? std::chrono::seconds(10)
+                                                                          : std::chrono::milliseconds(0));
+  const size_t count = ListSlots(layout).size();
+  REXLOG_INFO("launcher: slots: slot {} of {}{}{}{}", start.slot, count, start.from_restart ? ", kept from a restart" : "",
+              asked ? ", the player asked to choose" : "", locked ? "" : ", in use by another copy");
+  int slot = start.slot;
+  if (ShouldShowPicker(count, asked, start.from_restart, !locked)) {
+    lock.Unlock();
+    SlotPicker picker(layout, start.slot, metadata, MoveToTrash);
+    const std::optional<int> chosen = RunSlotPicker(app, picker);
+    metadata = picker.Metadata();
+    if (!chosen) {
+      REXLOG_INFO("launcher: slots: closed without choosing");
+      return false;
+    }
+    slot = *chosen;
+    if (slot != start.slot) {
+      // The SDK has already fixed this copy's user folder: the next copy starts in the slot.
+      metadata.last = slot;
+      if (auto saved = metadata.Save(layout.MetadataFile()); !saved) {
+        REXLOG_WARN("launcher: slots: {}", saved.error());
+      }
+      SetSlotEnvironment(slot);
+      REXLOG_INFO("launcher: slots: restarting into slot {}", slot);
+      if (!RestartWithSameArgs(args)) REXLOG_ERROR("launcher: slots: couldn't restart into slot {}", slot);
+      return false;
+    }
+    if (!lock.TryLock(layout, slot)) {
+      REXLOG_WARN("launcher: slots: slot {} was taken by another copy meanwhile", slot);
+      return false;
+    }
+  }
+  // Inherited by the program's own restarts (an update, PC Settings), which keep this slot.
+  SetSlotEnvironment(slot);
+  if (metadata.last != slot) {
+    metadata.last = slot;
+    if (auto saved = metadata.Save(layout.MetadataFile()); !saved) REXLOG_WARN("launcher: slots: {}", saved.error());
+  }
+  const BackupResult backup = RotateSaveBackups(layout.Root(slot));
+  constexpr const char* kOutcomes[] = {"no save to back up", "backup 1 is already this save", "save backed up",
+                                       "save NOT backed up, it looks damaged", "backup failed"};
+  REXLOG_INFO("launcher: slots: playing slot {} in {}: {}{}", slot, PathToUtf8(layout.Root(slot)),
+              kOutcomes[static_cast<int>(backup.outcome)], backup.detail.empty() ? "" : " (" + backup.detail + ")");
+  return true;
+}
 }  // namespace
 
 std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
@@ -468,15 +609,28 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
   REX_TRY_VOID(settings.Register(GetInstallerSettings()));
   REX_TRY_VOID(settings.Register(GetUpdaterSettings()));
   REX_TRY_VOID(settings.Register(GetPrecompileDebugSettings()));
+  REX_TRY_VOID(settings.Register(GetSaveSlotSettings()));
   const LauncherPaths paths = CurrentPaths();
   // No install yet: the wizard comes first, so open straight into an ordinary window.
   if (std::error_code ec; !fs::exists(paths.InstallRecord(), ec)) LauncherWindow::OpenWindowed(app.GetUI());
-  if (paths.portable) return {};
+  // The save slot, now: app.user_root is frozen once the SDK's modules start. The one a restart of
+  // this program names, else the last one played; Main may still show the picker.
+  const SlotLayout slots{paths.config_root};
+  g_slot_start = ChooseStartSlot(slots, SlotEnvironment(), SlotMetadata::Load(slots.MetadataFile()));
+  if (paths.portable) {
+    // Slot 1 is the SDK's own default here, left exactly as it was. The portable cache defaults to
+    // inside the user folder: the other slots keep using slot 1's.
+    if (g_slot_start.slot != 1) {
+      REX_TRY_VOID(REX_PATHS().user_root.Set(rex::SettingLayer::kTitle, slots.Root(g_slot_start.slot)));
+      REX_TRY_VOID(REX_PATHS().cache_root.Set(rex::SettingLayer::kTitle, slots.Root(1) / "cache"));
+    }
+    return {};
+  }
   // Saves and settings roam in %APPDATA%; caches and logs stay in %LOCALAPPDATA%. The SDK default
   // is the exe folder whenever it's writable, which a per-user install always is.
   REX_TRY_VOID(app.root.Set(rex::SettingLayer::kTitle, paths.config_root));
   REX_TRY_VOID(app.log_root.Set(rex::SettingLayer::kTitle, paths.LogRoot()));
-  REX_TRY_VOID(REX_PATHS().user_root.Set(rex::SettingLayer::kTitle, paths.UserRoot()));
+  REX_TRY_VOID(REX_PATHS().user_root.Set(rex::SettingLayer::kTitle, slots.Root(g_slot_start.slot)));
   REX_TRY_VOID(REX_PATHS().cache_root.Set(rex::SettingLayer::kTitle, paths.CacheRoot()));
   return {};
 }
@@ -498,6 +652,8 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
   // Held until the process ends: the SDK appends to the shader storage all through play, so another
   // copy of the game mustn't prepare (rename over) those files meanwhile. The OS drops it on a crash.
   ShaderCacheLock shader_lock;
+  // The same for the save slot being played: a second copy can't play it at the same time.
+  SlotLock slot_lock;
   std::optional<PrecompileRuntime> precompile;
   // The update prompt, wizard and shader preparation show in an ordinary window; the title gets
   // the window back in the player's own mode.
@@ -549,6 +705,8 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
       }
     }
   }
+  // After the wizard and any update restart, before the title: the slot the game will use.
+  if (!SettleSaveSlot(app, args, slot_lock)) return app.Shutdown();
   window.Restore();
   if (app.LaunchTitle()) {
     // The title is held while its stored pipelines are created (gpu.xenos.precompile_hold_title):

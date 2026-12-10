@@ -1,0 +1,414 @@
+// eatlead launcher tests - save slots (core/save_slots.h). The saves here are made up: the right
+// size, with a level's map id where the game writes it. No game data.
+
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+
+#include "core/install_job.h"
+#include "core/install_state.h"
+#include "core/save_slots.h"
+#include "core/uninstall.h"
+#include "fixtures.h"
+
+using namespace eatlead::launcher;
+
+namespace {
+
+constexpr char kProfileFolder[] = "B13EBABEBABEBABE/445007EB/00000001/Eat Lead/Profile1";
+
+/** A checkpoint save of the game's size, in the given level. */
+std::vector<uint8_t> FakeSave(uint64_t map_id, uint32_t seed = 1) {
+  std::vector<uint8_t> bytes = test::Pattern(kSaveFileSize, seed);
+  for (int i = 0; i < 8; ++i) bytes[8 + i] = static_cast<uint8_t>(map_id >> (56 - i * 8));
+  return bytes;
+}
+
+/** A user folder the way the game leaves it: profile, header, and a save unless save is empty. */
+void WriteGameFolder(const fs::path& root, const std::vector<uint8_t>& save, uint32_t seed = 1) {
+  test::WriteBytes(root / kProfileFolder / "Profile1", test::Pattern(4100, seed + 100));
+  test::WriteBytes(root / "B13EBABEBABEBABE/445007EB/Headers/00000001/Eat Lead.header", test::Pattern(64, seed + 200));
+  if (!save.empty()) test::WriteBytes(root / kProfileFolder / "Save1.sav", save);
+}
+
+SlotLayout LayoutIn(const std::string& name) { return SlotLayout{test::TempDir(name)}; }
+
+/** A trash that records what it was given and moves it, like MoveToTrash does off Windows. */
+struct RecordingTrash {
+  std::vector<fs::path> given;
+  TrashFunction Function() {
+    return [this](const std::vector<fs::path>& paths, const fs::path& deleted) -> std::expected<void, std::string> {
+      given.insert(given.end(), paths.begin(), paths.end());
+      return MoveToTrash(paths, deleted);
+    };
+  }
+};
+
+constexpr uint64_t kLevel1 = 0x342BE9DB1B25FC10ull;
+constexpr uint64_t kLevel4 = 0xAB3C8AD81F82DF5Bull;
+
+}  // namespace
+
+TEST(slots_layout_keeps_slot_one_where_saves_always_were) {
+  LauncherPaths paths;
+  paths.config_root = test::TempDir("slots_layout");
+  const SlotLayout layout{paths.config_root};
+  // Slot 1 is exactly the user folder of every earlier version: nothing moves.
+  CHECK(layout.Root(1) == paths.UserRoot());
+  CHECK(layout.Root(2) == paths.config_root / "user-slots" / "2");
+  // A sibling, not a child: nothing that walks user\ walks into another slot.
+  CHECK(layout.Root(2).parent_path().parent_path() == paths.config_root);
+}
+
+TEST(slots_parse_numbers) {
+  CHECK(ParseSlotNumber("2") == 2);
+  CHECK(ParseSlotNumber("99") == 99);
+  CHECK(!ParseSlotNumber("0"));
+  CHECK(!ParseSlotNumber("02"));
+  CHECK(!ParseSlotNumber("100"));
+  CHECK(!ParseSlotNumber("-1"));
+  CHECK(!ParseSlotNumber("2a"));
+  CHECK(!ParseSlotNumber(""));
+}
+
+TEST(slots_list_only_real_slot_folders) {
+  const SlotLayout layout = LayoutIn("slots_list");
+  CHECK(ListSlots(layout) == std::vector<int>{1});  // No folders at all: still slot 1.
+  fs::create_directories(layout.Root(3));
+  fs::create_directories(layout.Root(2));
+  fs::create_directories(layout.SlotsFolder() / "notes");
+  fs::create_directories(layout.SlotsFolder() / "07");
+  test::WriteBytes(layout.SlotsFolder() / "4", test::Pattern(3, 1));  // a file, not a slot
+  CHECK((ListSlots(layout) == std::vector<int>{1, 2, 3}));
+  CHECK(SlotExists(layout, 1) && SlotExists(layout, 3) && !SlotExists(layout, 4));
+}
+
+TEST(slots_clean_names) {
+  CHECK(CleanSlotName("  Main run  ") == "Main run");
+  CHECK(CleanSlotName("a\tb\nc") == "abc");
+  CHECK(CleanSlotName("   ").empty());
+  CHECK(CleanSlotName(std::string(40, 'x')).size() == kMaxSlotNameBytes);
+  // Cut on a character boundary: 31 x then a two-byte é must not leave half of it.
+  const std::string name = CleanSlotName(std::string(31, 'x') + "\xC3\xA9" + "y");
+  CHECK(name == std::string(31, 'x'));
+}
+
+TEST(slots_metadata_round_trip_and_damage) {
+  const SlotLayout layout = LayoutIn("slots_metadata");
+  std::string warning;
+  SlotMetadata missing = SlotMetadata::Load(layout.MetadataFile(), &warning);
+  CHECK(missing.last == 1 && missing.names.empty() && warning.empty());
+
+  SlotMetadata metadata;
+  metadata.last = 3;
+  metadata.names[1] = "Main run";
+  metadata.names[3] = "Hard \"mode\"";
+  CHECK(metadata.Save(layout.MetadataFile()).has_value());
+  const SlotMetadata loaded = SlotMetadata::Load(layout.MetadataFile(), &warning);
+  CHECK(warning.empty());
+  CHECK(loaded.last == 3 && loaded.names.size() == 2 && loaded.names.at(3) == "Hard \"mode\"");
+  // Written atomically: no temporary file is left next to it.
+  int files = 0;
+  for ([[maybe_unused]] const auto& entry : fs::directory_iterator(layout.config_root)) ++files;
+  CHECK(files == 1);
+
+  // A damaged file is the defaults, with a warning, never a crash or a slot that doesn't exist.
+  test::WriteBytes(layout.MetadataFile(), {'l', 'a', 's', 't', ' ', '=', ' ', '[', '\n'});
+  const SlotMetadata damaged = SlotMetadata::Load(layout.MetadataFile(), &warning);
+  CHECK(damaged.last == 1 && damaged.names.empty() && !warning.empty());
+  // Out-of-range values are ignored.
+  const std::string odd = "last = 500\n[names]\n\"0\" = \"zero\"\n\"2\" = \"two\"\n\"x\" = \"ex\"\n\"3\" = 7\n";
+  test::WriteBytes(layout.MetadataFile(), std::vector<uint8_t>(odd.begin(), odd.end()));
+  const SlotMetadata clamped = SlotMetadata::Load(layout.MetadataFile());
+  CHECK(clamped.last == 1 && clamped.names.size() == 1 && clamped.names.at(2) == "two");
+}
+
+TEST(slots_progress_reads_the_save) {
+  const SlotLayout layout = LayoutIn("slots_progress");
+  CHECK(ReadProgress(layout.Root(1)).state == SlotState::kEmpty);  // no folder at all
+
+  WriteGameFolder(layout.Root(1), {});
+  CHECK(ReadProgress(layout.Root(1)).state == SlotState::kStarted);  // profile, no checkpoint
+  CHECK(ReadProgress(layout.Root(1)).last_played.has_value());
+
+  test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", FakeSave(kLevel4));
+  SlotProgress progress = ReadProgress(layout.Root(1));
+  CHECK(progress.state == SlotState::kSaved && progress.chapter == 4 && !progress.damaged);
+  CHECK(progress.last_played.has_value());
+  // About now: the file's own time, in the system clock.
+  const auto age = std::chrono::system_clock::now() - *progress.last_played;
+  CHECK(age < std::chrono::minutes(5) && age > -std::chrono::minutes(5));
+
+  // A level the table doesn't know: saved, no chapter.
+  test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", FakeSave(0x1122334455667788ull));
+  progress = ReadProgress(layout.Root(1));
+  CHECK(progress.state == SlotState::kSaved && !progress.chapter);
+  // Cut short: damaged, still a save.
+  test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", test::Pattern(100, 3));
+  progress = ReadProgress(layout.Root(1));
+  CHECK(progress.state == SlotState::kSaved && progress.damaged && !progress.chapter);
+  // An empty save file is no save (the profile still is a started game).
+  test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", {});
+  CHECK(ReadProgress(layout.Root(1)).state == SlotState::kStarted);
+}
+
+TEST(slots_chapter_table) {
+  CHECK(ChapterOfMap(kLevel1) == 1);
+  CHECK(ChapterOfMap(0x3E7ADF58B645E78Eull) == 1);  // the intro map, before level 1
+  CHECK(ChapterOfMap(0x855873637D516443ull) == 8);
+  CHECK(!ChapterOfMap(0xCE314EA5F3F1F99Eull));  // the front end is no chapter
+}
+
+TEST(slots_new_slot_is_empty_and_never_reuses_a_folder) {
+  const SlotLayout layout = LayoutIn("slots_new");
+  WriteGameFolder(layout.Root(1), FakeSave(kLevel1));
+  auto created = CreateSlot(layout);
+  CHECK(created && *created == 2);
+  CHECK(fs::is_empty(layout.Root(2)));
+  CHECK(ReadProgress(layout.Root(2)).state == SlotState::kEmpty);  // the game will show New
+  // Numbers go up; a gap left by a deleted slot is used again, as an empty folder.
+  CHECK(CreateSlot(layout) == 3);
+  fs::remove(layout.Root(2));
+  CHECK(CreateSlot(layout) == 2);
+  CHECK(fs::is_empty(layout.Root(2)));
+
+  // Something already at the next number that isn't a slot: a link to slot 1, a stray file. The new
+  // slot goes past it instead of starting with slot 1's profile.
+  fs::create_directory_symlink(layout.Root(1), layout.Root(4));
+  test::WriteBytes(layout.Root(5), test::Pattern(3, 1));
+  CHECK(!SlotExists(layout, 4));
+  auto next = CreateSlot(layout);
+  CHECK(next && *next == 6);
+  CHECK(fs::is_empty(layout.Root(6)));
+  CHECK(fs::exists(layout.Root(1) / kProfileFolder / "Save1.sav"));
+}
+
+TEST(slots_lock_keeps_a_second_copy_out) {
+  const SlotLayout layout = LayoutIn("slots_lock");
+  {
+    SlotLock first;
+    CHECK(first.TryLock(layout, 2) && first.Held());
+    CHECK(SlotInUse(layout, 2));
+    CHECK(!SlotInUse(layout, 1));
+    SlotLock second;
+    const auto started = std::chrono::steady_clock::now();
+    CHECK(!second.TryLock(layout, 2, std::chrono::milliseconds(300)));
+    CHECK(std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(250));  // it waited
+  }
+  CHECK(!SlotInUse(layout, 2));  // released with its owner
+  // A restart waits for the closing copy to let go.
+  auto first = std::make_unique<SlotLock>();
+  CHECK(first->TryLock(layout, 3));
+  std::thread release([&first] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    first.reset();
+  });
+  SlotLock waiter;
+  CHECK(waiter.TryLock(layout, 3, std::chrono::seconds(5)));
+  release.join();
+}
+
+TEST(slots_lock_that_cant_be_made_doesnt_block_the_save) {
+  // A config folder the lock file can't be created in: playing must still work.
+  const SlotLayout layout = LayoutIn("slots_lock_readonly");
+  test::WriteBytes(layout.config_root / "slot-locks", test::Pattern(3, 1));  // a file where the folder goes
+  SlotLock lock;
+  CHECK(lock.TryLock(layout, 1));
+  CHECK(!SlotInUse(layout, 1));
+}
+
+TEST(slots_delete_moves_a_slot_folder_away) {
+  const SlotLayout layout = LayoutIn("slots_delete");
+  WriteGameFolder(layout.Root(1), FakeSave(kLevel1));
+  fs::create_directories(layout.Root(2));
+  WriteGameFolder(layout.Root(2), FakeSave(kLevel4, 2), 2);
+  test::WriteBytes(layout.Root(2) / "achievements" / "445007EB.toml", test::Pattern(10, 1));
+  SlotMetadata metadata;
+  metadata.names[2] = "Second";
+  metadata.last = 2;
+  RecordingTrash trash;
+  CHECK(DeleteSlot(layout, 2, metadata, trash.Function()).has_value());
+  CHECK(trash.given == std::vector<fs::path>{layout.Root(2)});
+  CHECK(!fs::exists(layout.Root(2)));
+  CHECK(ListSlots(layout) == std::vector<int>{1});
+  CHECK(metadata.names.empty() && metadata.last == 1);
+  // Moved, not deleted: the save is still there to get back.
+  bool kept = false;
+  for (const auto& entry : fs::recursive_directory_iterator(layout.DeletedFolder())) {
+    kept = kept || (entry.path().filename() == "Save1.sav" && test::ReadBytes(entry.path()) == FakeSave(kLevel4, 2));
+  }
+  CHECK(kept);
+  // Slot 1 untouched, byte for byte.
+  CHECK(test::ReadBytes(layout.Root(1) / kProfileFolder / "Save1.sav") == FakeSave(kLevel1));
+}
+
+TEST(slots_delete_slot_one_clears_it_and_keeps_the_folder) {
+  const SlotLayout layout = LayoutIn("slots_delete_one");
+  WriteGameFolder(layout.Root(1), FakeSave(kLevel1));
+  test::WriteBytes(layout.Root(1) / "achievements" / "445007EB.toml", test::Pattern(10, 1));
+  test::WriteBytes(layout.Root(1) / "console_history.txt", test::Pattern(10, 2));
+  test::WriteBytes(layout.Root(1) / "cache" / "shaders.bin", test::Pattern(10, 3));  // portable mode
+  fs::create_directories(layout.Root(2));
+  WriteGameFolder(layout.Root(2), FakeSave(kLevel4, 2), 2);
+  SlotMetadata metadata;
+  RecordingTrash trash;
+  CHECK(DeleteSlot(layout, 1, metadata, trash.Function()).has_value());
+  // Only the game's folder and the achievements went; user\ and everything else in it stay.
+  CHECK(fs::is_directory(layout.Root(1)));
+  CHECK(ReadProgress(layout.Root(1)).state == SlotState::kEmpty);
+  CHECK(!fs::exists(layout.Root(1) / "achievements"));
+  CHECK(fs::exists(layout.Root(1) / "console_history.txt"));
+  CHECK(fs::exists(layout.Root(1) / "cache" / "shaders.bin"));
+  for (const fs::path& path : trash.given) CHECK(path != layout.Root(1) && path != layout.config_root);
+  // The other slot is untouched.
+  CHECK(test::ReadBytes(layout.Root(2) / kProfileFolder / "Save1.sav") == FakeSave(kLevel4, 2));
+}
+
+TEST(slots_delete_refuses_a_slot_in_use_and_links) {
+  const SlotLayout layout = LayoutIn("slots_delete_refused");
+  fs::create_directories(layout.Root(2));
+  WriteGameFolder(layout.Root(2), FakeSave(kLevel4));
+  SlotMetadata metadata;
+  RecordingTrash trash;
+  {
+    SlotLock playing;
+    CHECK(playing.TryLock(layout, 2));
+    auto refused = DeleteSlot(layout, 2, metadata, trash.Function());
+    CHECK(!refused.has_value());
+    CHECK(trash.given.empty() && fs::exists(layout.Root(2) / kProfileFolder / "Save1.sav"));
+  }
+  // A link in place of a slot folder is never followed: what it points at stays.
+  WriteGameFolder(layout.Root(1), FakeSave(kLevel1));
+  fs::create_directory_symlink(layout.Root(1), layout.Root(3));
+  CHECK(SlotDataToDelete(layout, 3).empty());
+  CHECK(!DeleteSlot(layout, 3, metadata, trash.Function()).has_value());
+  CHECK(trash.given.empty());
+  CHECK(fs::exists(layout.Root(1) / kProfileFolder / "Save1.sav"));
+  // A failing trash leaves everything where it was.
+  const TrashFunction failing = [](const std::vector<fs::path>&, const fs::path&) -> std::expected<void, std::string> {
+    return std::unexpected(std::string("cancelled"));
+  };
+  metadata.names[2] = "Kept";
+  CHECK(!DeleteSlot(layout, 2, metadata, failing).has_value());
+  CHECK(fs::exists(layout.Root(2) / kProfileFolder / "Save1.sav") && metadata.names.at(2) == "Kept");
+}
+
+TEST(slots_start_slot_and_when_to_ask) {
+  const SlotLayout layout = LayoutIn("slots_start");
+  SlotMetadata metadata;
+  CHECK(ChooseStartSlot(layout, std::nullopt, metadata).slot == 1);
+  fs::create_directories(layout.Root(2));
+  metadata.last = 2;
+  SlotStart start = ChooseStartSlot(layout, std::nullopt, metadata);
+  CHECK(start.slot == 2 && !start.from_restart);
+  start = ChooseStartSlot(layout, std::string("1"), metadata);
+  CHECK(start.slot == 1 && start.from_restart);
+  // A restart naming a slot that is gone (or nonsense) falls back to the last one played.
+  start = ChooseStartSlot(layout, std::string("7"), metadata);
+  CHECK(start.slot == 2 && !start.from_restart);
+  start = ChooseStartSlot(layout, std::string("../user"), metadata);
+  CHECK(start.slot == 2 && !start.from_restart);
+  metadata.last = 9;
+  CHECK(ChooseStartSlot(layout, std::nullopt, metadata).slot == 1);
+
+  // One slot, nobody asked: nothing new for a player who never made a second slot.
+  CHECK(!ShouldShowPicker(1, false, false, false));
+  CHECK(ShouldShowPicker(2, false, false, false));
+  CHECK(ShouldShowPicker(1, true, false, false));
+  // A restart (an update, a settings change) keeps its slot without asking again...
+  CHECK(!ShouldShowPicker(3, false, true, false));
+  // ...unless the player asked to switch, or another copy has the slot.
+  CHECK(ShouldShowPicker(3, true, true, false));
+  CHECK(ShouldShowPicker(1, false, true, true));
+}
+
+TEST(slots_environment_round_trip) {
+  SetSlotEnvironment(4);
+  CHECK(SlotEnvironment() == std::string("4"));
+  SetSlotEnvironment(1);
+  CHECK(SlotEnvironment() == std::string("1"));
+}
+
+TEST(slots_backups_rotate_only_new_saves) {
+  const SlotLayout layout = LayoutIn("slots_backups");
+  const fs::path root = layout.Root(1);
+  const fs::path backups = root / "save-backups";
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kNoSave);
+  WriteGameFolder(root, {});
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kNoSave);  // a profile, no checkpoint yet
+
+  const fs::path save = root / kProfileFolder / "Save1.sav";
+  for (uint32_t seed = 1; seed <= 4; ++seed) {
+    test::WriteBytes(save, FakeSave(kLevel1, seed));
+    CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+    // Starting again without playing keeps the older backups.
+    CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kSame);
+  }
+  const fs::path in_backup = fs::path(kProfileFolder) / "Save1.sav";
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel1, 4));
+  CHECK(test::ReadBytes(backups / "2" / in_backup) == FakeSave(kLevel1, 3));
+  CHECK(test::ReadBytes(backups / "3" / in_backup) == FakeSave(kLevel1, 2));
+  CHECK(!fs::exists(backups / "4"));
+  // The profile and header come along, so a backup folder put back is a whole save.
+  CHECK(fs::exists(backups / "1" / kProfileFolder / "Profile1"));
+  CHECK(fs::exists(backups / "1" / "B13EBABEBABEBABE/445007EB/Headers/00000001/Eat Lead.header"));
+  // The live save is only read.
+  CHECK(test::ReadBytes(save) == FakeSave(kLevel1, 4));
+  // The backups aren't a profile the game or the picker would read as a save.
+  CHECK(GameSaveFolders(root).size() == 1);
+
+  // A save cut short by a crash isn't backed up: the good backups stay as they were.
+  test::WriteBytes(save, test::Pattern(1000, 9));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel1, 4));
+  CHECK(test::ReadBytes(backups / "3" / in_backup) == FakeSave(kLevel1, 2));
+
+  // A staging folder left by a crash mid-rotation is cleared on the next one.
+  test::WriteBytes(backups / "new" / "stray.bin", test::Pattern(5, 1));
+  test::WriteBytes(save, FakeSave(kLevel4, 5));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  CHECK(!fs::exists(backups / "new") && !fs::exists(backups / "1" / "stray.bin"));
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel4, 5));
+  CHECK(test::ReadBytes(backups / "2" / in_backup) == FakeSave(kLevel1, 4));
+}
+
+TEST(slots_uninstall_game_files_leave_every_slot) {
+  // The uninstaller's "delete the game files" removes only what the wizard copied, even with the
+  // game installed inside the config folder, right next to the slots.
+  const fs::path root = test::TempDir("slots_uninstall");
+  LauncherPaths paths;
+  paths.exe_dir = root / "program";
+  paths.config_root = root / "config";
+  paths.local_root = root / "local";
+  const SlotLayout layout{paths.config_root};
+  test::FileMap files = test::FakeGame();
+  DiscManifest manifest = test::ManifestFor(files);
+  const fs::path game = paths.config_root / "game";
+  const fs::path image = root / "src" / "game.iso";
+  test::WriteBytes(image, test::BuildXiso(files));
+  auto source = DiscImageSource::Open(image);
+  CHECK(source.has_value());
+  InstallPlan plan{source->get(), &manifest, game, InstallMode::kCopy, "s"};
+  plan.headroom = 0;
+  InstallJob job(plan);
+  job.Start();
+  while (!job.Finished()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(job.State() == JobState::kDone);
+  InstallRecord record;
+  record.kind = InstallKind::kCopy;
+  record.game_path = game;
+  CHECK(record.Save(paths.InstallRecord()).has_value());
+
+  WriteGameFolder(layout.Root(1), FakeSave(kLevel1));
+  fs::create_directories(layout.Root(2));
+  WriteGameFolder(layout.Root(2), FakeSave(kLevel4, 2), 2);
+  SlotMetadata metadata;
+  metadata.names[2] = "Second";
+  CHECK(metadata.Save(layout.MetadataFile()).has_value());
+  const DeleteResult result = DeleteInstalledGame(paths, manifest);
+  CHECK(result.outcome == DeleteOutcome::kDeleted);
+  CHECK(!fs::exists(game / test::FakeGame().begin()->first));
+  CHECK(test::ReadBytes(layout.Root(1) / kProfileFolder / "Save1.sav") == FakeSave(kLevel1));
+  CHECK(test::ReadBytes(layout.Root(2) / kProfileFolder / "Save1.sav") == FakeSave(kLevel4, 2));
+  CHECK(fs::exists(layout.MetadataFile()));
+}

@@ -89,25 +89,25 @@ fs::path ExePath() {
   return path;
 }
 
-/** Starts the program again; the caller then shuts this copy down. */
-bool Restart(const rex::CLIArgList& args) {
+}  // namespace
+
+bool RestartWithSameArgs(const rex::CLIArgList& args) {
   std::vector<std::string> list;
   for (const std::string& arg : args.GetAll()) {
     // One-shot requests were handled by this copy; passing them on would repeat them.
     if (arg.starts_with("--updater.rollback_on_next_start") || arg.starts_with("--installer.run_wizard") ||
-        arg.starts_with("--installer.verify_on_next_start")) {
+        arg.starts_with("--installer.verify_on_next_start") || arg.starts_with("--save_slots.choose_on_next_start") ||
+        arg.starts_with("--save_slots.debug_pick")) {
       continue;
     }
     list.push_back(arg);
   }
   if (!RestartProgram(ExePath(), list)) {
-    REXLOG_ERROR("updater: couldn't restart {}", PathToUtf8(ExePath()));
+    REXLOG_ERROR("launcher: couldn't restart {}", PathToUtf8(ExePath()));
     return false;
   }
   return true;
 }
-
-}  // namespace
 
 static bool RunStartupUpdatesWith(rex::app::TitleApp& app, LauncherWindow& window, UpdateDialog& dialog,
                                   std::optional<rex::ScopeGuard>& shown, const LauncherPaths& paths,
@@ -136,7 +136,7 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, LauncherWindow& windo
     if (CanRollback(context, &previous)) {
       if (auto rolled = Rollback(context)) {
         REXLOG_INFO("updater: rolled back to {}", previous);
-        return Restart(args);
+        return RestartWithSameArgs(args);
       } else {
         REXLOG_ERROR("updater: rollback failed: {}", rolled.error());
       }
@@ -157,7 +157,7 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, LauncherWindow& windo
     dialog.ShowRollbackOffer(report.from, report.to);
     if (Wait(app, dialog, never) == UpdateDialog::Choice::kRollback) {
       auto rolled = Rollback(context);
-      if (rolled) return Restart(args);
+      if (rolled) return RestartWithSameArgs(args);
       dialog.ShowFailed(rolled.error());
       Wait(app, dialog, never);
     } else {
@@ -207,7 +207,7 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, LauncherWindow& windo
       }
       worker.join();
       if (!window_open) return false;  // Quitting; an applied update starts next time.
-      if (run.outcome == UpdateOutcome::kApplied) return Restart(args);
+      if (run.outcome == UpdateOutcome::kApplied) return RestartWithSameArgs(args);
       const std::string error = run.error.empty() ? std::string("The update was stopped.") : run.error;
       REXLOG_ERROR("updater: {}", error);
       dialog.ShowFailed(error);

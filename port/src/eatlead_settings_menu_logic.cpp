@@ -330,7 +330,8 @@ Effect Menu::DoAction(const Row& row) {
       state_ = State::kConfirmRollback;
       return {Effect::kNone, "confirm rollback"};
     case Action::kVerify:
-    case Action::kWizard: {
+    case Action::kWizard:
+    case Action::kChooseSave: {
       const bool on = ParseBool(backend_.Get(row.setting)).value_or(false);
       return Set(row.setting, on ? "false" : "true");
     }

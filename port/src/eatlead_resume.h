@@ -24,9 +24,10 @@ class ResumeSettings final : public rex::SettingOwner {
 
 ResumeSettings& Settings();
 
-// TitleApp::OnInit: the input (for Shift at start-up) and the user folder (for the save check).
-void Init(rex::hid::IInputSystem& input, std::filesystem::path user_root);
-// TitleApp::OnTitleLaunch: starts the walk when eatlead.resume_on_launch is on and a save exists.
-void OnTitleLaunch();
+// TitleApp::OnInit: the input (for Shift at start-up).
+void Init(rex::hid::IInputSystem& input);
+// TitleApp::OnTitleLaunch: starts the walk when eatlead.resume_on_launch is on and a save exists
+// in user_root, the folder the title was loaded with (the save slot the launcher settled on).
+void OnTitleLaunch(const std::filesystem::path& user_root);
 
 }  // namespace eatlead::resume

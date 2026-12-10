@@ -399,6 +399,49 @@ void TestRestart() {
   Check(menu3.Handle(Command::kAlt).kind == Effect::kNone, "X does not restart for resume");
 }
 
+// "Switch save": the save picker shows before the title starts, so the row is a restart, counted in
+// the banner, with the checkpoint question in a level. Nothing changes the slot while playing.
+void TestSwitchSave() {
+  FakeBackend backend;
+  backend.entries["save_slots.choose_on_next_start"].mode = Mode::kRestart;
+  Menu menu(backend, Rows());
+  menu.Open();
+  menu.SetPage(Page::kGameplay);
+  Check(GoTo(menu, "row.switch_save"), "switch save row on Game");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish) == "Restart", "switch save: restart tag");
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("save_slots.choose_on_next_start") == "true" &&
+            menu.ValueText(*menu.Current(), Lang::kEnglish) == "Scheduled",
+        "switch save scheduled");
+  Check(menu.PendingCount() == 1, "counted in the restart banner");
+  menu.SetInLevel(true);
+  menu.Handle(Command::kAlt);
+  Check(menu.GetState() == State::kConfirmRestart, "in a level, restarting asks first");
+  Check(menu.Handle(Command::kBack).kind == Effect::kNone && menu.IsOpen(), "B keeps playing");
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("save_slots.choose_on_next_start") == "false", "A again unschedules it");
+
+  // The save picker's text: every language, the same placeholders as English.
+  int keys = 0;
+  for (std::string_view key : StringKeys()) {
+    if (!key.starts_with("slots.")) continue;
+    ++keys;
+    Check(IsComplete(key), "string in all 5 languages: " + std::string(key));
+    const std::string_view english = Tr(Lang::kEnglish, key);
+    for (int lang = 1; lang < static_cast<int>(Lang::kCount); ++lang) {
+      const std::string_view text = Tr(static_cast<Lang>(lang), key);
+      for (const char* token : {"{n}", "{name}", "{time}", "{detail}"}) {
+        Check((english.find(token) == std::string_view::npos) == (text.find(token) == std::string_view::npos),
+              "same placeholders: " + std::string(key) + " " + token);
+      }
+    }
+  }
+  Check(keys >= 30, "the save picker's strings are in the table");
+  for (const char* key : {"key.Return", "key.Escape", "key.Delete", "prompt.no", "prompt.select"}) {
+    Check(IsComplete(key), std::string("picker uses ") + key);
+  }
+}
+
 void TestPadNav() {
   PadNav nav;
   auto has = [](const std::vector<Command>& commands, Command c) {
@@ -468,6 +511,7 @@ int main() {
   TestBindings();
   TestResetAndLocks();
   TestRestart();
+  TestSwitchSave();
   TestPadNav();
   if (g_failures == 0) {
     std::printf("settings_menu_logic_test: all passed\n");

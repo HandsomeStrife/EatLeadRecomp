@@ -201,13 +201,17 @@ ResumeSettings& Settings() {
   return g_settings;
 }
 
-void Init(rex::hid::IInputSystem& input, std::filesystem::path user_root) {
+void Init(rex::hid::IInputSystem& input) {
   g_input = &input;
-  g_user_root = std::move(user_root);
 }
 
-void OnTitleLaunch() {
+void OnTitleLaunch(const std::filesystem::path& user_root) {
+  // Read now, not at OnInit: the launcher settles the save slot between the two.
+  g_user_root = user_root;
   const bool enabled = eatlead::Settings().resume_on_launch.Get();
+  if (enabled) {
+    REXLOG_INFO("eatlead_resume: looking for a save in {}", g_user_root.string());
+  }
   {
     std::lock_guard lock(g_mutex);
     g_flow.Start(enabled, enabled && SaveOnDisk(g_user_root), NowMs());

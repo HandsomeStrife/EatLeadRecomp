@@ -33,7 +33,7 @@ enum class Applies : uint8_t {
   kNextStart,  // read at the next start (the updater), not counted in the banner
 };
 
-enum class Action : uint8_t { kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard };
+enum class Action : uint8_t { kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard, kChooseSave };
 
 // How a slider's value is shown.
 enum class Number : uint8_t { kInt, kPercent, kDegrees, kTimes, kSensitivity };
