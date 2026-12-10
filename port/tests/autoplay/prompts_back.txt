@@ -1,0 +1,51 @@
+# Escape on the keyboard: START on the title, back (B) in the front end's menus, START again in a
+# level (pause, then Q skips the cutscene). Default bindings, no controller (headless has none).
+# Needs the logging of prompts.txt. Each step waits for the game, not the clock.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for FullscreenUI.Show\( DG_Splash 60
+wait 4
+marker escape on the title
+key Escape
+wait_for CurrentUI.Show\( DG_MainMenu 10
+wait 4
+# The autosave notice is still up over the main menu: Return (A) takes it, then the storage
+# check comes and goes. Options is the main menu's second item (settings_menu_suite.sh run O).
+key Return
+wait_for Show\( DG_MemCardWait 10
+wait 4
+marker main menu to options
+key Down 0.3
+wait 1
+key Return
+wait_for Show\( DG_Options 10
+wait 2
+marker escape on options
+key Escape
+# Options hides; the main menu under it was never hidden, so it is not shown again.
+wait_for eatlead_resume: hide 10
+wait 2
+marker back on the main menu
+key Up 0.3
+wait 1
+# New Game, then the difficulty (the autosave notice was taken above).
+marker new game
+key Space
+wait 4
+key Space
+wait_for eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+wait 2
+key Space
+wait_for eatlead: movie Intro returned 60
+wait_for skippable_gate [1-9] 120
+wait 3
+marker escape in the level
+key Escape
+wait_for eatlead: game_state: paused 30
+wait 2
+marker q in the pause menu
+key Q
+wait_for eatlead: cutscenes: skipping cinematic 15
+marker end
+wait 1
+quit

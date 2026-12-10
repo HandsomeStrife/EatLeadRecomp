@@ -466,6 +466,22 @@ softly as the pad's. Now:
 - **Keyboard:** works through the pad layer with no extra code. Arrows/WASD go to the d-pad (menu elements 36-39, with the
   game's own autorepeat), Enter/Space to A (30/40), Esc/Backspace to B/BACK (31), Q/E to LB/RB for tabs (34/35 copies). UI code is
   0x821C8488 (any-pad queries).
+- **Escape in the front end (fix/kbm-menu-back, 2026-12-10):** the plan above put Esc on B. As shipped, Esc is START
+  (`eatlead_keys.start`) and B is E. So Esc did nothing on the front end's Options screen (Dan, v0.1.0-playtest.1), where pad B goes back.
+  - `FrontEndBack` (`eatlead_kbm_logic.h`) now turns the START keys into B while the front-end map is loaded, unless the title screen is
+    up (START starts there) or a movie plays (START skips it, e.g. Attract).
+  - On a level's map Esc stays START: it pauses, and in a cutscene Esc, then Q skips.
+  - Like `TitleStart`, the choice is made when the key goes down, so a held Esc never changes meaning halfway.
+  - The PC Settings panel takes START, B and Escape as back alike, so it is unaffected. The launcher (and its Preparing shaders screen)
+    is a separate program that does not run this layer.
+  - Log: `eatlead_kbm: front end: the START keys press B (back)`, once per press.
+  - Tests: unit `TestFrontEndBack`. Prompts suite run X (`autoplay/prompts_back.txt`): Esc on the title, Esc on Options, New Game, then
+    Esc and Q in level 1's cutscene.
+  - Mutations, all caught:
+    - no remap (the bug): 6 checks fail
+    - remap on levels too: 3 fail, including "in the level Escape is never B" and the Q skip
+    - remap on the title too: 6 fail
+  - Not covered headless: the movie exception. Attract only starts after about a minute idle on the main menu.
 - **Mouse in menus (stretch):** the input layer already has a **dormant pointer mode**. When the flag `[0x8244DD93]` is set
   (script op 0x8224B208, cleared by 0x820EEDE0), `0x820B9A48` integrates the right stick into a screen-space pointer
   (T+0x7C8/T+0x7E0 in pixels from the centre, elements 78/79, moved flag T+0x822). Its consumers were not traced.

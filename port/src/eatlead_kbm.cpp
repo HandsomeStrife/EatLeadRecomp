@@ -255,6 +255,8 @@ std::mutex g_switch_mutex;
 DeviceSwitch g_switch;
 TitleStart g_title_start;  // game thread
 bool g_title_start_down = false;  // game thread: the A keys are pressing START this frame
+FrontEndBack g_front_end_back;     // game thread
+bool g_front_end_back_down = false;  // game thread: the START keys are pressing B this frame
 int g_pad_present_logged = -1;    // game thread: the controller presence logged last, -1 none
 std::atomic<bool> g_kbm_active{false};
 GameplayCameraGate g_camera_gate;
@@ -742,9 +744,18 @@ void BuildFrame(u8* base, u32 ticks) {
     }
     // The title screen holds the game paused with DG_Splash up; the main menu that START opens
     // unpauses it (notes/kbm.md 6.1).
+    const bool title_up = glyphs::SplashShown() && game_state::Paused();
+    // In the front end's menus Escape (the START keys) is back, B; on levels it stays START.
+    const u16 start_keys = frame.keys.buttons;
+    frame.keys.buttons = g_front_end_back.Apply(
+        start_keys, game_state::InFrontEndMap() && !title_up && !game_state::MoviePlaying());
+    const bool front_end_back = (start_keys & kStart) && !(frame.keys.buttons & kStart);
+    if (front_end_back && !g_front_end_back_down) {
+      REXLOG_INFO("eatlead_kbm: front end: the START keys press B (back)");
+    }
+    g_front_end_back_down = front_end_back;
     const u16 keys = frame.keys.buttons;
-    frame.keys.buttons =
-        g_title_start.Apply(keys, glyphs::SplashShown() && game_state::Paused());
+    frame.keys.buttons = g_title_start.Apply(keys, title_up);
     const bool title_start = (keys & kButtonA) && !(frame.keys.buttons & kButtonA);
     if (title_start && !g_title_start_down) {
       REXLOG_INFO("eatlead_kbm: title screen: the A keys press START");
@@ -767,6 +778,8 @@ void BuildFrame(u8* base, u32 ticks) {
     g_wheel_down = {};
     g_title_start = {};
     g_title_start_down = false;
+    g_front_end_back = {};
+    g_front_end_back_down = false;
   }
   const bool pad_present = PadPresent();
   if (static_cast<int>(pad_present) != g_pad_present_logged) {

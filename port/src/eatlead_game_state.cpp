@@ -150,6 +150,11 @@ bool InGameplayMap() {
   return !g_current_map.empty() && g_current_map != kFrontEndMap;
 }
 
+bool InFrontEndMap() {
+  std::lock_guard lock(g_map_mutex);
+  return g_current_map == kFrontEndMap;
+}
+
 std::string CurrentMap() {
   std::lock_guard lock(g_map_mutex);
   return g_current_map;

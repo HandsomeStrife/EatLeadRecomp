@@ -1,7 +1,7 @@
 #!/bin/bash
 # Headless checks for the keyboard and mouse button prompts (notes/kbm.md 7) and Enter on the title
 # screen, driven by tests/autoplay/prompts*.txt. Needs the Linux Release build and the disc (see
-# port/tests/README.md). Usage: prompts_suite.sh [K R O P E M]. Exit code = failures.
+# port/tests/README.md). Usage: prompts_suite.sh [K R O P E M X]. Exit code = failures.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}
@@ -40,13 +40,16 @@ last_before() {  # last_before <desc> <run> <marker regex> <regex> <expected reg
   local l; l=$(awk -v m="$3" -v r="$4" '$0 ~ m { exit } $0 ~ r { last = $0 } END { print last }' "$out/$2/all.log")
   if [ -n "$l" ] && echo "$l" | grep -qE "$5"; then pass "$2" "$1"; else fail "$2" "$1 (last: ${l:-none})"; fi
 }
+window() {  # window <run> <from regex> <to regex>: the lines between the first match of from and the next of to
+  awk -v a="$2" -v b="$3" 's && $0 ~ b { exit } s { print } !s && $0 ~ a { s = 1 }' "$out/$1/all.log"
+}
 png_size() { python3 -c "import struct,sys; d=open(sys.argv[1],'rb').read(24); print(*struct.unpack('>II', d[16:24]))" "$1" 2>/dev/null; }
 LOG="--eatlead_kbm.debug_log=true --eatlead_debug.log_game_state=true --eatlead_resume.debug_log=true"
 KBM_SHEET="eatlead_glyphs: fetch constant at [0-9A-F]+ now shows the keyboard and mouse sheet"
 ANY_SHEET="eatlead_glyphs: fetch constant at [0-9A-F]+ now shows"
 TITLE="MARKER title, no input yet"
 TITLE_START="eatlead_kbm: title screen: the A keys press START"
-for run in ${*:-K R O P E M}; do case $run in
+for run in ${*:-K R O P E M X}; do case $run in
   # Default bindings, no controller (headless has none).
   K) "$here/run_game.sh" K 240 $LOG "--eatlead.autoplay=$script" "--eatlead_kbm.debug_dump_prompts=$out/K-dump"
      check "the script ran without failures" K has "autoplay: finished, 0 failure\(s\)"
@@ -101,6 +104,23 @@ for run in ${*:-K R O P E M}; do case $run in
      count_since "Enter on the pause menu does not press START" M 0 "MARKER enter on the pause menu" "$TITLE_START"
      has_since "Enter on the pause menu takes its first item (A)" M "MARKER enter on the pause menu" "Show[(] DG_Options"
      count_since "and the pause menu stays (no unpause from START)" M 0 "MARKER enter on the pause menu" "game_state: unpaused" ;;
+  # Escape (START's key) on the keyboard: START on the title, back (B) on the front end's Options,
+  # START again in level 1, where it pauses the opening cutscene and Q skips it.
+  X) "$here/run_game.sh" X 300 $LOG "--eatlead.autoplay=$here/../autoplay/prompts_back.txt"
+     FRONT_BACK="eatlead_kbm: front end: the START keys press B"
+     check "the script ran without failures" X has "autoplay: finished, 0 failure\(s\)"
+     has_since "Escape on the title opens the main menu" X "MARKER escape on the title" "CurrentUI.Show[(] DG_MainMenu"
+     n=$(window X "MARKER escape on the title" "MARKER escape on options" | grep -cE "$FRONT_BACK")
+     if [ "$n" -eq 0 ]; then pass X "and is not turned into B there"; else fail X "and is not turned into B there ($n)"; fi
+     n=$(window X "MARKER escape on options" "MARKER back on the main menu" | grep -cE "$FRONT_BACK")
+     if [ "$n" -eq 1 ]; then pass X "Escape on Options presses B, once"; else fail X "Escape on Options presses B, once ($n)"; fi
+     n=$(window X "MARKER escape on options" "MARKER back on the main menu" | grep -cE "eatlead_resume: hide '")
+     # (a real hide line, not autoplay's echo of its own wait_for)
+     if [ "$n" -gt 0 ]; then pass X "and Options closes"; else fail X "and Options closes (no hide)"; fi
+     has_since "back on the main menu: New Game opens the difficulty" X "MARKER new game" "Show[(] DG_Difficulty"
+     count_since "in the level Escape is never B" X 0 "loading maps.3e7adf58b645e78e" "$FRONT_BACK"
+     has_since "Escape pauses the level's cutscene" X "MARKER escape in the level" "game_state: paused$"
+     has_since "and Q skips it" X "MARKER q in the pause menu" "skipping cinematic [0-9A-F]+ [(]Y[)]" ;;
   *) echo "unknown run $run"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"

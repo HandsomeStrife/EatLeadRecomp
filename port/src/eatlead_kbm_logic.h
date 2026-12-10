@@ -136,6 +136,33 @@ class TitleStart {
   bool as_start_ = false;
 };
 
+// In the front end's menus (the main menu and its screens, such as Options) the keys bound to START
+// (Escape by default) press B, back, as Escape does in the PC Settings menu: the game's menus go
+// back on B, so a keyboard player's Escape leaves a screen. Not on the title screen (START starts
+// the game there), not while a movie plays (START skips it), and never on a level's map, where
+// START pauses and the cutscene skip is Escape, then Q. Decided when the key goes down and kept
+// until it is released, like TitleStart: an Escape held while the main menu turns into a level
+// stays B, and one held into the front end stays START.
+class FrontEndBack {
+ public:
+  // keys: the pad buttons the keys press this frame. menus: the front end's menus have the input.
+  uint16_t Apply(uint16_t keys, bool menus) {
+    if ((keys & kStart) == 0) {
+      held_ = false;
+      return keys;
+    }
+    if (!held_) {
+      held_ = true;
+      as_back_ = menus;
+    }
+    return as_back_ ? static_cast<uint16_t>((keys & ~kStart) | kButtonB) : keys;
+  }
+
+ private:
+  bool held_ = false;
+  bool as_back_ = false;
+};
+
 // Pad "in use": any button, a trigger past the XInput threshold, or a stick past a quarter. A
 // resting stick's noise must not count, or a pad on the desk would keep stealing KBM back.
 inline bool IsPadActive(const Gamepad& pad) {
