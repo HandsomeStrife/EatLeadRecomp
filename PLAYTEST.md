@@ -147,6 +147,10 @@ Open **Settings → Apps → Installed apps**, find **Eat Lead PC port**, and ch
   folder they are still in;
 - whether to delete your saves and settings. The answer is **No** unless you say otherwise.
 
+If you uninstall quietly (for example from a script, with `/SILENT` or `/VERYSILENT`), it can't ask, so it keeps the game
+files (about 6 GB, normally in `%LOCALAPPDATA%\Programs\EatLeadRecomp\game`) and your saves and settings
+(`%APPDATA%\EatLeadRecomp`). Delete those folders yourself if you don't want them.
+
 ---
 
 *An unofficial fan project, not affiliated with or endorsed by Vicious Cycle, D3Publisher or Microsoft. Controls and the
