@@ -214,3 +214,75 @@ separator fix are worth doing before the next release dry run on the PC.
 - W1 should be fixed first. The new disc message gives wrong advice on the most likely way a Windows player "opens" their .iso, on the
   setup's first page, which is the page this PR is meant to make clearer.
 - W2 and W3 are small, and can go with W1 or follow.
+
+# Re-review: PR #32 fix/wizard-windowed at 733082e (from 4a83330)
+
+**Verdict: merge.** W1, W2, W3 and W6 are fixed as described. The fixes don't break the normal path: the disc message
+still never blocks, and "Use this file" is the same call as a picked or dropped file. What's left is low or a nit (R1-R4).
+
+**What I ran**
+- Linux: the launcher tests (185, 0 failures) and the full game build (`linux-amd64-release`, exit 0, no warnings in the
+  changed files).
+- Dan's PC, under pc.lock, no game launched: 733082e's launcher tests built with clang-cl, 186 tests. The only failure is
+  `shader_audit_refuses_microcode_and_bad_lists`, the same separator failure as main (W4).
+- A reviewer-only probe test, added in a scratch copy and never in the branch, called `ScanOpticalDrives()` for real:
+  - Nothing mounted: no volumes, nothing to explain.
+  - Dan's .iso mounted read-only: `E:\`, label `XGD2DVD_NTSC`, 5,576,704 bytes, VIDEO_TS, no xex, `file_backed=1`,
+    backing file `D:\matt-hazard\iso\Eat Lead (USA, Europe).iso`, `kMountedImage`. Headline: "Your game file is open as
+    drive E:. That's fine." `IdentifyIso` on the backing file succeeded while it was mounted (7,835,492,352 bytes, root
+    stamp read).
+  - Afterwards the image was unmounted, its write time unchanged, and the scratch files removed. Elevated SSH session
+    only; I didn't repeat the author's normal-user run.
+
+**The fixes themselves**
+- **Mounted-image path.**
+  - `ReadMount` opens `\\.\E:` with no access rights and only asks the driver questions.
+  - Every failure leaves `file_backed=false` or no backing file. The worst case is the old "if the disc..." message, or
+    the mounted message with no button.
+  - A mounted image is still only a candidate with VIDEO_TS, 0 < size <= 1 GB and no `default.xex`. A mounted film or
+    installer, or anything big, stays `kNone` (tested).
+- **"Use this file".** It calls `model_.PickSource(backing_file)`, the same entry point the file dialog
+  (wizard_dialog.cpp:238) and drag-and-drop (:156) use.
+  - So it goes through `ProbeSource` and every image check a picked file gets. `PickSource` only acts on Welcome or
+    Resume.
+  - A non-game or wrong-game image is refused by the probe, as if it had been picked (see R1).
+  - The button is hidden when the search already found that same file.
+- **It can't block.** `DrawWelcome` draws the warning, the optional button, then "Find my game file...", the drop hint
+  and the rest as before. There's no early return and no state change unless the player clicks.
+- **W2.** "The disc ... is an Xbox 360 game disc" only for a label starting with `XGD` (any case); otherwise "If the disc
+  in drive E: is your Xbox 360 game disc, a PC can't read it."
+- **W3.** All three author claims check out:
+  - D13 is now killed (`iso_delete_for_good_only_answers_its_own_question`).
+  - I1: each size check alone survives, because they are equivalent; removing both is killed by the new truncated case.
+  - I4 survives, and I agree it's equivalent: an empty path fails the size read, and an empty stamp never equals a real
+    one. The new test pins the behaviour anyway.
+- **W6.** The delete section returns early off Windows, so it's never offered. Built clean on Linux.
+
+**Mutations of the new detector branch** (scratch copy, each restored, clean run after: no failures). 14 of 15 killed:
+- file_backed ignored; always mounted; the finder skips mounted; the finder reports the wrong kind; the finder drops the
+  backing file;
+- the mounted headline or the mounted detail removed;
+- mounted beats `default.xex`; mounted at any size;
+- the label always or never 360; `contains` instead of `starts_with`; case-sensitive; the XGD headline replaced by "if".
+
+Survived: the finder drops the label (R2). Also survived: the folder fsyncs removed, or their errors ignored (R3).
+
+**Findings**
+1. **R1 Low.** The mounted message ignores the label. Any small DVD-Video image the player has mounted (a home video, a
+   DVD single, another 360 game's .iso) gets "Your game file is open as drive E:. That's fine." and a "Use this file"
+   button for that image. Safe, since the probe refuses it like a picked file, but the claim is wrong. Suggestion:
+   certain wording only with an `XGD*` label, otherwise "If drive E: is your game file open...".
+2. **R2 Low (tests).** No test checks that `FindDiscToExplain` carries the label. Dropping it makes every real 360 disc
+   get only the "If..." headline. That is the safe direction, so it isn't harmful, but it's one `CHECK(found->label ==
+   ...)` in `disc_found_among_several_drives`.
+3. **R3 Nit.** The new folder fsync (off Windows) has no test.
+   - It's dead in practice: `FlushInstalledFiles` is only called before a delete, and W6 stops the delete being offered
+     off Windows.
+   - It syncs only each file's own folder, not the folders above it that the install created.
+   - Fine to leave as is. Not worth a test while the delete is Windows-only.
+4. **R4 Nit.** The "found that same file" test compares paths exactly. A different spelling of the same path (case,
+   `..`) shows two "Use this file" buttons for one file. Both work.
+
+**Not tested.** Installing from the .iso while it's mounted, with "delete" ticked. Windows will most likely refuse to
+recycle a mounted image. That lands in `kFailed` ("couldn't be deleted ... still there"), and the install is kept, so it
+isn't a risk.
