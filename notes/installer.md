@@ -1227,3 +1227,79 @@ boxes.
   and setting one aside per version, Cancel waiting for a commit, the re-check under the lock, the stamp written outside the token, Install
   on the UI thread, and a pending install surviving a target or choice change). All 16 are caught.
 - **Windows:** the `shader_`, `review_r1` and `wizard_` tests pass on Dan's PC (standalone launcher build, over SSH, no game run).
+
+### The wizard as an ordinary window, a 360 disc in the PC drive, honest progress, deleting the image (2026-12-10, branch fix/wizard-windowed)
+Dan watched the published playtest's first run: the wizard filled the screen, so there was nowhere to drop the `.iso`.
+
+**Why it filled the screen.** The wizard is not a window of its own. It is an ImGui dialog drawn in the game's SDL window, which the
+SDK opens borderless fullscreen by default (`ui.fullscreen = true`). The same goes for the update prompt and the "Preparing the
+graphics" dialog.
+
+**Windowed launcher screens (`ui/launcher_window.*`, `core/window_layout.*`).**
+- `LauncherWindow::Show` takes the window out of fullscreen through SDL (the launcher now links the same shared SDL3 the SDK's UI
+  driver uses). It sizes it to 1000x720 logical px, the size the screens are laid out for. That is scaled by the display (window
+  coordinates per logical pixel = display scale / pixel density), clamped to the work area including the frame, and centred.
+  `LauncherWindowRect` is the pure part and is unit-tested.
+- `Restore` runs once, just before `LaunchTitle`. It puts back the player's windowed rectangle (if they played windowed) and sets
+  fullscreen exactly as `ui.fullscreen` says. Invariant: after Restore the window is fullscreen iff `ui.fullscreen`, and nothing the
+  launcher changed is left in the player's settings.
+- A first start (no `install.toml`) opens windowed straight away, with no fullscreen flash. `Configure` sets `ui.fullscreen=false` at
+  the *title* layer, under the config file and command line. `Restore` resets it, the SDK's settings watch re-applies the real
+  value, and a title-layer value is never saved.
+- The settings layers were no use for the switch itself: a setting holds one value, so a runtime write would overwrite (and save
+  over) the player's choice, and `kLock` can't be undone.
+- Checked on Dan's PC:
+  - the window is 1000x720 at 452,136 on 1920x1080, as the unit test predicts;
+  - a real Explorer drag reaches the wizard (OLE drop, unchanged);
+  - "Find my game file" opens and closes the picker;
+  - Play hands over to 1920x1080 fullscreen;
+  - nothing is written to `eatlead.toml`.
+- Test-harness lesson: Dan's PC had an elevated console in the foreground, and Windows drops injected input from a normal-privilege
+  process while an elevated window is in front. The desk script must run elevated (`/rl HIGHEST`) and hidden
+  (`conhost --headless`), or its own terminal covers the game.
+
+**An Xbox 360 disc in the PC's own drive (`core/optical_disc.*`).**
+- A normal drive sees only the disc's ISO 9660 / DVD-Video placeholder ("play this on Xbox 360"), which ends before the game
+  partition (0xFD90000 on XGD2). Known placeholder sizes are about 7-390 MB.
+- Signature: an optical drive with media, a `VIDEO_TS` folder, a volume of at most 1 GB, and no `default.xex`. The volume label is
+  not used: no source documents it.
+- Scanned when the wizard opens for a first install, and again on `WM_DEVICECHANGE` volume arrival or removal (the game window is
+  subclassed). Never polled; an empty drive is skipped without spinning up.
+- Not verified against a real disc: Dan's PC has no optical drive. Synthetic layouts and the classifier are unit-tested and
+  mutation-tested.
+- A flashed drive that exposes the game's files (`default.xex` at the root) is not refused. It can be used through "My game is a
+  folder of files"; nothing extra was built for it.
+
+**Progress that never looks frozen, and honest time left (`core/progress_estimate.*`).**
+- The bar counts each file as 256 KB of work on top of its bytes (`WorkFraction`). Through the ~9,000 small sound files, bytes alone
+  barely move.
+- The page shows MB done of the total, "Copying sounds (Italian): file N of 11,265", and a time left (`TimeLeft`):
+  - nothing before 5 s;
+  - the rate over the last 30 s;
+  - the shown figure counts down and is replaced only when a new estimate differs by a fifth or 20 s;
+  - a stall holds the figure;
+  - clamped at 2 hours.
+- No page promises a duration any more. "About a minute" for checking a folder took 5 min 16 s on Dan's PC (game on the 7200 rpm
+  HDD).
+- The resume journal is flushed every 2 s or 256 MB, instead of every 50 files. On 9,000 x 30 KB files on the server SSD the median
+  went from about 2.9 s to about 2.5 s. A hard disk pays more per flush. What is verified is unchanged; a crash loses at most ~2 s of
+  journal, and those files are copied again.
+
+**Deleting the image after the install (`core/iso_cleanup.*`).**
+- (a) Nothing reads the `.iso` after a verified copy. The game, shader preparation, re-checks and updates use the installed files.
+  Resume uses it only for an unfinished copy. Only a reinstall or repair needs it, and the checkbox says so.
+- (b) It is offered unticked, only for a fresh copy from an image where every file matched in this run. Never for a folder, an image
+  the game plays from, a resumed copy, or accepted damage.
+- (c) Ticked, Play saves the install, re-checks the file (size, last-write time, root directory hash, all taken at probe time), then
+  moves it to the Recycle Bin.
+  - **Windows silently deletes for good anything bigger than the volume's bin `MaxCapacity`.** A 4 TB sparse dummy proved it on Dan's
+    PC, and a progress sink's `PreDeleteItem` did not catch it.
+  - So the wizard reads `BitBucket\Volume\{GUID}` `MaxCapacity`/`NukeOnDelete` first. Too big, unreadable settings, or not a fixed
+    drive all go to the wizard's own "Delete it for good?" question, with Keep as the big default button. The file is re-checked
+    again before that delete. `FOF_WANTNUKEWARNING` stays as a last line.
+- A failed delete only says so; the install stands.
+- Limit: a different file with the same size, last-write time and root directory is not told apart (that would mean re-reading
+  7 GB).
+
+**Windows test run:** 178 launcher tests; the only failures are `minisign_matches_the_real_tool` and
+`shader_audit_refuses_microcode_and_bad_lists`, which fail the same way on main (139 tests, 3 failing checks).
