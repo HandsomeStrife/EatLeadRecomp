@@ -1323,3 +1323,23 @@ graphics" dialog.
 - Checked on Dan's PC: `GetDriveTypeW` accepts the `\\?\Volume{GUID}\` path (the 1 MB dummy is recycled, and the 4 TB sparse dummy is
   refused and left in place). A cached ISO install took about 100 s; the bar kept moving through the sound files ("Copying sounds
   (Spanish): file 2,203 of 11,265", then 43% to 74%). A cold run like Dan's was not reproduced.
+
+**Review of #32 (notes/review-installer-wizard.md), fixed:**
+- **W1, a mounted .iso read as a 360 disc.** Double-clicking the .iso mounts it as a DVD drive with exactly the disc's video
+  partition. The scan now asks each optical drive's driver (`IOCTL_STORAGE_QUERY_PROPERTY`) and treats `BusTypeFileBackedVirtual`
+  as a mounted image. The headline becomes "Your game file is open as drive E:. That's fine." The backing file comes from
+  `GetStorageDependencyInformation`, and the wizard offers it with its own "Use this file" button.
+  - Found out on Dan's PC: the lookup only returns an entry with `GET_STORAGE_DEPENDENCY_FLAG_HOST_VOLUMES`, and the volume name
+    has no closing backslash, which `GetVolumePathNamesForVolumeNameW` needs.
+  - Dan's .iso mounted read-only (E:, `XGD2DVD_NTSC`, 5,576,704 bytes): classified as mounted and the backing file found, both
+    elevated and as a normal user. The image still opens for install while mounted. After unmounting, its write time was unchanged.
+- **W2:** the disc headline says "If the disc in drive E: is your Xbox 360 game disc..." unless the label starts with `XGD`.
+- **W3:** new tests for a stray `AnswerPermanentDelete(true)` (before Play, after recycling, after a failure), a truncated image
+  with its time put back, and identities with nothing recorded. `WhyNotSameIso` already compared size twice (the file, then the
+  opened image). Removing only one was equivalent; removing both is now caught.
+- **W6:** the delete isn't offered off Windows (only Windows' Recycle Bin is wired up). `FlushInstalledFiles` also fsyncs each
+  folder off Windows.
+- **Mutations** (all restored): mounted counted as a disc, the finder skipping mounted images, the mounted headline, the label
+  ignored, any label counted, mounted winning over `default.xex`, D13 and I1 (both size checks) are all caught. I4 (the
+  "nothing recorded" line) survives as equivalent: an empty path fails the "is it there" check, and an empty hash fails the hash
+  compare.
