@@ -584,7 +584,12 @@ void TestReport() {
   Check(menu.GetReportPhase() == ReportPhase::kSaving && menu.GetReportItem() == ReportItem::kClose,
         "saving: only Close");
   const uint32_t serial = menu.ReportSerial();
-  menu.Handle(Command::kAccept);  // A again while saving: no second save
+  for (Command command : {Command::kUp, Command::kDown, Command::kLeft, Command::kRight}) {
+    menu.Handle(command);
+    Check(menu.GetReportItem() == ReportItem::kClose, std::string("saving: ") + CommandName(command) + " stays on Close");
+  }
+  menu.Handle(Command::kUp);
+  Check(menu.Handle(Command::kAccept).kind != Effect::kSaveReport, "saving: no way to a second save");
   Check(menu.GetState() == State::kBrowse && menu.ReportSerial() == serial, "Close while saving, no second save");
   // That save finishes after its dialog closed: dropped, even into a newer dialog.
   OpenReport(menu);
