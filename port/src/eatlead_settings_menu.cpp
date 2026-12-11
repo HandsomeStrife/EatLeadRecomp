@@ -902,6 +902,11 @@ Lang Language() {
 
 void SetSaveSlot(int slot) { g_save_slot = slot; }
 
+void SetRollbackAvailable(bool available) {
+  std::lock_guard lock(g_mutex);
+  g_menu.SetRollbackAvailable(available);
+}
+
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input) {
   g_ui = &ui;
   g_input = &input;

@@ -29,6 +29,9 @@ bool RestartWithSameArgs(const rex::CLIArgList& args);
 /** Starts the background update check for the next start, when it's due and allowed. */
 void StartBackgroundCheck(const LauncherPaths& paths);
 
+/** Whether a previous version is kept to roll back to (CanRollback). */
+bool PreviousVersionKept(const LauncherPaths& paths);
+
 /** Marks a new version healthy once the title has run for a minute. Stop it at shutdown. */
 std::jthread StartHealthTimer(const LauncherPaths& paths);
 

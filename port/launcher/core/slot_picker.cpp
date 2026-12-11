@@ -45,6 +45,8 @@ void SlotPicker::Refresh() {
   for (size_t i = 0; i < slots_.size(); ++i) {
     if (slots_[i].number == selected) cursor_ = i;
   }
+  // The last slot deleted: Enter should play the one above it, not make a new slot.
+  if (selected != 0 && CursorOnNew() && !slots_.empty()) cursor_ = slots_.size() - 1;
 }
 
 void SlotPicker::SetMessage(PickerMessage message, std::string detail) {
@@ -241,7 +243,20 @@ void SlotPicker::Answer(bool yes) {
   if (!yes || !slot) return;
   const int number = slot->number;
   SlotMetadata updated = metadata_;
+  const std::vector<fs::path> paths = SlotDataToDelete(layout_, number);
   auto deleted = DeleteSlot(layout_, number, updated, trash_);
+  if (!deleted && deleted.error() == kTrashCancelled) {
+    // The player's own No to Windows' question. Windows may have recycled part of slot 1 first.
+    const bool all_kept = std::all_of(paths.begin(), paths.end(), [](const fs::path& path) {
+      std::error_code ec;
+      return fs::symlink_status(path, ec).type() != fs::file_type::not_found;
+    });
+    SetMessage(all_kept ? PickerMessage::kDeleteCancelled : PickerMessage::kDeleteStopped);
+    log_.push_back(std::format("slot {} not deleted: the player cancelled{}", number,
+                               all_kept ? "" : " (part of it is already in the Recycle Bin)"));
+    Refresh();
+    return;
+  }
   if (!deleted) {
     SetMessage(PickerMessage::kDeleteFailed, deleted.error());
     log_.push_back(std::format("slot {} not deleted: {}", number, deleted.error()));

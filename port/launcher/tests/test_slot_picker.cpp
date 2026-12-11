@@ -96,6 +96,71 @@ TEST(picker_delete_needs_an_explicit_yes) {
   CHECK(fs::exists(f.layout.Root(1) / kSave));
 }
 
+TEST(picker_delete_keeps_a_slot_selected) {
+  // Deleting the last slot: Enter then plays the slot above, it doesn't make a new one (wincheck 2026-12-11).
+  Fixture f("picker_delete_cursor", 2);
+  SlotPicker picker = f.Picker(3);
+  picker.Handle(PickerInput::kDelete);
+  picker.Answer(true);
+  CHECK(picker.Slots().size() == 2 && !picker.CursorOnNew());
+  CHECK(picker.Selected() && picker.Selected()->number == 2);
+  picker.Handle(PickerInput::kAccept);
+  CHECK(picker.Chosen() == 2 && picker.Slots().size() == 2);
+  // A slot in the middle: the one below it.
+  Fixture g("picker_delete_cursor_mid", 2);
+  SlotPicker middle = g.Picker(2);
+  middle.Handle(PickerInput::kDelete);
+  middle.Answer(true);
+  CHECK(middle.Selected() && middle.Selected()->number == 3);
+  // "New save slot" chosen on purpose stays chosen when the list is read again.
+  middle.SetCursor(99);
+  middle.Refresh();
+  CHECK(middle.CursorOnNew());
+}
+
+TEST(picker_delete_cancelled_in_windows_question) {
+  // Windows can't recycle it and asks "delete permanently?"; the player says No.
+  Fixture f("picker_delete_cancel", 1);
+  SlotMetadata metadata;
+  metadata.names[2] = "Hard run";
+  SlotPicker picker(f.layout, 2, metadata,
+                    [](const std::vector<fs::path>&, const fs::path&) -> std::expected<void, std::string> {
+                      return std::unexpected(std::string(kTrashCancelled));
+                    });
+  picker.Handle(PickerInput::kDelete);
+  picker.Answer(true);
+  CHECK(picker.Message() == PickerMessage::kDeleteCancelled && picker.Detail().empty());
+  CHECK(picker.Screen() == PickerScreen::kList && picker.Slots().size() == 2);
+  CHECK(picker.Selected() && picker.Selected()->number == 2 && picker.Selected()->name == "Hard run");
+  CHECK(picker.Metadata().names.at(2) == "Hard run" && fs::exists(f.layout.Root(2) / kSave));
+  CHECK(!picker.TakeLog().empty());
+  // A real failure is still one.
+  SlotPicker failing(f.layout, 2, metadata,
+                     [](const std::vector<fs::path>&, const fs::path&) -> std::expected<void, std::string> {
+                       return std::unexpected(std::string("Windows couldn't move it to the Recycle Bin (error 0x7c)"));
+                     });
+  failing.Handle(PickerInput::kDelete);
+  failing.Answer(true);
+  CHECK(failing.Message() == PickerMessage::kDeleteFailed);
+}
+
+TEST(picker_delete_cancelled_after_part_was_recycled) {
+  // Slot 1 is several folders: Windows may recycle the first before asking about a later one.
+  Fixture f("picker_delete_partly", 1);
+  test::WriteBytes(f.layout.Root(1) / "save-backups/1/x", {1});
+  SlotPicker picker(f.layout, 1, {},
+                    [](const std::vector<fs::path>& paths, const fs::path& deleted) -> std::expected<void, std::string> {
+                      CHECK(paths.size() == 2);
+                      auto moved = MoveToTrash({paths.front()}, deleted);
+                      if (!moved) return moved;
+                      return std::unexpected(std::string(kTrashCancelled));
+                    });
+  picker.Handle(PickerInput::kDelete);
+  picker.Answer(true);
+  CHECK(picker.Message() == PickerMessage::kDeleteStopped);
+  CHECK(fs::exists(f.layout.Root(1) / "save-backups/1/x") && !fs::exists(f.layout.Root(1) / kSave));
+}
+
 TEST(picker_slot_taken_after_choosing_goes_back_to_the_list) {
   // Chosen while free, then another copy locked it first: the launcher reopens the picker, which
   // says why, instead of the program closing with only a log line.

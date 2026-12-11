@@ -383,6 +383,17 @@ void TestRestart() {
   menu2.Handle(Command::kAccept);
   Check(updater.Get("updater.rollback_on_next_start") == "false", "A again unschedules it");
 
+  // No previous version kept (a Setup install): no Rollback row, unless one is already scheduled.
+  FakeBackend fresh;
+  Menu menu4(fresh, Rows());
+  menu4.Open();
+  menu4.SetPage(Page::kUpdates);
+  Check(GoTo(menu4, "row.rollback"), "rollback row shown while unknown");
+  menu4.SetRollbackAvailable(false);
+  Check(!GoTo(menu4, "row.rollback") && GoTo(menu4, "row.verify"), "no previous version: row hidden");
+  fresh.Set("updater.rollback_on_next_start", "true");
+  Check(GoTo(menu4, "row.rollback"), "a scheduled rollback can still be taken back");
+
   // Resume on launch: registered restart-required (the SDK marks it pending), but its row is
   // Next start, so it is not counted and X does not restart for it (review SW1).
   FakeBackend resume;

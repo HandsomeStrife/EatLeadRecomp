@@ -22,7 +22,13 @@ enum class PickerInput { kUp, kDown, kLeft, kRight, kAccept, kBack, kRename, kDe
 enum class PickerScreen { kList, kRename, kConfirmDelete };
 
 /** What the picker tells the player after an action; the dialog has the text. */
-enum class PickerMessage { kNone, kInUse, kCreateFailed, kTooMany, kDeleteFailed, kRenameFailed, kDeleted };
+/**
+ * kDeleteCancelled: the player said No to Windows' own "delete permanently?" and everything is still
+ * there. kDeleteStopped: the same No, but part of the slot had already gone to the Recycle Bin.
+ */
+enum class PickerMessage {
+  kNone, kInUse, kCreateFailed, kTooMany, kDeleteFailed, kRenameFailed, kDeleted, kDeleteCancelled, kDeleteStopped
+};
 
 /** The end of the UTF-8 character starting at at: the pad edits whole characters, never bytes. */
 size_t CharEnd(const std::string& text, size_t at);
@@ -44,7 +50,7 @@ class SlotPicker {
 
   SlotPicker(SlotLayout layout, int current, SlotMetadata metadata, TrashFunction trash);
 
-  /** Reads the slots again (folders, saves, locks). */
+  /** Reads the slots again (folders, saves, locks). When the selected slot is gone, a slot stays selected, not "New". */
   void Refresh();
   void Handle(PickerInput input);
 
