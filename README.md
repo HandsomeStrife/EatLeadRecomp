@@ -39,11 +39,12 @@ saves, updates and fixing problems.**
 - When a new version is out, the game offers to update itself when you start it. Click **Update**. Your saves and settings are kept.
 
 **Report a problem**
-- The **Report a problem** link is at the bottom of the setup window (the screens that set up the game). There isn't one inside the game yet.
-- If the problem happened in the game: open **Options**, **PC Settings**, the **Updates** page, and choose **Open the install wizard**. Start the
-  game again, click **Report a problem** at the bottom, then **Quit**. The game starts as normal next time.
-- It saves `EatLead-problem-report-<date>-<time>.zip` on your Desktop: a description of your PC, your PC Settings and the three newest logs. Your name,
-  user name and PC name are removed. It doesn't send anything by itself.
+- The **Report a problem** link is at the bottom of the setup window (the screens that set up the game). There isn't one inside the game yet; an in-game button is coming in the next playtest.
+- If the problem happened in the game: open **Options**, **PC Settings**, the **Updates** page, and choose **Open the install wizard**. Quit the
+  game, then start it again, click **Report a problem** at the bottom, then **Quit**. The game starts as normal next time.
+- It saves `EatLead-problem-report-<date>-<time>.zip` on your Desktop: a description of your PC, your PC Settings, where your game files are and the
+  three newest logs. Your Windows user name and your PC's name are removed. Other folder names, like where your game file is, are left in. It doesn't
+  send anything by itself.
 - Send that zip, with a few words about what happened, to whoever invited you to the playtest, or attach it to a
   [GitHub issue](https://github.com/HandsomeStrife/EatLeadRecomp/issues). More in the wiki: [Reporting a problem](https://github.com/HandsomeStrife/EatLeadRecomp/wiki/Reporting-a-problem).
 
@@ -55,7 +56,7 @@ saves, updates and fixing problems.**
 **Keys and tools**
 - You don't need these to play. They help when you report a problem.
 - **F3** shows the frame rate. **F4** opens the engine's full settings list (use **PC Settings** in the game's Options instead, unless we ask).
-  **F7** lists achievements. **`** (the key under Esc) opens a console with the game's log.
+  **F7** lists achievements. **`` ` ``** (the key under Esc) opens a console with the game's log.
 - Off unless switched on (we'll tell you how if we need them): **F10** marks the log when aiming goes wrong (`eatlead_kbm.debug_log`),
   and **F8** / **F9** nudge the camera (`eatlead_kbm.debug_keys`).
 - Details: [Keys and tools](https://github.com/HandsomeStrife/EatLeadRecomp/wiki/Keys-and-tools) in the wiki.
@@ -82,7 +83,7 @@ saves, updates and fixing problems.**
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | ✅ Done (switch it on in PC Settings) |
-| **Save slots** | Keep several playthroughs side by side, so you can start a new game without losing your current one | ✅ Done, waiting for a Windows check (**Switch save** in PC Settings; see PLAYTEST.md) |
+| **Save slots** | Keep several playthroughs side by side, so you can start a new game without losing your current one | ✅ Done, waiting for a Windows check (next playtest: **Switch save** in PC Settings; see PLAYTEST.md) |
 | **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | ✅ Done (the shader lists ship with the release) |
 | **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (in PC Settings) |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |
