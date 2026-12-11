@@ -106,6 +106,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::SetGraphics(&GetGraphics());
     eatlead::cutscenes::OnInit(GetUI());
     eatlead::load_waits::Install();
+    eatlead::script_rate::Install();
     eatlead::focus::Install(GetUI());
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
     eatlead::resume::Init(GetInput());

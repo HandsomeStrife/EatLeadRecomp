@@ -293,39 +293,72 @@ Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
   `Games/0000000100000001.gam` (the first gcConstant reference to it, at file offset 0xD93847, carries the name and the
   value 30.0 at 0xD938B4). At 60 fps a script runs every update, so each "N seconds" countdown built with it
   ends after N/2 seconds.
-- **Who uses it.** There are 25 references in the `.gam` (offset, the nearest script names):
-  - **Boss fights:** `UI_Boss_HitTracker_Fill` / `Group_FPrompt` (0x25C3643), the boss melee UI's hit tracker meter.
-  - **Slow motion:** `MGR_GameTime` (0x24831BF, 0x2484B33, 0x2485D07), the manager behind the script call
-    `GAME_SetTimeScale(scale, duration, ease in, ease out)`. Its own comment: "Calc num ease-in/out steps (update
-    frames) ... Normally, this would just use a StateTimer, instead of a frame counter". So the duration and the
-    ease of every scripted slow motion halve at 60 (from the script, not measured). The melee script has
-    "death slow mo!" next to its call.
-  - Health regen (`CalcHealthRegenPerTick`, 0xFB819F), the HUD hit arc and heartbeat (0xD93847, 0xD93A5F),
-    `UpgradeTimeLimit` (0xFC3CC3), cover lean and move delays (0x1D4227B to 0x1DBA8A7, including
-    `Cover_EdgeArriveLeanDelay_frames`), an explosive's fuse (0x1F4CAE7), `FX_ModMaterialVar` material fades
-    (0xEC10A3), music fades (`MGR_MusicFade`, seen at runtime), camera reorient (0x250421F, 0x25048B7,
-    0x2504D1B), aim assist and the camera ramp (0x2524983, 0x2524C5B, 0x2527DFF), gathering/moving (0xEAB103).
-  - These uses come from the script names next to each reference. Only the material fade was measured (below); the
-    boss meter, slow motion and the rest are read from the data, not seen running.
+- **Who uses it, and which way.** There are 26 references in the game's data: 25 in the `.gam` and one in each
+  level map (`Maps/*.map`, the level's copy of `MGR_MusicFade`; no other data file has one). They use the constant
+  two opposite ways (notes/review-qte-speed.md has the decoded expressions; owner paths below are the runtime ones,
+  from the census):
+  - **Seconds to updates (16): need the real rate.** "N seconds" = `N * UPS` updates, or a step per update =
+    `amount / UPS`. At 60 fps with the disc's 30 they run out in half the time.
+    - **Boss fights:** `DG_BossMelee.Main.Group_FPrompt` `x * UPS` (0x25C3643), the boss melee UI's hit tracker meter.
+    - **Slow motion:** `MGR_GameTime.EaseIn`, `.Running`, `.EaseOut` `x * UPS` (0x24831BF, 0x2484B33, 0x2485D07), the
+      manager behind `GAME_SetTimeScale(scale, duration, ease in, ease out)`. Its own comment: "Calc num ease-in/out
+      steps (update frames) ... Normally, this would just use a StateTimer, instead of a frame counter". The melee
+      script has "death slow mo!" next to its call.
+    - The HUD hit arc and heartbeat (`CalcHeartbeatOpacity`, two `60 * UPS`, 0xD93847, 0xD93A5F), health regen
+      (`CHAR__Base.CalcHealthRegenPerTick` `(/) / UPS`, 0xFB819F), the upgrade meter (`CHAR__Base`
+      `UpgradeTimeLimit * UPS`, 0xFC3CC3), an explosive's fuse (`OBJ__Base.CountdownToFading`, `int(UPS)`,
+      0x1F4CAE7), material fades (`FX_ModMaterialVar` `x / UPS`, 0xEC10A3), the code orb (`FX_CodeOrb.Moving`
+      `20 / UPS`, 0xEAB103), music fades (`MGR_MusicFade.Ready` `x * UPS`, each level map), camera reorient
+      (`MGR_Camera.Reorient` `x * UPS` and `x / UPS`, 0x250421F, 0x25048B7; the second cancels out) and aim assist
+      rates (`MGR_Camera.UpdateAimAssist` `x / UPS` and `(x * y) / UPS`, 0x2524983, 0x2524C5B).
+  - **Frames to seconds (10): must keep 30.** An authored 30 Hz frame count `/ UPS` gives seconds, for a state
+    timer or time-in-state that already runs on game time, so they were right at 60 fps without any fix and
+    halve with the real rate:
+    - Cover (`CHAR_Biped`): `CoverIdle` `4 / UPS`, `CoverLeanStart` `6 / UPS` ("TODO: this should be a key event on
+      the anim!"), `CoverLeanIdle` `5 / UPS` ("blend must complete before allowing a lean stop"), `CoverAtEdge`
+      `4 / UPS`, `0 / UPS` and `Cover_EdgeArriveLeanDelay_frames / UPS` (the "10-frame delay"), `CoverMove2m`
+      `6 / UPS` ("start timer to begin move") and `19 / UPS` ("start lerp"); 0x1D4227B to 0x1DBA8A7.
+    - Aim assist: `MGR_Camera.UpdateAimAssist` `timeInState == 6 / UPS` ("don't do aim assist if player has been
+      deadstick longer than the run / walk -> idle blend time", 0x2527DFF). With 60 this would also compare a float
+      the console never compared (review R2).
+    - Camera: `MGR_Camera.Reorient` `stateTimer = (frames + 3) / UPS` (0x2504D1B): the 3-frame pad.
 - **How it is read.** gcConstant (class id 0x9E, vtable 0x8200C478) holds a handle at +8. Its Evaluate (slot 13,
   0x82190F68, no `.pdata` entry) looks the handle up in the object table 0x82420300 (checks the object's +0x44)
   and returns the definition's f32 at +0x58. The definition is a named object: name inline at +0x08, a 64-bit name
   hash at +0x30 (`66aa275a2a4b4b36` for this one, the same bytes as in the `.gam` reference).
+- **Expression nodes** (from their factories, registered with `sub_8209A6D8(.., class id, .., factory)`): every
+  script node has its vtable at +0 and its owner (parent node) at +4. Binary op (class 0x6F, factory 0x821BC910,
+  20 bytes, vtable 0x8200C2A8): operator at +0x08 (0/1 and/or, 2-7 `== != < <= > >=`, 8 `+`, 9 `-`, 0xA `*`,
+  0xB `/`, 0xC min, 0xD max), at +0x0C a pointer to its two operand pointers (length at -4), +0x10 points back at
+  the node. Float literal (class 0x72, factory 0x821749A8, 12 bytes, vtable 0x82009FE8): f32 at +0x08. gcConstant's
+  factory is 0x821BCE90.
 
-### Fix (`port/src/eatlead_script_rate.cpp`)
-- `REX_HOOK_RAW(sub_82190F68)`: after the original, if the definition's name is `UPDATES_PER_SEC`, return
-  600 / ticks-per-frame: 60 at 60 fps, 30 at 30 fps (retail unchanged), and the right value for any other rate the
-  port might add (120 gives 120). The game data is not touched.
+### Fix (`port/src/eatlead_script_rate.cpp`, allow-list in `eatlead_script_rate_logic.h`)
+- `REX_HOOK_RAW(sub_82190F68)`: after the original, if the definition's name is `UPDATES_PER_SEC`, identify the
+  reference: its **owner path** (the named script objects above it, e.g. `MGR_GameTime.Running`) and its
+  **expression** (the binary op it is an operand of, with the other operand: a literal's value, a constant's name,
+  `(op)` for a nested op, `x` otherwise: `6 / UPS`, `x * UPS`, `(+) / UPS`; `f(UPS)` under anything else). Only a
+  reference on the allow-list (`kAllowList`: owner = the last components of its path, and its expression; 15
+  entries for the 16 seconds-to-updates references) gets 600 / ticks-per-frame: 60 at 60 fps, 30 at 30 fps (retail
+  unchanged). **Anything else keeps the disc's value**: the 10 frames-to-seconds uses, and any reference the list
+  doesn't know (fail-safe). The game data is not touched. The identity is cached per reference object, dropped at
+  each map load and whenever the object's owner or handle changes.
 - `eatlead_debug.script_rate_fix` (default on, debug only) turns it off for A/B and for the test's control run.
-- `eatlead_debug.log_script_rate` logs the value the scripts get, each script that reads it (its owner path, e.g.
-  `MGR_GameTime.Running`), how often per second, and every time scale change (`SetTimeScale` 0x82167DC8).
+- `eatlead_debug.log_script_rate` logs the value each reference gets and why (`<path> [<expression>] reads
+  UPDATES_PER_SEC = 60 (disc 30; real rate: ...)` or `keeps the disc's value: not on the allow-list`), its first 240
+  reads with frame and game time, how often per second, and every time scale change (`SetTimeScale` 0x82167DC8).
   **Run a boss fight with it on** to see what the QTE reads and which slow-motion scales it sets.
+- `eatlead_debug.script_rate_census` (debug only) scans guest memory at the first read and the first after each map
+  change, and logs every reference with its path, expression and the value it gets, then a count (`census in
+  <map>: 25 references, 15 on the allow-list, 10 keep 30`; 26 and 16 in a level). It takes about 0.1 s.
+  This is how the allow-list's paths were taken, and how the headless suite checks references no route reaches.
 
-### Measured (Linux headless, `script_rate_suite.sh`, 2026-12-11)
-A script countdown of N seconds lasts N * UPDATES_PER_SEC updates; the engine's animations follow game time
-(ticks). In level 1's opening cutscene a material fade (`FX_ModMaterialVar`) reads the constant once per update, and
-`log_script_rate` logs each read with the game time. The suite takes script seconds (updates / UPDATES_PER_SEC) per
-second of game time over the fade: 1.0 means script countdowns keep pace with the animations, as on the console.
+### Measured (Linux headless, `script_rate_suite.sh`, 2026-12-11, first version: every reference got the rate)
+In level 1's opening cutscene a material fade (`FX_ModMaterialVar`) reads the constant once per update, and
+`log_script_rate` logs each read with the game time. The suite reports updates / UPDATES_PER_SEC per second of game
+time over the fade. Updates per game second is the frame rate, so this is fps / the value given (review R3): 1.0 says
+the script gets the real rate, which the value check already shows. It is a wiring check; it does not time a
+countdown, and cannot see the frames-to-seconds uses (the suite's census checks do, below).
 
 | Run | fps | UPDATES_PER_SEC the script gets | fade updates | game time | wall time | script s per game s |
 |-|-|-|-|-|-|-|
@@ -343,6 +376,26 @@ second of game time over the fade: 1.0 means script countdowns keep pace with th
   `01_JapaneseRestaurant1.MGR_MusicFade.Ready` (once: a music fade) read the constant. Nothing set a time scale other
   than 1.0.
 - The camera turn with the right stick held is the same with the fix on or off (it does not read the constant).
+
+### Allow-list, measured on Windows (2026-12-11, D3D12, `--eatlead.pause_on_focus_loss=false`)
+Runs with `log_script_rate` and `script_rate_census` on, driven by an autoplay route: new game, level 1's cutscene
+skipped, both tutorials closed, then walking and pressing A until the player is in cover (the third try worked in
+every run: the crates on the left of the first alley), LT twice (lean out), stick left/right.
+- **Census** (fixed build, 60 and 30 fps): at boot `25 references, 15 on the allow-list, 10 keep 30`, in level 1
+  `26 references, 16 on the allow-list, 10 keep 30`, each one where the table in "Cause" puts it, every expression
+  read (no `?`). The allow-list's owner paths were copied from this census: the first build had guessed some from the
+  data (`Group_Damage`, `UpgradeTimeLimit`, `Reorient`) and kept those references at 30, which the census shows and
+  the suite's count check catches.
+- **What gameplay reads** at 60 fps, fixed build: `MGR_GameTime.Running` 60, `FX_ModMaterialVar` 60 (58 updates in
+  967 ms of game time at 60, 28 in 933 ms at 30: 1.00, as on Linux), `MGR_MusicFade.Ready` 60, and in cover
+  `CHAR_Biped.CoverAtEdge` `4 / UPS` (every update while at the edge), `Cover_EdgeArriveLeanDelay_frames / UPS`,
+  `CoverLeanStart` `6 / UPS` and `CoverLeanIdle` `5 / UPS`: **all four 30**. The original PR build (500d0d8) gave
+  them 60. Aim assist, camera reorient, cover moves and the boss meter were not reached (no enemies in that alley).
+- **Lean timing** (game ticks from the `CoverLeanStart` read to the `CoverLeanIdle` read, two leans each): fixed 60 fps
+  210 and 210, fixed 30 fps 200 and 200, PR at 60 fps 210 and 210. So with LT held 2 s the lean-out takes the same
+  0.35 s in all three: the halved delays (0.2 to 0.1 s for `CoverLeanStart`) gate something this route doesn't
+  time, such as how soon a lean may stop ("blend must complete before allowing a lean stop") or a quick tap. Not
+  seen by eye: nobody watched these runs. A controller test of quick lean taps and edge arrivals is still worth doing.
 
 ### Not fixed (reported)
 1. **Slow-motion rounding.** `SetTimeScale` does `scaled = round(ticks/frame * s)`. At 60 fps a scale is rounded to
