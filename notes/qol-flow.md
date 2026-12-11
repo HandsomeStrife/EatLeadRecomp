@@ -593,3 +593,10 @@ auto-skip does not touch them (the story movie Intro.wmv still skips with A or S
   directly (the game's own minimum kept). If that START opens the menu after all, the request is dropped and Y is the way.
 - A START within 1 s of the game unpausing proves nothing (the game ignores START then; a survey with START every 2.5 s found
   that false positive in 9 of 24 cinematics). The first START alone never skips.
+- Which cutscenes refuse START: none found that refuse it throughout. Two headless surveys played 24 + 4 cinematics from
+  every level in place of level 1's opening (`debug_play_instead`) and pressed START during each one. Every refusal seen was
+  in a fade (the script's `PauseDisabled`) or just after an unpause; a later START paused. `MarineDrop_03`, `Lvl7_LD_Sting_P2_Start`,
+  `L4_LD_TC_Darling` and `Lvl7_LD_Open01` paused on START; `Elevator_WallyFight` and `ElevatorTransition_Top` have the retail
+  START skip (manager +0xC4). So the playtest report most likely comes from START pressed in a fade, or a cinematic that only
+  plays in its own map with a state the survey can't set. The machine covers both cases the same way: when the game ignores
+  START, the prompt says so and START skips. Confirming which cutscene the report was about needs the PC.
