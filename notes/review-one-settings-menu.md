@@ -1,6 +1,6 @@
 # Review: PR #43, one settings menu (feat/one-settings-menu 469ea8b, 2026-12-11)
 
-Independent review. Read-only on the branch; worktree `/srv/apps/matt-hazard-wt/rv-onemenu`. Linux headless only (Dan's PC
+Independent review. Read-only on the branch; worktree on `<server>`. Linux headless only (Dan's PC
 not used). Every game run was taken one at a time under `flock /tmp/eatlead-game.lock` (the server was overloaded);
 builds at -j2.
 
