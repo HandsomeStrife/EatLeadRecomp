@@ -2,6 +2,8 @@
 
 #include "open_url.h"
 
+#include <system_error>
+
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -30,6 +32,25 @@ bool OpenUrl(const std::string& url) {
   pid_t pid = 0;
   if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) != 0) return false;
   // xdg-open returns quickly after handing over to the browser.
+  int status = 0;
+  waitpid(pid, &status, 0);
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
+
+bool OpenFolder(const std::filesystem::path& folder) {
+  // A folder only: the shell runs a program it is handed, and opens a document in its app.
+  std::error_code ec;
+  if (std::filesystem::symlink_status(folder, ec).type() != std::filesystem::file_type::directory) return false;
+#ifdef _WIN32
+  const auto result = reinterpret_cast<INT_PTR>(
+      ShellExecuteW(nullptr, L"explore", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  return result > 32;
+#else
+  const std::string path = folder.string();
+  char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+  pid_t pid = 0;
+  if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) != 0) return false;
   int status = 0;
   waitpid(pid, &status, 0);
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;

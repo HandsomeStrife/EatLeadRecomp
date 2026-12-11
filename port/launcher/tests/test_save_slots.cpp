@@ -477,6 +477,116 @@ TEST(slots_backups_fill_a_gap_without_dropping_one) {
   CHECK(!fs::exists(backups / "4"));
 }
 
+/** Every kept copy in before-damage, oldest first. */
+std::vector<fs::path> KeptCopiesIn(const fs::path& root) {
+  std::vector<fs::path> copies;
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(BeforeDamageFolder(root), ec)) {
+    if (entry.is_directory()) copies.push_back(entry.path());
+  }
+  std::sort(copies.begin(), copies.end());
+  return copies;
+}
+
+TEST(slots_damage_keeps_the_last_good_save_out_of_the_rotation) {
+  const SlotLayout layout = LayoutIn("slots_before_damage");
+  const fs::path root = layout.Root(1);
+  const fs::path backups = root / "save-backups";
+  const fs::path save = root / kProfileFolder / "Save1.sav";
+  const fs::path in_copy = fs::path(kProfileFolder) / "Save1.sav";
+  WriteGameFolder(root, FakeSave(kLevel4, 1));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  CHECK(!DamageNoticeDue(root));  // nothing kept, nothing to say
+
+  // The save goes bad: backup 1 is copied where the rotation never goes, whole (profile and header too).
+  test::WriteBytes(save, test::Pattern(1000, 9));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  const KeepResult kept = KeepCopyBeforeDamage(root);
+  CHECK(kept.outcome == KeepOutcome::kKept);
+  CHECK(kept.folder.parent_path() == BeforeDamageFolder(root));
+  CHECK(test::ReadBytes(kept.folder / in_copy) == FakeSave(kLevel4, 1));
+  CHECK(fs::exists(kept.folder / kProfileFolder / "Profile1"));
+  CHECK(fs::exists(kept.folder / "B13EBABEBABEBABE/445007EB/Headers/00000001/Eat Lead.header"));
+  CHECK(GameSaveFolders(root).size() == 1);  // not a profile the game would read
+
+  // The player is told until they dismiss it, then not again for that copy.
+  CHECK(DamageNoticeDue(root) == kept.folder);
+  CHECK(DamageNoticeDue(root) == kept.folder);
+  CHECK(DismissDamageNotice(root, kept.folder).has_value());
+  CHECK(!DamageNoticeDue(root));
+
+  // Still damaged at the next starts (or wrongly thought so): no second copy, no notice again.
+  for (int start = 0; start < 3; ++start) {
+    CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+    const KeepResult again = KeepCopyBeforeDamage(root);
+    CHECK(again.outcome == KeepOutcome::kAlreadyKept);
+    CHECK(again.folder == kept.folder);
+    CHECK(!DamageNoticeDue(root));
+  }
+  CHECK(KeptCopiesIn(root).size() == 1);
+
+  // The player starts over and saves for many starts: the rotation pushes the old run out of 1 to 3,
+  // never out of before-damage.
+  for (uint32_t seed = 2; seed <= 7; ++seed) {
+    test::WriteBytes(save, FakeSave(kLevel1, seed));
+    CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  }
+  CHECK(test::ReadBytes(backups / "3" / in_copy) == FakeSave(kLevel1, 5));
+  CHECK(test::ReadBytes(kept.folder / in_copy) == FakeSave(kLevel4, 1));
+  CHECK(!DamageNoticeDue(root));
+
+  // The new run goes bad too: its last good save is kept beside the first copy, never over it.
+  test::WriteBytes(save, std::vector<uint8_t>(kSaveFileSize, 0));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  const KeepResult second = KeepCopyBeforeDamage(root);
+  CHECK(second.outcome == KeepOutcome::kKept);
+  CHECK(second.folder != kept.folder);
+  CHECK(test::ReadBytes(second.folder / in_copy) == FakeSave(kLevel1, 7));
+  CHECK(test::ReadBytes(kept.folder / in_copy) == FakeSave(kLevel4, 1));
+  CHECK(KeptCopiesIn(root).size() == 2);
+  // A new copy: the notice is back, for the new one.
+  CHECK(DamageNoticeDue(root) == second.folder);
+}
+
+TEST(slots_damage_copy_is_only_ever_a_good_save) {
+  const SlotLayout layout = LayoutIn("slots_before_damage_good");
+  const fs::path root = layout.Root(1);
+  const fs::path backups = root / "save-backups";
+  const fs::path save = root / kProfileFolder / "Save1.sav";
+  const fs::path in_copy = fs::path(kProfileFolder) / "Save1.sav";
+  // Damaged with no backup at all (the first start after the update): nothing to keep, nothing to say.
+  WriteGameFolder(root, test::Pattern(1000, 9));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  CHECK(KeepCopyBeforeDamage(root).outcome == KeepOutcome::kNoGoodBackup);
+  CHECK(!fs::exists(BeforeDamageFolder(root)));
+  CHECK(!DamageNoticeDue(root));
+
+  // Backup 1 is garbage (backed up before the damage check existed), backup 2 is good: 2 is kept.
+  WriteGameFolder(backups / "2", FakeSave(kLevel4, 2));
+  WriteGameFolder(backups / "1", test::Pattern(kSaveFileSize, 3));
+  const KeepResult kept = KeepCopyBeforeDamage(root);
+  CHECK(kept.outcome == KeepOutcome::kKept);
+  CHECK(test::ReadBytes(kept.folder / in_copy) == FakeSave(kLevel4, 2));
+  // The backups themselves are only read.
+  CHECK(test::ReadBytes(backups / "1" / in_copy) == test::Pattern(kSaveFileSize, 3));
+  CHECK(test::ReadBytes(backups / "2" / in_copy) == FakeSave(kLevel4, 2));
+
+  // A copy cut short by a crash is cleared next time, and is never offered to the player.
+  CHECK(DismissDamageNotice(root, kept.folder).has_value());
+  test::WriteBytes(BeforeDamageFolder(root) / "20991231-235959.partial" / "x.bin", test::Pattern(5, 1));
+  CHECK(!DamageNoticeDue(root));
+  fs::remove_all(backups / "2");
+  WriteGameFolder(backups / "1", FakeSave(kLevel1, 4));
+  const KeepResult next = KeepCopyBeforeDamage(root);
+  CHECK(next.outcome == KeepOutcome::kKept);
+  CHECK(!fs::exists(BeforeDamageFolder(root) / "20991231-235959.partial"));
+  CHECK(KeptCopiesIn(root).size() == 2);
+  CHECK(DamageNoticeDue(root) == next.folder);
+  // A notice-seen file naming something else doesn't hide the newest copy.
+  test::WriteBytes(BeforeDamageFolder(root) / "notice-seen.txt", std::vector<uint8_t>{'x', '\n'});
+  CHECK(DamageNoticeDue(root) == next.folder);
+}
+
 TEST(slots_uninstall_game_files_leave_every_slot) {
   // The uninstaller's "delete the game files" removes only what the wizard copied, even with the
   // game installed inside the config folder, right next to the slots.

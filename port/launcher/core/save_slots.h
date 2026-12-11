@@ -198,4 +198,38 @@ struct BackupResult {
  */
 BackupResult RotateSaveBackups(const fs::path& root);
 
+/**
+ * <root>\save-backups\before-damage: copies of the last good save, kept when the save goes bad. The
+ * rotation never touches it, and nothing here removes or replaces a kept copy: once the damaged save
+ * is played over, it may be the only copy of that playthrough left.
+ */
+fs::path BeforeDamageFolder(const fs::path& root);
+
+enum class KeepOutcome {
+  kKept,          ///< A new copy in before-damage\<date>.
+  kAlreadyKept,   ///< That same save is already kept (the save is still damaged, or went bad again).
+  kNoGoodBackup,  ///< No backup is a good save: nothing to keep.
+  kFailed,
+};
+
+struct KeepResult {
+  KeepOutcome outcome = KeepOutcome::kNoGoodBackup;
+  fs::path folder;  ///< The kept copy, for kKept and kAlreadyKept.
+  std::string detail;
+};
+
+/**
+ * When RotateSaveBackups finds the save damaged: copies the newest backup that is a good save to
+ * before-damage\<date>, unless an identical copy is already kept. Only reads the backups.
+ */
+KeepResult KeepCopyBeforeDamage(const fs::path& root);
+
+/**
+ * The newest kept copy, when the player hasn't yet dismissed the notice about it. A save that stays
+ * damaged makes no new copy, so the notice shows again only for a new one.
+ */
+std::optional<fs::path> DamageNoticeDue(const fs::path& root);
+/** Remembers that the player has seen the notice for this copy (before-damage\notice-seen.txt). */
+std::expected<void, std::string> DismissDamageNotice(const fs::path& root, const fs::path& copy);
+
 }  // namespace eatlead::launcher

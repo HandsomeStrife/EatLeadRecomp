@@ -22,6 +22,7 @@
 #include "core/shader_prep_job.h"
 #include "core/slot_picker.h"
 #include "core/wizard_model.h"
+#include "damage_notice_dialog.h"
 #include "launcher_settings.h"
 #include "launcher_window.h"
 #include "precompile_screen.h"
@@ -517,6 +518,49 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker, bo
 }
 
 /**
+ * Shows "Your save looks damaged" until the player dismisses it, which is then remembered for that
+ * copy. Returns false when the window was closed instead (not dismissed: it shows again next time).
+ */
+bool RunDamageNotice(rex::app::TitleApp& app, const fs::path& slot_root, const fs::path& copy) {
+  REXLOG_WARN("launcher: slots: damaged-save notice shown, the copy is in {}", PathToUtf8(copy));
+  const auto dismiss = [&] {
+    if (auto seen = DismissDamageNotice(slot_root, copy); !seen) {
+      REXLOG_WARN("launcher: slots: couldn't remember the notice was seen: {}", seen.error());
+    }
+    REXLOG_INFO("launcher: slots: damaged-save notice dismissed");
+    return true;
+  };
+  if (const std::string debug = GetSaveSlotSettings().debug_notice.Get(); debug == "ok") {
+    return dismiss();
+  } else if (debug == "close") {
+    REXLOG_INFO("launcher: slots: damaged-save notice closed without dismissing (debug)");
+    return false;
+  }
+  DamageNoticeDialog dialog(copy, slot_root, LauncherLanguage());
+  rex::ui::IUISystem& ui = app.GetUI();
+  rex::ScopeGuard listening = ui.AddEventListener(dialog);
+  rex::ScopeGuard shown = ui.AddDialog(dialog);
+  rex::hid::IInputSystem& input = app.GetInput();
+  for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) (void)input.TakePadPresses(user);
+  while (!dialog.Dismissed()) {
+    if (!app.RunFrame()) {
+      REXLOG_INFO("launcher: slots: damaged-save notice closed without dismissing");
+      return false;
+    }
+    uint16_t presses = 0;
+    for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) {
+      if (auto taken = input.TakePadPresses(user)) presses |= *taken;
+    }
+    if (presses) dialog.PadInput(presses);
+    if (dialog.TakeOpenRequest() && !OpenFolder(copy)) {
+      REXLOG_WARN("launcher: slots: couldn't open {}", PathToUtf8(copy));
+      dialog.SetOpenFailed();
+    }
+  }
+  return dismiss();
+}
+
+/**
  * Settles which save slot this run plays, before the title starts: takes the slot's lock, shows the
  * picker when it should, restarts into another slot when one is picked, and backs up the save.
  * Returns false when this copy should shut down (the player quit, or it restarted into another slot).
@@ -593,6 +637,19 @@ bool SettleSaveSlot(rex::app::TitleApp& app, const rex::CLIArgList& args, SlotLo
                                        "save NOT backed up, it looks damaged", "backup failed"};
   REXLOG_INFO("launcher: slots: playing slot {} in {}: {}{}", slot, PathToUtf8(layout.Root(slot)),
               kOutcomes[static_cast<int>(backup.outcome)], backup.detail.empty() ? "" : " (" + backup.detail + ")");
+  if (backup.outcome == BackupOutcome::kDamaged) {
+    // Once the damaged save is played over, the rotation would push the last good one out in a few
+    // starts: keep a copy of it where the rotation never goes.
+    const KeepResult kept = KeepCopyBeforeDamage(layout.Root(slot));
+    constexpr const char* kKept[] = {"kept a copy of the last good save in", "the last good save is already kept in",
+                                     "no backup is a good save, nothing to keep", "couldn't keep a copy of the last good save"};
+    REXLOG_INFO("launcher: slots: {}{}{}", kKept[static_cast<int>(kept.outcome)],
+                kept.folder.empty() ? "" : " " + PathToUtf8(kept.folder), kept.detail.empty() ? "" : ": " + kept.detail);
+  }
+  // Until the player has seen it, even if the save is fine again by now. Never for a copy already seen.
+  if (const auto copy = DamageNoticeDue(layout.Root(slot)); copy && !RunDamageNotice(app, layout.Root(slot), *copy)) {
+    return false;
+  }
   return true;
 }
 }  // namespace

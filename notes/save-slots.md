@@ -187,3 +187,33 @@ with `FOF_NOCONFIRMATION`, and in front of a fullscreen game window: the delete 
 for the answer, and nothing is deleted without one; `SetEnvironmentVariableW` across `CreateProcessW`, the picker with a real pad,
 keyboard and mouse at the SDK's idle frame rate). Linux headless runs can't show the picker's drawing or its keyboard,
 mouse and pad input at all.
+
+## A copy from before the damage, and a notice (feat/save-damage-copy, 2026-12-11)
+
+Finding 2 of review-save-slots.md, Dan's option (c): both. When `RotateSaveBackups` says `kDamaged`:
+
+- **The copy.** `KeepCopyBeforeDamage` copies the newest backup that is itself a good save (1, else 2, else 3: backups
+  made before the damage check may be garbage) to `<slot>\save-backups\before-damage\<yyyymmdd-hhmmss>\`, staged as
+  `<name>.partial` and renamed. Nothing removes or replaces a kept copy; the rotation only knows `1`-`3` and `new`.
+  When an identical copy is already kept (the save is still damaged, or wrongly judged so at every start), nothing new
+  is made. A later, different good save that goes bad gets a folder of its own beside the first.
+  - **Why no expiry** (Dan suggested "keep it until the player has a newer good save for N starts"): after a damaged
+    save the player usually starts over, and the copy is then the only one of the old playthrough. Any expiry brings
+    back the hole the finding is about, just later, and a player who returns weeks later loses it. A copy is about
+    320 KB, and a new one needs a *different* good save to go bad, so they don't pile up: a save that stays damaged
+    (including a false "damaged", review R1) makes exactly one.
+  - No good backup at all (damaged on the first start after the update): nothing to keep, and no notice, since it
+    would have nothing to offer.
+- **The notice.** Whenever the newest kept copy hasn't been seen (`before-damage\notice-seen.txt` names the last one
+  dismissed), the launcher shows "Your save looks damaged" after the slot is settled and before the title starts, so a
+  one-slot player who never sees the picker gets it too: the copy's folder, how to put it back, **Open folder**
+  (`OpenFolder`: Explorer, or xdg-open; a folder only) and **OK**. OK (A, Enter, a click) dismisses it for that copy.
+  Closing the window instead closes the program, like the picker's Quit, and the notice shows again next time. Presses
+  in its first 0.6 s are ignored, so one meant for the picker can't dismiss it unseen. Five languages
+  (`slots.damage_*`). Guard-worse-than-the-hole check: it is one press and never stops the game from starting; once
+  dismissed, a save that stays damaged (or is wrongly judged damaged) starts with no notice.
+- Tests: `slots_damage_*` in test_save_slots.cpp; headless `slots_suite.sh X` (four boots, `--save_slots.debug_notice`).
+  Mutations of the protection (no copy, a copy replacing the kept one, the rotation clearing `before-damage`, an
+  unchecked backup kept, the dismissal ignored, a copy at every damaged start, the notice on the oldest copy, a `.partial`
+  counted) each fail the unit tests.
+

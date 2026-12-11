@@ -174,10 +174,16 @@ selected: press **A** (or **Enter**, or click **Play**) to carry on. Each slot s
 last three, in the slot's `save-backups` folder (`1` is the newest): for Save 1 that is
 `%APPDATA%\EatLeadRecomp\user\save-backups`, for the others `%APPDATA%\EatLeadRecomp\user-slots\<number>\save-backups`. To go
 back to one, quit the game and copy the `B13EBABEBABEBABE` folder from inside a numbered backup over the one next to
-`save-backups`. If the save looks damaged (the wrong size, or not laid out the way the game writes saves, as a crash
-while saving can leave it), the game doesn't copy it at that start, so it doesn't push out a good copy. But the copies only last
-three changes: once the game saves again (say you start over), the next starts copy that, and after three of them the
-copies from before the damage are gone. So if a save goes wrong, copy its `save-backups` folder somewhere safe first.
+`save-backups`. These copies only last three changes: once the game saves again, the next starts copy that.
+
+**If the save looks damaged** (the wrong size, or not laid out the way the game writes saves, as a crash while saving can
+leave it), the game doesn't copy it, so it doesn't push out a good copy. It also puts a copy of your last good save in
+`save-backups\before-damage\<date and time>`, where the three-copy rotation never reaches: the game never replaces or
+removes it, even after you start over and save many times. Before the game starts, a message says so, with a button
+that opens that folder. It shows until you press OK, also if you only have one slot, and comes back only if a different
+save goes bad later. To go back to that copy, quit the game and copy everything in its folder into the slot's folder
+(`user\` for Save 1), replacing the files there. Deleting a slot (or clearing Save 1) sends these copies to the Recycle
+Bin with the rest of it.
 
 **Going back to the previous version** (PC Settings, or when the game offers it after a bad update) plays the **first save slot**:
 older versions don't have save slots. If you are on another slot, the game says so before going back. Your other slots are kept

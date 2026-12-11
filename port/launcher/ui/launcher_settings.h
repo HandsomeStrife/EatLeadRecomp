@@ -72,6 +72,10 @@ class SaveSlotSettings final : public rex::SettingOwner {
               "Debug: answer the save picker as soon as it shows: a slot number to play, or new for a new "
               "slot (headless tests)",
               rex::kDebugOnly);
+  REX_SETTING(std::string, debug_notice, "",
+              "Debug: answer the damaged-save notice as soon as it shows: ok to dismiss it, close to close the "
+              "program without dismissing it (headless tests)",
+              rex::kDebugOnly);
 };
 
 InstallerSettings& GetInstallerSettings();

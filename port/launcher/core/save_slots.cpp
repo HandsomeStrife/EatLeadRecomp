@@ -77,6 +77,48 @@ std::expected<std::map<std::string, std::vector<uint8_t>>, std::string> ReadTree
   return files;
 }
 
+/** What a tree of save files holds: whether there's a save, and why it looks damaged, if it does. */
+struct TreeCheck {
+  bool has_save = false;
+  std::string damage;
+};
+
+TreeCheck CheckTree(const std::map<std::string, std::vector<uint8_t>>& files) {
+  TreeCheck check;
+  for (const auto& [name, bytes] : files) {
+    const std::string file = fs::path(name).filename().string();
+    if (file.starts_with("Profile") && bytes.size() != kProfileFileSize) {
+      return {false, std::format("{} is {} bytes, not {}", name, bytes.size(), kProfileFileSize)};
+    }
+    if (!IsSaveFile(file)) continue;
+    if (bytes.size() != kSaveFileSize) {
+      return {false, std::format("{} is {} bytes, not {}", name, bytes.size(), kSaveFileSize)};
+    }
+    if (!LooksLikeGameSave(bytes)) {
+      return {false, std::format("{} isn't a save the game wrote (no header, or no level it has)", name)};
+    }
+    check.has_save = true;
+  }
+  return check;
+}
+
+/** Writes the files under folder, replacing anything there. On a failure, nothing is left. */
+std::expected<void, std::string> WriteTree(const std::map<std::string, std::vector<uint8_t>>& files,
+                                           const fs::path& folder) {
+  std::error_code ec;
+  fs::remove_all(folder, ec);
+  for (const auto& [name, bytes] : files) {
+    const fs::path file = folder / PathFromUtf8(name);
+    fs::create_directories(file.parent_path(), ec);
+    FileWriter writer;
+    if (!writer.Create(file) || !writer.Write(bytes.data(), bytes.size()) || !writer.Sync() || !writer.Close()) {
+      fs::remove_all(folder, ec);
+      return std::unexpected(std::format("can't write {}", PathToUtf8(file)));
+    }
+  }
+  return {};
+}
+
 std::string Stamp() {
   const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
   return std::format("{:%Y%m%d-%H%M%S}", now);
@@ -487,23 +529,11 @@ BackupResult RotateSaveBackups(const fs::path& root) {
   if (folders.empty()) return {BackupOutcome::kNoSave, {}};
   auto current = ReadTree(folders, root);
   if (!current) return {BackupOutcome::kFailed, current.error()};
-  bool has_save = false;
-  for (const auto& [name, bytes] : *current) {
-    // A save or profile cut short, or the right size but never filled in (a power cut can keep the
-    // new size and lose the data): backing it up would push a good backup out.
-    const std::string file = fs::path(name).filename().string();
-    if (file.starts_with("Profile") && bytes.size() != kProfileFileSize) {
-      return {BackupOutcome::kDamaged, std::format("{} is {} bytes, not {}", name, bytes.size(), kProfileFileSize)};
-    }
-    if (!IsSaveFile(file)) continue;
-    if (bytes.size() != kSaveFileSize) {
-      return {BackupOutcome::kDamaged, std::format("{} is {} bytes, not {}", name, bytes.size(), kSaveFileSize)};
-    }
-    if (!LooksLikeGameSave(bytes)) {
-      return {BackupOutcome::kDamaged, std::format("{} isn't a save the game wrote (no header, or no level it has)", name)};
-    }
-    has_save = true;
-  }
+  const TreeCheck check = CheckTree(*current);
+  // A save or profile cut short, or the right size but never filled in (a power cut can keep the
+  // new size and lose the data): backing it up would push a good backup out.
+  if (!check.damage.empty()) return {BackupOutcome::kDamaged, check.damage};
+  const bool has_save = check.has_save;
   if (!has_save) return {BackupOutcome::kNoSave, {}};
   const fs::path backups = root / "save-backups";
   const fs::path newest = backups / "1";
@@ -514,16 +544,7 @@ BackupResult RotateSaveBackups(const fs::path& root) {
   }
   std::error_code ec;
   const fs::path staging = backups / "new";
-  fs::remove_all(staging, ec);
-  for (const auto& [name, bytes] : *current) {
-    const fs::path file = staging / PathFromUtf8(name);
-    fs::create_directories(file.parent_path(), ec);
-    FileWriter writer;
-    if (!writer.Create(file) || !writer.Write(bytes.data(), bytes.size()) || !writer.Sync() || !writer.Close()) {
-      fs::remove_all(staging, ec);
-      return {BackupOutcome::kFailed, std::format("can't write {}", PathToUtf8(file))};
-    }
-  }
+  if (auto written = WriteTree(*current, staging); !written) return {BackupOutcome::kFailed, written.error()};
   // Shift 1 up only as far as the first gap: after a crash between two renames, the next start fills
   // the gap and keeps every older backup. With no gap, the oldest is dropped.
   int gap = 1;
@@ -540,6 +561,85 @@ BackupResult RotateSaveBackups(const fs::path& root) {
   fs::rename(staging, newest, ec);
   if (ec) return {BackupOutcome::kFailed, std::format("can't keep the new backup: {}", ec.message())};
   return {BackupOutcome::kRotated, {}};
+}
+
+namespace {
+
+constexpr std::string_view kStagingSuffix = ".partial";
+constexpr std::string_view kNoticeSeenFile = "notice-seen.txt";
+
+/** The kept copies, oldest first (their names are times). Never a copy still being written. */
+std::vector<fs::path> KeptCopies(const fs::path& root) {
+  std::vector<fs::path> copies;
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(BeforeDamageFolder(root), ec)) {
+    if (IsPlainFolder(entry.path()) && !PathToUtf8(entry.path().filename()).ends_with(kStagingSuffix)) {
+      copies.push_back(entry.path());
+    }
+  }
+  std::sort(copies.begin(), copies.end());
+  return copies;
+}
+
+}  // namespace
+
+fs::path BeforeDamageFolder(const fs::path& root) { return root / "save-backups" / "before-damage"; }
+
+KeepResult KeepCopyBeforeDamage(const fs::path& root) {
+  // The newest backup that is a whole, good save. Backups made before the damage check existed
+  // may themselves be damaged.
+  const fs::path backups = root / "save-backups";
+  std::optional<std::map<std::string, std::vector<uint8_t>>> good;
+  for (int i = 1; i <= kSaveBackups && !good; ++i) {
+    const fs::path backup = backups / std::to_string(i);
+    if (!IsPlainFolder(backup)) continue;
+    auto files = ReadTree({backup}, backup);
+    if (!files) continue;
+    const TreeCheck check = CheckTree(*files);
+    if (check.has_save && check.damage.empty()) good = std::move(*files);
+  }
+  if (!good) return {KeepOutcome::kNoGoodBackup, {}, {}};
+  const fs::path kept = BeforeDamageFolder(root);
+  for (const fs::path& copy : KeptCopies(root)) {
+    // The same save gone bad again (or still bad at the next start): one copy is enough.
+    if (auto files = ReadTree({copy}, copy); files && *files == *good) return {KeepOutcome::kAlreadyKept, copy, {}};
+  }
+  // A new one beside the others, never in place of one: each may be the only copy of a playthrough.
+  std::error_code ec;
+  for (const auto& entry : fs::directory_iterator(kept, ec)) {
+    // Left by a crash while a copy was written.
+    if (PathToUtf8(entry.path().filename()).ends_with(kStagingSuffix)) fs::remove_all(entry.path(), ec);
+  }
+  const std::string stamp = Stamp();
+  std::string name = stamp;
+  for (int n = 2; Exists(kept / name) || Exists(kept / (name + std::string(kStagingSuffix))); ++n) {
+    name = std::format("{}-{}", stamp, n);
+  }
+  const fs::path staging = kept / (name + std::string(kStagingSuffix));
+  if (auto written = WriteTree(*good, staging); !written) return {KeepOutcome::kFailed, {}, written.error()};
+  fs::rename(staging, kept / name, ec);
+  if (ec) {
+    fs::remove_all(staging, ec);
+    return {KeepOutcome::kFailed, {}, std::format("can't keep the copy: {}", ec.message())};
+  }
+  return {KeepOutcome::kKept, kept / name, {}};
+}
+
+std::optional<fs::path> DamageNoticeDue(const fs::path& root) {
+  const std::vector<fs::path> copies = KeptCopies(root);
+  if (copies.empty()) return std::nullopt;
+  const fs::path& newest = copies.back();
+  // The player has seen the notice for the newest copy: a save that stays damaged doesn't bring it back.
+  if (auto seen = ReadTextFile(BeforeDamageFolder(root) / kNoticeSeenFile, 4096)) {
+    std::string text = *seen;
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
+    if (text == PathToUtf8(newest.filename())) return std::nullopt;
+  }
+  return newest;
+}
+
+std::expected<void, std::string> DismissDamageNotice(const fs::path& root, const fs::path& copy) {
+  return WriteFileAtomic(BeforeDamageFolder(root) / kNoticeSeenFile, PathToUtf8(copy.filename()) + "\n");
 }
 
 }  // namespace eatlead::launcher

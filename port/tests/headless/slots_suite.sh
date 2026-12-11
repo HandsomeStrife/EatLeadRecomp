@@ -2,10 +2,11 @@
 # Headless checks for save slots (notes/save-slots.md): the launcher settles the slot before the
 # title, in a player's real folder layout (XDG_CONFIG_HOME, no --app.user_root), restarts into a
 # slot picked in the save picker (answered by --save_slots.debug_pick), and resume follows the slot.
+# X: a damaged save keeps a copy of the last good one and tells the player (--save_slots.debug_notice).
 # Needs the Linux Release build, the disc and Xvfb (port/tests/README.md), and EATLEAD_RESUME_SEED: a
 # user folder with a level 1 save, standing in for the player's existing save (as resume_suite.sh).
-# The runs build on each other in one player folder: K N B, then D and L on their own.
-# Usage: slots_suite.sh [K N B D L]. Exit code = failures.
+# The runs build on each other in one player folder: K N B, then D, L and X on their own.
+# Usage: slots_suite.sh [K N B D L X]. Exit code = failures.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 port=$(cd "$here/../.." && pwd)
@@ -36,11 +37,22 @@ if [ -z "$seed" ] || [ ! -f "$seed/$save_rel" ]; then
   echo "EATLEAD_RESUME_SEED must name a user folder with $save_rel"; exit 1
 fi
 # A display of our own: the program restarts itself, and xvfb-run's server would go with the first copy.
-display=$((100 + RANDOM % 400))
-Xvfb ":$display" -screen 0 1280x720x24 >/dev/null 2>&1 &
-xvfb=$!
+# Wait until it answers before the first boot (a fixed sleep once lost the race); a number another
+# server already has makes Xvfb exit, so try another.
+xvfb=
+for _ in 1 2 3 4 5; do
+  display=$((100 + RANDOM % 400))
+  Xvfb ":$display" -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &
+  xvfb=$!
+  for _ in $(seq 50); do
+    kill -0 $xvfb 2>/dev/null || break
+    timeout 2 xdpyinfo -display ":$display" >/dev/null 2>&1 && break 2
+    sleep 0.2
+  done
+  kill $xvfb 2>/dev/null; wait $xvfb 2>/dev/null; xvfb=
+done
+[ -n "$xvfb" ] || { echo "Xvfb didn't start"; exit 1; }
 trap 'kill $xvfb 2>/dev/null' EXIT
-sleep 2
 
 # boot <run> <seconds> [args]: the game with the player's folders, and any copy it restarts itself
 # into (same arguments, so the same log folder), until both are done or the time is up.
@@ -61,7 +73,13 @@ ON="--eatlead.resume_on_launch=true --eatlead_resume.debug_log=true --eatlead_de
 NEW_PROFILE="eatlead_resume: save op [0-9A-F]+ op 14 "   # the first item read New
 LEVEL1="eatlead: loading maps.342be9db1b25fc10\.map"
 
-for run in ${*:-K N B D L}; do case $run in
+# To the front end and out: the damage runs only need the game to have started.
+quick=$out/quick.txt
+mkdir -p "$out"; printf 'wait 10\nquit\n' > "$quick"
+kept_dir=$cfg/user/save-backups/before-damage
+copies() { find "$kept_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l; }
+
+for run in ${*:-K N B D L X}; do case $run in
   # The player's existing save, from before slots: one slot, so no picker; slot 1 is user\ where it
   # always was; resume continues it; the launcher backs it up.
   K) rm -rf "$home"; mkdir -p "$cfg"; cp -a "$seed" "$cfg/user"
@@ -125,6 +143,38 @@ for run in ${*:-K N B D L}; do case $run in
      check "the second copy never starts the game" L lacks "eatlead: loading maps"
      pkill -INT -f -- "--app.log_root=$out/L1/logs"; wait $first
      check "the first copy played on" L1 has "launcher: slots: playing slot 1" ;;
+  # A damaged save (cut short, as a crash while saving leaves it) with a good backup 1: the launcher
+  # keeps a copy of backup 1 out of the rotation and tells the player, also with one slot (no picker).
+  # X1 closes the notice without dismissing it, X2 dismisses it, X3 must start with no notice at all
+  # (a notice would wait for a press, and nothing would load), X4 has the save put back.
+  X) rm -rf "$home"; mkdir -p "$cfg"; cp -a "$seed" "$cfg/user"
+     mkdir -p "$cfg/user/save-backups/1/B13EBABEBABEBABE"
+     cp -a "$seed/B13EBABEBABEBABE/445007EB" "$cfg/user/save-backups/1/B13EBABEBABEBABE/"
+     truncate -s 100 "$cfg/user/$save_rel"
+     boot X1 90 --save_slots.debug_notice=close "--eatlead.autoplay=$quick"
+     check "the damaged save isn't backed up" X1 has "launcher: slots: playing slot 1 in .*: save NOT backed up, it looks damaged"
+     check "a copy of the last good save is kept" X1 has "launcher: slots: kept a copy of the last good save in $kept_dir/"
+     check "the player is told, with one slot" X1 has "launcher: slots: damaged-save notice shown"
+     check "closing it doesn't dismiss it" X1 has "notice closed without dismissing"
+     check "closing it closes the program" X1 lacks "eatlead: loading maps"
+     ok X1 "the copy is the seed's save, byte for byte" [ "$(sum "$(find "$kept_dir" -path "*/$save_rel")")" = "$(sum "$seed/$save_rel")" ]
+     ok X1 "backup 1 untouched" [ "$(sum "$cfg/user/save-backups/1/$save_rel")" = "$(sum "$seed/$save_rel")" ]
+     boot X2 90 --save_slots.debug_notice=ok "--eatlead.autoplay=$quick"
+     check "no second copy of the same save" X2 has "launcher: slots: the last good save is already kept in"
+     check "shown again until dismissed" X2 has "launcher: slots: damaged-save notice shown"
+     check "dismissed" X2 has "launcher: slots: damaged-save notice dismissed"
+     check "the game starts after it" X2 has "eatlead: loading maps"
+     ok X2 "one copy" [ "$(copies)" = 1 ]
+     boot X3 90 "--eatlead.autoplay=$quick"
+     check "still damaged" X3 has "save NOT backed up, it looks damaged"
+     check "no notice once dismissed" X3 lacks "damaged-save notice shown"
+     check "the game starts" X3 has "eatlead: loading maps"
+     ok X3 "still one copy" [ "$(copies)" = 1 ]
+     cp "$seed/$save_rel" "$cfg/user/$save_rel"
+     boot X4 90 "--eatlead.autoplay=$quick"
+     check "the save put back is backup 1 again" X4 has "launcher: slots: playing slot 1 in .*: backup 1 is already this save"
+     check "no notice" X4 lacks "damaged-save notice shown"
+     ok X4 "the kept copy stays" [ "$(copies)" = 1 ] ;;
   *) echo "unknown run $run"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"
