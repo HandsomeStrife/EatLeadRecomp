@@ -4,6 +4,8 @@
 *.xexp
 game/
 recomp/image.bin
+# The game's icon, made from the player's disc at run time (notes/app-icon.md).
+title.ico
 
 # Anything derived from the retail XEX (generated C++, build output, run data).
 port/generated/

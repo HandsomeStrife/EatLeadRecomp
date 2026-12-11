@@ -23,6 +23,7 @@
 #include "core/slot_picker.h"
 #include "core/wizard_model.h"
 #include "damage_notice_dialog.h"
+#include "disc_icon.h"
 #include "launcher_settings.h"
 #include "launcher_window.h"
 #include "precompile_screen.h"
@@ -56,7 +57,8 @@ namespace {
 /** The save slot Configure pointed app.user_root at, before the SDK froze it. */
 SlotStart g_slot_start;
 
-/** Dev setups keep everything next to the exe: portable.txt, or an eatlead.toml already there. */
+}  // namespace
+
 LauncherPaths CurrentPaths() {
   const fs::path exe_dir = rex::platform::GetExecutableFolder();
   LauncherPaths paths = ResolvePaths(exe_dir);
@@ -71,6 +73,8 @@ LauncherPaths CurrentPaths() {
   }
   return paths;
 }
+
+namespace {
 
 /** Saves the settings the launcher changed at the runtime layer. */
 void SaveSettings() {
@@ -686,6 +690,9 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
   REX_TRY_VOID(settings.Register(GetUpdaterSettings()));
   REX_TRY_VOID(settings.Register(GetPrecompileDebugSettings()));
   REX_TRY_VOID(settings.Register(GetSaveSlotSettings()));
+#ifdef _WIN32
+  REX_TRY_VOID(settings.Register(GetDiscIconSettings()));
+#endif
   const LauncherPaths paths = CurrentPaths();
   // No install yet: the wizard comes first, so open straight into an ordinary window.
   if (std::error_code ec; !fs::exists(paths.InstallRecord(), ec)) LauncherWindow::OpenWindowed(app.GetUI());

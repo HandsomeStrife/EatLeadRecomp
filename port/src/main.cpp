@@ -27,6 +27,7 @@
 #include "eatlead_settings_menu.h"
 #include "eatlead_title_defaults.h"
 #include "generated/default/eatlead_init.h"
+#include "ui/disc_icon.h"
 #include "ui/launcher.h"
 
 namespace {
@@ -120,6 +121,7 @@ class EatleadApp : public rex::app::TitleApp {
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
     eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
     REX_TRY_VOID(eatlead::settings_menu::OnTitleLaunch(title));
+    eatlead::launcher::DiscIconOnTitleLaunch(title, GetUI());
     return eatlead::quit::OnTitleLaunch(title);
   }
 
@@ -128,6 +130,7 @@ class EatleadApp : public rex::app::TitleApp {
   void OnShutdown() override {
     eatlead::autoplay::Stop();
     eatlead::kbm::Shutdown();
+    eatlead::launcher::DiscIconShutdown();
     TitleApp::OnShutdown();
   }
 

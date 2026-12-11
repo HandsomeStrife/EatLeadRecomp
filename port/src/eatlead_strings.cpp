@@ -163,6 +163,13 @@ constexpr Text kTexts[] = {
       "Den Mauszeiger über dem Fenster ausblenden, wenn er so lange stillsteht.",
       "Nascondi il puntatore sulla finestra quando resta fermo così a lungo.",
       "Ocultar el cursor sobre la ventana cuando lleva este tiempo quieto."}},
+    {"row.disc_icon", {"Game icon from your disc", "Icône du jeu depuis votre disque", "Spielsymbol von deiner Disc", "Icona del gioco dal tuo disco", "Icono del juego de tu disco"}},
+    {"help.disc_icon",
+     {"The Start menu and desktop shortcuts and the game window show the icon on your Eat Lead disc. Off: the port's own icon.",
+      "Les raccourcis du menu Démarrer et du bureau et la fenêtre du jeu affichent l'icône de votre disque Eat Lead. Désactivé" NB ": l'icône du portage.",
+      "Die Verknüpfungen im Startmenü und auf dem Desktop und das Spielfenster zeigen das Symbol deiner Eat-Lead-Disc. Aus: das eigene Symbol der Portierung.",
+      "I collegamenti nel menu Start e sul desktop e la finestra del gioco mostrano l'icona del tuo disco di Eat Lead. No: l'icona del port.",
+      "Los accesos directos del menú Inicio y del escritorio y la ventana del juego muestran el icono de tu disco de Eat Lead. No: el icono propio del port."}},
 
     // Graphics
     {"row.res_scale", {"Resolution scale", "Échelle de résolution", "Auflösungsskalierung", "Scala di risoluzione", "Escala de resolución"}},
