@@ -729,13 +729,22 @@ void TestDisplayType() {
   backend.entries.erase("kernel.display_gamma_type");
   Check(!GoTo(menu, "row.display_type"), "hidden with an SDK without the setting");
 
-  display_type::RampRefresh refresh;
-  Check(!refresh.OnFrame(std::nullopt), "not registered: nothing to do");
-  Check(!refresh.OnFrame(5), "first sight: the game builds its own ramp");
+  display_type::RampRefresh refresh(5);
+  Check(!refresh.OnFrame(5), "unchanged since install: the game's own first ramp has it");
   Check(!refresh.OnFrame(5), "unchanged: no rebuild");
   Check(refresh.OnFrame(6), "changed: rebuild");
   Check(!refresh.OnFrame(6), "once per change");
-  Check(!refresh.OnFrame(std::nullopt) && !refresh.OnFrame(9), "after it goes away: first sight again");
+
+  // Changed after install (and so maybe after the game's first ramp build) but before the first
+  // frame, e.g. from the F4 list during an intro logo movie: the first frame must ask.
+  display_type::RampRefresh early(5);
+  Check(early.OnFrame(7), "changed before the first frame: rebuild");
+  Check(!early.OnFrame(7), "and only once");
+  Check(!early.OnFrame(std::nullopt), "the setting going away is not a change to apply");
+
+  display_type::RampRefresh missing(std::nullopt);
+  Check(!missing.OnFrame(std::nullopt) && !missing.OnFrame(std::nullopt),
+        "not registered: nothing to do");
 }
 
 int main() {

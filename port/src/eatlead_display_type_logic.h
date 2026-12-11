@@ -16,12 +16,19 @@ inline constexpr const char* kPcMonitor = "1";  // sRGB: the game's ramp reaches
 // The game converts its ramp for the display type only when it rebuilds the ramp, which it does at
 // boot and when its gamma changes. A new type must ask for a rebuild; the game's D3D then reads the
 // new type, because it rebuilds its conversion table whenever the reported type changes.
+//
+// Generations are nullopt while the setting is not registered (an SDK without it).
 class RampRefresh {
  public:
-  // Once a frame, with the setting's generation, or nullopt while the setting is not registered
-  // (an SDK without it). True when the setting changed since the last frame it was seen.
+  // At install (App::OnInit), before the game runs: the generation its first ramp build will read,
+  // since the config file and command line are already applied. A change after this point, even
+  // one before the first frame, is then a change; an unchanged setting never asks for a rebuild.
+  explicit RampRefresh(std::optional<uint64_t> at_install) : seen_(at_install) {}
+
+  // Once a frame, with the setting's generation. True when the setting changed since the last
+  // frame, or since install for the first frame.
   bool OnFrame(std::optional<uint64_t> generation) {
-    const bool changed = seen_ && generation && *generation != *seen_;
+    const bool changed = generation && generation != seen_;
     seen_ = generation;
     return changed;
   }

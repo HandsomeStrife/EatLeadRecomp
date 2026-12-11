@@ -22,24 +22,30 @@ namespace {
 
 constexpr u32 kGammaDirty = 0x8244DDF7;
 
-RampRefresh g_refresh;  // game thread only
+// Looked up once in Install: the registry keeps its settings for the life of the app.
+const rex::SettingBase* g_setting = nullptr;
+std::optional<RampRefresh> g_refresh;  // game thread only after Install
+
+std::optional<uint64_t> Generation() {
+  return g_setting ? std::optional<uint64_t>(g_setting->GetGeneration()) : std::nullopt;
+}
 
 // World tick, game thread, every gameplay and front end frame, also while paused.
 void OnFrame() {
-  auto found = REX_SETTINGS().Find(kSetting);
-  const rex::SettingBase* setting = found ? *found : nullptr;
-  if (!g_refresh.OnFrame(setting ? std::optional<uint64_t>(setting->GetGeneration()) : std::nullopt)) {
+  if (!g_refresh->OnFrame(Generation())) {
     return;
   }
   u8* base = rex::kernel::ThreadState::Get()->GetAddressSpace()->GetVirtualMembase();
   *rex::memory::GuestPtr<u8*>(base, kGammaDirty) = 1;
-  REXLOG_INFO("eatlead: display type {}: gamma ramp rebuild requested",
-              setting->GetText());
+  REXLOG_INFO("eatlead: display type {}: gamma ramp rebuild requested", g_setting->GetText());
 }
 
 }  // namespace
 
 void Install() {
+  auto found = REX_SETTINGS().Find(kSetting);
+  g_setting = found ? *found : nullptr;
+  g_refresh.emplace(Generation());
   game_state::AddFrameCallback(OnFrame);
 }
 

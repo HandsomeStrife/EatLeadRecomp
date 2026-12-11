@@ -248,8 +248,9 @@ earlier eatlead/* branches are):**
 ## Tests
 - **Unit** (`settings_menu_logic_test`, `TestDisplayType`): the row is on Display, TV is the first choice and sets 2, PC
   monitor sets 1, the default is TV, Right switches and Y resets, French label, applies live (no Restart tag, nothing
-  pending), the help says so, hidden without the setting. `RampRefresh`: no rebuild at first sight, unchanged, or after
-  the setting disappears; one rebuild per change.
+  pending), the help says so, hidden without the setting. `RampRefresh`: starts from the setting's state at `Install()`
+  (App::OnInit, before the game runs); no rebuild while unchanged or when the setting disappears; one rebuild per
+  change, including a change before the first frame (review of #47, finding 1).
 - **Headless** (`port/tests/headless/display_type_suite.sh`, lavapipe, X grab of the presented window):
 
 | Run | Grab | Mean luma |
@@ -268,6 +269,8 @@ earlier eatlead/* branches are):**
 | SDK: `VdGetCurrentDisplayGamma` answers 2 whatever the setting | SDK unit test red (3 assertions); suite S and B red (PC monitor 50.4) |
 | Port: the ramp-dirty flag not set on a change | suite S red (PC monitor 49.9 switched live); B still passes, as expected |
 | Port: TV's value 1, PC monitor's value 3, the choices swapped, a rebuild on first sight, never a rebuild, the row tagged Restart | unit test red for each |
+| Port (after review): the install state ignored, the 4451b66 rule (no rebuild on first sight), the setting going away counted as a change, the last frame not remembered | unit test red for each |
+| SDK (after review): `display_gamma_power` range widened to 0–3 | SDK unit test red |
 
 ## What's needed to ship it (manager's call)
 - Merge `eatlead/display-gamma-type` into the fork's `eatlead/main` (it merges cleanly onto 306e250; tested as a local
