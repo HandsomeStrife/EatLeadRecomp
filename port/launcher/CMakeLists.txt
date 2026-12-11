@@ -167,6 +167,7 @@ else ()
     ui/update_flow.cpp
     ui/shader_prep_dialog.cpp
     ui/slot_picker_dialog.cpp
+    ui/damage_notice_dialog.cpp
     ui/precompile_screen.cpp
     ui/launcher_window.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

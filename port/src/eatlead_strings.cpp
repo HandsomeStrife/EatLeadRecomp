@@ -604,6 +604,34 @@ constexpr Text kTexts[] = {
      {"The name couldn't be saved: {detail}", "Impossible d'enregistrer le nom" NB ": {detail}",
       "Der Name konnte nicht gespeichert werden: {detail}", "Impossibile salvare il nome: {detail}",
       "No se pudo guardar el nombre: {detail}"}},
+    // Shown before the game starts when the slot's save looks damaged and a copy of the last good one was kept.
+    {"slots.damage_title",
+     {"Your save looks damaged", "Votre sauvegarde semble endommagée", "Dein Spielstand scheint beschädigt",
+      "Il salvataggio sembra danneggiato", "Tu partida guardada parece dañada"}},
+    {"slots.damage_body",
+     {"The game may not be able to load it. A copy of your last good save is in this folder, and it stays there until "
+      "you remove it:",
+      "Le jeu ne pourra peut-être pas la charger. Une copie de votre dernière bonne sauvegarde se trouve dans ce dossier, "
+      "et elle y reste tant que vous ne la supprimez pas" NB ":",
+      "Das Spiel kann ihn eventuell nicht laden. Eine Kopie deines letzten guten Spielstands liegt in diesem Ordner und "
+      "bleibt dort, bis du sie entfernst:",
+      "Il gioco potrebbe non riuscire a caricarlo. Una copia del tuo ultimo salvataggio buono è in questa cartella e ci "
+      "resta finché non la rimuovi:",
+      "Puede que el juego no consiga cargarla. Hay una copia de tu última partida buena en esta carpeta, y se queda ahí "
+      "hasta que la quites:"}},
+    {"slots.damage_restore",
+     {"To go back to it, quit the game and copy everything in that folder into {folder}, replacing the files there.",
+      "Pour y revenir, quittez le jeu et copiez tout le contenu de ce dossier dans {folder}, en remplaçant les fichiers.",
+      "Um zu ihm zurückzukehren, beende das Spiel und kopiere alles aus diesem Ordner nach {folder}. Ersetze dabei die "
+      "Dateien dort.",
+      "Per tornarci, esci dal gioco e copia tutto il contenuto di quella cartella in {folder}, sostituendo i file.",
+      "Para volver a ella, sal del juego y copia todo lo que hay en esa carpeta a {folder}, reemplazando los archivos."}},
+    {"slots.open_folder", {"Open folder", "Ouvrir le dossier", "Ordner öffnen", "Apri cartella", "Abrir carpeta"}},
+    {"slots.open_failed",
+     {"The folder couldn't be opened. Its path is above.", "Impossible d'ouvrir le dossier. Son chemin est indiqué plus haut.",
+      "Der Ordner konnte nicht geöffnet werden. Sein Pfad steht oben.",
+      "Impossibile aprire la cartella. Il percorso è indicato sopra.",
+      "No se pudo abrir la carpeta. Su ruta está arriba."}},
     {"slots.msg_deleted", {"Deleted.", "Supprimé.", "Gelöscht.", "Eliminato.", "Borrada."}},
     {"slots.controller", {"Controller", "Manette", "Controller", "Controller", "Mando"}},
     {"slots.keyboard", {"Keyboard", "Clavier", "Tastatur", "Tastiera", "Teclado"}},

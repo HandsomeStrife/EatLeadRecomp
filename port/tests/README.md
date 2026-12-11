@@ -88,13 +88,25 @@ with a level 1 save (the `user` folder of a `flow_suite.sh G` run has one). The 
 | Y | a stick push on the load prompt | the walk is cancelled and never answers the prompt (no op 6), no level loads |
 
 ```
-port/tests/headless/slots_suite.sh          # all runs, or pass some of: K N B D L
+port/tests/headless/slots_suite.sh          # all runs, or pass some of: K N B D L X
 ```
 Save slots (notes/save-slots.md). Unlike the other suites it runs the game the way a player's install does: no
 `--app.user_root`, with `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` pointing at one test player's folders, so the launcher settles
 the slot. The save picker is answered by `--save_slots.debug_pick` (a slot number, or `new`), and the program restarts itself
-into another slot, so the suite runs its own Xvfb and waits for the restarted copy too. Needs `EATLEAD_RESUME_SEED` (as
+into another slot, so the suite runs its own Xvfb (on a free display it picks itself, `-displayfd`, and only once that display answers) and waits for the
+restarted copy too. Needs `EATLEAD_RESUME_SEED` (as
 resume_suite.sh), standing in for the player's existing save. K, N and B build on each other.
+
+Setting up `EATLEAD_RESUME_SEED` (resume_suite.sh too): it is a user folder whose
+`B13EBABEBABEBABE/445007EB/00000001/Eat Lead/Profile1/Save1.sav` is a level 1 save. `flow_suite.sh G` leaves one, as its
+run reaches level 1's gameplay. Copy it out first, since the next flow run starts that folder again:
+```
+port/tests/headless/flow_suite.sh G
+cp -a "${EATLEAD_TEST_OUT:-/tmp/eatlead-tests}/G/user" ~/eatlead-seed
+xxd -s 8 -l 8 -p ~/eatlead-seed/B13EBABEBABEBABE/445007EB/00000001/Eat\ Lead/Profile1/Save1.sav  # 342be9db1b25fc10
+EATLEAD_RESUME_SEED=~/eatlead-seed port/tests/headless/slots_suite.sh
+```
+The suites only read the seed (they copy it into their own folders).
 | Run | What it boots | Checks |
 |-|-|-|
 | K | the seed as `user\`, one slot, resume on | no picker; resume reads `user\` in place and continues it; backup 1 equals the seed byte for byte; nothing moved, no other slot made |
@@ -102,6 +114,7 @@ resume_suite.sh), standing in for the player's existing save. K, N and B build o
 | B | "Switch save" asked on slot 2, the picker takes slot 1 | restarts into slot 1; Continue (resume's load prompt) and slot 1's level loads, never a new profile; slot 2 untouched |
 | D | `--app.user_root` on the command line, "Switch save" asked | no picker, no restart; resume reads the given folder; the player's folders unchanged |
 | L | a second copy on the slot a first copy is playing | the slot is in use, the picker refuses to play it, the second copy never loads the game |
+| X | the seed with its save cut to 100 bytes and a good backup 1, one slot; four boots (`--save_slots.debug_notice` answers the notice) | X1: not backed up, backup 1 kept in `save-backups/before-damage/<date>` byte for byte, the notice shows with no picker, closing it closes the program without dismissing; X2: no second copy, the notice shows again, OK dismisses it, the game starts; X3: still damaged, no notice, the game starts (a notice would wait for a press); X4: the save put back, no notice, the kept copy stays |
 
 The slot logic itself (folders, names, the lock, delete, the backups, the picker's pad, keyboard and mouse handling) is in
 the launcher's unit tests, `port/launcher/tests/test_save_slots.cpp` and `test_slot_picker.cpp` (`ctest` in a standalone
