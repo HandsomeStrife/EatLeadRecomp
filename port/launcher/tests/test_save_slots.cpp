@@ -1,8 +1,10 @@
 // eatlead launcher tests - save slots (core/save_slots.h). The saves here are made up: the right
 // size, with a level's map id where the game writes it. No game data.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <iterator>
 #include <thread>
 
 #include "core/install_job.h"
@@ -20,6 +22,8 @@ constexpr char kProfileFolder[] = "B13EBABEBABEBABE/445007EB/00000001/Eat Lead/P
 /** A checkpoint save of the game's size, in the given level. */
 std::vector<uint8_t> FakeSave(uint64_t map_id, uint32_t seed = 1) {
   std::vector<uint8_t> bytes = test::Pattern(kSaveFileSize, seed);
+  const uint8_t header[] = {0x00, 0x01, 0xBD, 0x17};
+  std::copy(std::begin(header), std::end(header), bytes.begin());
   for (int i = 0; i < 8; ++i) bytes[8 + i] = static_cast<uint8_t>(map_id >> (56 - i * 8));
   return bytes;
 }
@@ -367,7 +371,9 @@ TEST(slots_backups_rotate_only_new_saves) {
 
   // A save cut short by a crash isn't backed up: the good backups stay as they were.
   test::WriteBytes(save, test::Pattern(1000, 9));
-  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  const BackupResult cut = RotateSaveBackups(root);
+  CHECK(cut.outcome == BackupOutcome::kDamaged);
+  CHECK(cut.detail.find("is 1000 bytes, not 316388") != std::string::npos);  // the log says why
   CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel1, 4));
   CHECK(test::ReadBytes(backups / "3" / in_backup) == FakeSave(kLevel1, 2));
 
@@ -378,6 +384,97 @@ TEST(slots_backups_rotate_only_new_saves) {
   CHECK(!fs::exists(backups / "new") && !fs::exists(backups / "1" / "stray.bin"));
   CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel4, 5));
   CHECK(test::ReadBytes(backups / "2" / in_backup) == FakeSave(kLevel1, 4));
+}
+
+TEST(slots_backups_refuse_a_right_size_save_that_isnt_one) {
+  // A power cut can keep a file's new size and lose its data: the size alone isn't enough.
+  const SlotLayout layout = LayoutIn("slots_backups_garbage");
+  const fs::path root = layout.Root(1);
+  const fs::path backups = root / "save-backups";
+  const fs::path save = root / kProfileFolder / "Save1.sav";
+  const fs::path profile = root / kProfileFolder / "Profile1";
+  const fs::path in_backup = fs::path(kProfileFolder) / "Save1.sav";
+  WriteGameFolder(root, FakeSave(kLevel1, 1));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  // The intro map counts as chapter 1, so a save made there is backed up.
+  test::WriteBytes(save, FakeSave(0x3E7ADF58B645E78Eull, 2));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+
+  for (uint32_t seed = 3; seed <= 6; ++seed) {
+    test::WriteBytes(save, test::Pattern(kSaveFileSize, seed));  // the right size, garbage in it
+    const BackupResult garbage = RotateSaveBackups(root);
+    CHECK(garbage.outcome == BackupOutcome::kDamaged);
+    CHECK(garbage.detail.find("isn't a save") != std::string::npos);
+  }
+  test::WriteBytes(save, std::vector<uint8_t>(kSaveFileSize, 0));  // zeros
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  // The game's header but a map that isn't a level: garbage after the first bytes.
+  test::WriteBytes(save, FakeSave(0x1122334455667788ull, 9));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  // A known level without the header.
+  std::vector<uint8_t> headless = FakeSave(kLevel4, 10);
+  headless[2] = 0;
+  test::WriteBytes(save, headless);
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kDamaged);
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(0x3E7ADF58B645E78Eull, 2));
+  CHECK(test::ReadBytes(backups / "2" / in_backup) == FakeSave(kLevel1, 1));
+
+  // A good save with its profile cut short, emptied, or grown isn't backed up either.
+  test::WriteBytes(save, FakeSave(kLevel4, 7));
+  for (const size_t size : {size_t{0}, size_t{100}, size_t{4101}}) {
+    test::WriteBytes(profile, test::Pattern(size, 8));
+    const BackupResult damaged = RotateSaveBackups(root);
+    CHECK(damaged.outcome == BackupOutcome::kDamaged);
+    CHECK(damaged.detail.find("Profile1") != std::string::npos);
+  }
+  CHECK(!fs::exists(backups / "3"));
+  test::WriteBytes(profile, test::Pattern(kProfileFileSize, 8));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel4, 7));
+  CHECK(test::ReadBytes(backups / "3" / in_backup) == FakeSave(kLevel1, 1));
+  // A new game before its first checkpoint: the game writes the save with no map yet (as in real
+  // runs: the header, then mostly zeros). That is a good save, backed up like any other.
+  std::vector<uint8_t> fresh(kSaveFileSize, 0);
+  fresh[1] = 0x01;
+  fresh[2] = 0xBD;
+  fresh[3] = 0x17;
+  test::WriteBytes(save, fresh);
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == fresh);
+  // A profile with no save yet is still nothing to back up, not damage.
+  test::WriteBytes(layout.Root(2) / kProfileFolder / "Profile1", test::Pattern(kProfileFileSize, 1));
+  CHECK(RotateSaveBackups(layout.Root(2)).outcome == BackupOutcome::kNoSave);
+}
+
+TEST(slots_backups_fill_a_gap_without_dropping_one) {
+  // Killed between two renames of a rotation: 1 has moved to 2, the new one never reached 1.
+  const SlotLayout layout = LayoutIn("slots_backups_gap");
+  const fs::path root = layout.Root(1);
+  const fs::path backups = root / "save-backups";
+  const fs::path save = root / kProfileFolder / "Save1.sav";
+  const fs::path in_backup = fs::path(kProfileFolder) / "Save1.sav";
+  WriteGameFolder(root, FakeSave(kLevel1, 1));
+  for (uint32_t seed = 1; seed <= 3; ++seed) {
+    test::WriteBytes(save, FakeSave(kLevel1, seed));
+    CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  }
+  fs::remove_all(backups / "3");
+  fs::rename(backups / "2", backups / "3");
+  fs::rename(backups / "1", backups / "2");  // 1 missing, 2 = save 3, 3 = save 2; save 1 is gone already
+  test::WriteBytes(save, FakeSave(kLevel1, 4));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel1, 4));
+  CHECK(test::ReadBytes(backups / "2" / in_backup) == FakeSave(kLevel1, 3));
+  CHECK(test::ReadBytes(backups / "3" / in_backup) == FakeSave(kLevel1, 2));
+
+  // A gap in the middle: only the backups above it move.
+  fs::remove_all(backups / "2");
+  test::WriteBytes(save, FakeSave(kLevel1, 5));
+  CHECK(RotateSaveBackups(root).outcome == BackupOutcome::kRotated);
+  CHECK(test::ReadBytes(backups / "1" / in_backup) == FakeSave(kLevel1, 5));
+  CHECK(test::ReadBytes(backups / "2" / in_backup) == FakeSave(kLevel1, 4));
+  CHECK(test::ReadBytes(backups / "3" / in_backup) == FakeSave(kLevel1, 2));
+  CHECK(!fs::exists(backups / "4"));
 }
 
 TEST(slots_uninstall_game_files_leave_every_slot) {

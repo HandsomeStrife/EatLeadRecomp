@@ -3,6 +3,7 @@
 #include "save_slots.h"
 
 #include <algorithm>
+#include <iterator>
 #include <cerrno>
 #include <array>
 #include <cstdlib>
@@ -281,6 +282,22 @@ std::optional<int> ChapterOfMap(uint64_t map_id) {
   return std::nullopt;
 }
 
+uint64_t SaveMapId(const uint8_t* id) {
+  uint64_t map = 0;
+  for (int i = 0; i < 8; ++i) map = (map << 8) | id[i];  // big-endian, as the console wrote it
+  return map;
+}
+
+bool LooksLikeGameSave(const std::vector<uint8_t>& bytes) {
+  // Every save the game wrote starts with these bytes (seen in every one, new game or level).
+  constexpr uint8_t kHeader[] = {0x00, 0x01, 0xBD, 0x17};
+  if (bytes.size() != kSaveFileSize || !std::equal(std::begin(kHeader), std::end(kHeader), bytes.begin())) {
+    return false;
+  }
+  const uint64_t map = SaveMapId(bytes.data() + 8);
+  return map == 0 || ChapterOfMap(map).has_value();
+}
+
 std::vector<fs::path> GameSaveFolders(const fs::path& root) {
   std::vector<fs::path> folders;
   std::error_code ec;
@@ -322,9 +339,7 @@ SlotProgress ReadProgress(const fs::path& root) {
     FileReader reader;
     uint8_t id[8];
     if (!progress.damaged && reader.Open(save) && reader.ReadAt(8, id, sizeof(id))) {
-      uint64_t map = 0;
-      for (uint8_t byte : id) map = (map << 8) | byte;  // big-endian, as the console wrote it
-      progress.chapter = ChapterOfMap(map);
+      progress.chapter = ChapterOfMap(SaveMapId(id));
     }
   } else if (!profile.empty()) {
     progress.state = SlotState::kStarted;
@@ -474,11 +489,18 @@ BackupResult RotateSaveBackups(const fs::path& root) {
   if (!current) return {BackupOutcome::kFailed, current.error()};
   bool has_save = false;
   for (const auto& [name, bytes] : *current) {
-    if (!IsSaveFile(fs::path(name).filename().string())) continue;
-    // A save cut short or never finished (a crash while the game wrote it): backing it up would push
-    // a good backup out.
+    // A save or profile cut short, or the right size but never filled in (a power cut can keep the
+    // new size and lose the data): backing it up would push a good backup out.
+    const std::string file = fs::path(name).filename().string();
+    if (file.starts_with("Profile") && bytes.size() != kProfileFileSize) {
+      return {BackupOutcome::kDamaged, std::format("{} is {} bytes, not {}", name, bytes.size(), kProfileFileSize)};
+    }
+    if (!IsSaveFile(file)) continue;
     if (bytes.size() != kSaveFileSize) {
       return {BackupOutcome::kDamaged, std::format("{} is {} bytes, not {}", name, bytes.size(), kSaveFileSize)};
+    }
+    if (!LooksLikeGameSave(bytes)) {
+      return {BackupOutcome::kDamaged, std::format("{} isn't a save the game wrote (no header, or no level it has)", name)};
     }
     has_save = true;
   }
@@ -502,10 +524,17 @@ BackupResult RotateSaveBackups(const fs::path& root) {
       return {BackupOutcome::kFailed, std::format("can't write {}", PathToUtf8(file))};
     }
   }
-  fs::remove_all(backups / std::to_string(kSaveBackups), ec);
-  for (int i = kSaveBackups - 1; i >= 1; --i) {
-    const fs::path from = backups / std::to_string(i);
-    if (Exists(from)) fs::rename(from, backups / std::to_string(i + 1), ec);
+  // Shift 1 up only as far as the first gap: after a crash between two renames, the next start fills
+  // the gap and keeps every older backup. With no gap, the oldest is dropped.
+  int gap = 1;
+  while (gap <= kSaveBackups && Exists(backups / std::to_string(gap))) ++gap;
+  if (gap > kSaveBackups) {
+    gap = kSaveBackups;
+    fs::remove_all(backups / std::to_string(gap), ec);
+    if (ec) return {BackupOutcome::kFailed, std::format("can't drop backup {}: {}", gap, ec.message())};
+  }
+  for (int i = gap - 1; i >= 1; --i) {
+    fs::rename(backups / std::to_string(i), backups / std::to_string(i + 1), ec);
     if (ec) return {BackupOutcome::kFailed, std::format("can't move backup {}: {}", i, ec.message())};
   }
   fs::rename(staging, newest, ec);

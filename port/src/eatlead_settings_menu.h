@@ -48,6 +48,10 @@ class SettingsMenuSettings final : public rex::SettingOwner {
 
 SettingsMenuSettings& Settings();
 
+// The save slot being played (launcher::ConfiguredSaveSlot), for the rollback question: older
+// versions have no slots and play Save 1.
+void SetSaveSlot(int slot);
+
 // TitleApp::OnInit (UI thread): the panel's font, and the input system for key capture.
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 

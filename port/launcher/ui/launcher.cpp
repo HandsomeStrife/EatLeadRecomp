@@ -453,7 +453,7 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& 
  * Shows the save picker until the player plays a slot or quits. The controller is read here: the
  * dialog takes no exclusive input, which would hide the pads. Returns the slot, or nothing.
  */
-std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker) {
+std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker, bool first) {
   SlotPickerDialog dialog(picker, LauncherLanguage());
   rex::ui::IUISystem& ui = app.GetUI();
   rex::ScopeGuard listening = ui.AddEventListener(dialog);
@@ -464,7 +464,11 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker) {
   PickerPad pad;
   const auto started = std::chrono::steady_clock::now();
   auto refreshed = started;
-  if (const std::string debug = GetSaveSlotSettings().debug_pick.Get(); !debug.empty()) {
+  if (const std::string debug = GetSaveSlotSettings().debug_pick.Get(); !first && !debug.empty()) {
+    // A scripted run never waits for a player: the slot it picked was taken, so it stops.
+    REXLOG_WARN("launcher: slots: debug pick {} was taken meanwhile", debug);
+    return std::nullopt;
+  } else if (!debug.empty()) {
     auto lock = dialog.Lock();
     if (debug == "new") {
       picker.NewSlot();
@@ -552,28 +556,30 @@ bool SettleSaveSlot(rex::app::TitleApp& app, const rex::CLIArgList& args, SlotLo
   if (ShouldShowPicker(count, asked, start.from_restart, !locked)) {
     lock.Unlock();
     SlotPicker picker(layout, start.slot, metadata, MoveToTrash);
-    const std::optional<int> chosen = RunSlotPicker(app, picker);
-    metadata = picker.Metadata();
-    if (!chosen) {
-      REXLOG_INFO("launcher: slots: closed without choosing");
-      return false;
-    }
-    slot = *chosen;
-    if (slot != start.slot) {
-      // The SDK has already fixed this copy's user folder: the next copy starts in the slot.
-      metadata.last = slot;
-      if (auto saved = metadata.Save(layout.MetadataFile()); !saved) {
-        REXLOG_WARN("launcher: slots: {}", saved.error());
+    for (bool first = true;; first = false) {
+      const std::optional<int> chosen = RunSlotPicker(app, picker, first);
+      metadata = picker.Metadata();
+      if (!chosen) {
+        REXLOG_INFO("launcher: slots: closed without choosing");
+        return false;
       }
-      SetSlotEnvironment(slot);
-      REXLOG_INFO("launcher: slots: restarting into slot {}", slot);
-      if (!RestartWithSameArgs(args)) REXLOG_ERROR("launcher: slots: couldn't restart into slot {}", slot);
-      return false;
-    }
-    // A short wait: another copy's picker checking which slots are in use holds each lock briefly.
-    if (!lock.TryLock(layout, slot, std::chrono::seconds(1))) {
-      REXLOG_WARN("launcher: slots: slot {} was taken by another copy meanwhile", slot);
-      return false;
+      slot = *chosen;
+      if (slot != start.slot) {
+        // The SDK has already fixed this copy's user folder: the next copy starts in the slot.
+        metadata.last = slot;
+        if (auto saved = metadata.Save(layout.MetadataFile()); !saved) {
+          REXLOG_WARN("launcher: slots: {}", saved.error());
+        }
+        SetSlotEnvironment(slot);
+        REXLOG_INFO("launcher: slots: restarting into slot {}", slot);
+        if (!RestartWithSameArgs(args)) REXLOG_ERROR("launcher: slots: couldn't restart into slot {}", slot);
+        return false;
+      }
+      // A short wait: another copy's picker checking which slots are in use holds each lock briefly.
+      if (lock.TryLock(layout, slot, std::chrono::seconds(1))) break;
+      // Back to the picker, which says the slot is in use, so the player sees why rather than the
+      // program just closing.
+      picker.Taken();
     }
   }
   // Inherited by the program's own restarts (an update, PC Settings), which keep this slot.
@@ -590,6 +596,11 @@ bool SettleSaveSlot(rex::app::TitleApp& app, const rex::CLIArgList& args, SlotLo
   return true;
 }
 }  // namespace
+
+int ConfiguredSaveSlot() {
+  if (REX_PATHS().user_root.GetLayer() > rex::SettingLayer::kTitle) return 0;
+  return g_slot_start.slot;
+}
 
 std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
   ReportContext context;

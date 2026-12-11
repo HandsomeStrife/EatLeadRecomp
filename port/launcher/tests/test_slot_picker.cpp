@@ -96,6 +96,31 @@ TEST(picker_delete_needs_an_explicit_yes) {
   CHECK(fs::exists(f.layout.Root(1) / kSave));
 }
 
+TEST(picker_slot_taken_after_choosing_goes_back_to_the_list) {
+  // Chosen while free, then another copy locked it first: the launcher reopens the picker, which
+  // says why, instead of the program closing with only a log line.
+  Fixture f("picker_taken", 1);
+  SlotPicker picker = f.Picker(2);
+  picker.Handle(PickerInput::kAccept);
+  CHECK(picker.Chosen() == 2);
+  picker.Taken();  // held only for a moment: free again, so no "in use"
+  CHECK(!picker.Chosen() && picker.Message() == PickerMessage::kNone && !picker.Slots()[1].in_use);
+  picker.Handle(PickerInput::kAccept);
+  CHECK(picker.Chosen() == 2);
+  SlotLock other;
+  CHECK(other.TryLock(f.layout, 2));
+  picker.Taken();
+  CHECK(!picker.Chosen() && picker.Message() == PickerMessage::kInUse);
+  CHECK(picker.Screen() == PickerScreen::kList && picker.Slots()[1].in_use);
+  CHECK(picker.TakeLog().back() == "slot 2 was taken by another copy meanwhile");
+  picker.Handle(PickerInput::kAccept);  // still held: still refused
+  CHECK(!picker.Chosen());
+  other.Unlock();
+  picker.Refresh();
+  picker.Handle(PickerInput::kAccept);  // the other copy closed: playable again
+  CHECK(picker.Chosen() == 2);
+}
+
 TEST(picker_slot_in_use_cant_be_played_or_deleted) {
   Fixture f("picker_in_use", 1);
   SlotLock other;

@@ -58,6 +58,8 @@ class SlotPicker {
 
   /** The actions, for the dialog's buttons; the pad and keys come through Handle. */
   void Play();
+  /** The chosen slot was taken by another copy before this one could lock it: back to the list, saying so. */
+  void Taken();
   void NewSlot();
   void BeginRename();
   void BeginDelete();

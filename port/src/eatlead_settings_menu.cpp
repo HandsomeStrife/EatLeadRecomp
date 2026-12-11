@@ -45,6 +45,7 @@ namespace eatlead::settings_menu {
 namespace {
 
 SettingsMenuSettings g_settings;
+std::atomic<int> g_save_slot{0};
 
 using Clock = std::chrono::steady_clock;
 
@@ -837,6 +838,8 @@ class Panel final : public rex::ui::DialogBase {
         break;
       case State::kConfirmRollback:
         text = Tr(lang, "confirm.rollback");
+        // Older versions know nothing of save slots: they play user\, Save 1.
+        if (g_save_slot.load() > 1) text += "\n\n" + std::string(Tr(lang, "slots.rollback_note"));
         break;
       default:
         return;
@@ -896,6 +899,8 @@ std::string PromptKey(const char* binding, const char* pad_letter) {
 Lang Language() {
   return g_lang.load();
 }
+
+void SetSaveSlot(int slot) { g_save_slot = slot; }
 
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input) {
   g_ui = &ui;

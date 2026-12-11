@@ -2,6 +2,9 @@
 
 #include "update_dialog.h"
 
+#include "eatlead_strings.h"
+#include "launcher.h"
+
 #include <format>
 
 #include <imgui.h>
@@ -104,6 +107,8 @@ bool UpdateDialog::Draw(ImGuiIO& io) {
       Wrapped(std::format("It failed to start more than once since it was installed. You can go back to "
                           "version {}, which you were using before. Saves and settings are kept either way.",
                           from_));
+      // Older versions know nothing of save slots: they play user\, Save 1.
+      if (ConfiguredSaveSlot() > 1) Warning(std::string(Tr(Lang::kEnglish, "slots.rollback_note")));
       if (Button(std::format("Go back to {}", from_).c_str())) choice_ = Choice::kRollback;
       ImGui::SameLine();
       if (Button(std::format("Keep {}", version_).c_str())) choice_ = Choice::kKeep;

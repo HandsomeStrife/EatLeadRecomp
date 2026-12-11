@@ -127,6 +127,18 @@ void SlotPicker::Play() {
   log_.push_back(std::format("slot {} chosen", slot->number));
 }
 
+void SlotPicker::Taken() {
+  if (!chosen_) return;
+  log_.push_back(std::format("slot {} was taken by another copy meanwhile", *chosen_));
+  const int number = *chosen_;
+  chosen_.reset();
+  Refresh();
+  // The lock may only have been held for a moment (another copy's picker checking it): then it's free
+  // again and playable, so don't say otherwise.
+  const auto slot = std::find_if(slots_.begin(), slots_.end(), [&](const PickerSlot& s) { return s.number == number; });
+  if (slot != slots_.end() && slot->in_use) SetMessage(PickerMessage::kInUse);
+}
+
 void SlotPicker::NewSlot() {
   if (screen_ != PickerScreen::kList) return;
   auto created = CreateSlot(layout_);

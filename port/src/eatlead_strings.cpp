@@ -568,11 +568,26 @@ constexpr Text kTexts[] = {
       "Se mueven a la carpeta deleted-slots, así que aún puedes recuperarlos."}},
     {"slots.yes_delete", {"Yes, delete", "Oui, supprimer", "Ja, löschen", "Sì, elimina", "Sí, borrar"}},
     {"slots.msg_in_use",
-     {"That save is being played by another copy of the game. Close it first.",
-      "Cette sauvegarde est utilisée par une autre copie du jeu. Fermez-la d'abord.",
-      "Dieser Spielstand wird von einer anderen Kopie des Spiels benutzt. Schließe sie zuerst.",
-      "Questo salvataggio è in uso da un'altra copia del gioco. Chiudila prima.",
-      "Otra copia del juego está usando esta partida. Ciérrala primero."}},
+     {"That save is being played by another copy of the game. Close it first (or end eatlead.exe in Task Manager).",
+      "Cette sauvegarde est utilisée par une autre copie du jeu. Fermez-la d'abord (ou terminez eatlead.exe dans le "
+      "Gestionnaire des tâches).",
+      "Dieser Spielstand wird von einer anderen Kopie des Spiels benutzt. Schließe sie zuerst (oder beende eatlead.exe "
+      "im Task-Manager).",
+      "Questo salvataggio è in uso da un'altra copia del gioco. Chiudila prima (o termina eatlead.exe in Gestione "
+      "attività).",
+      "Otra copia del juego está usando esta partida. Ciérrala primero (o finaliza eatlead.exe en el Administrador de "
+      "tareas)."}},
+    {"slots.rollback_note",
+     {"The older version has no save slots, so it will play the first save slot, not the one you're on now. Your other saves are "
+      "kept for when you update again.",
+      "L'ancienne version n'a pas d'emplacements de sauvegarde. Elle jouera donc le premier emplacement, pas celui en cours. "
+      "Vos autres sauvegardes sont gardées pour la prochaine mise à jour.",
+      "Die ältere Version kennt keine Speicherplätze. Sie spielt daher den ersten Speicherplatz, nicht den jetzigen. Deine anderen "
+      "Spielstände bleiben für das nächste Update erhalten.",
+      "La versione precedente non ha slot di salvataggio, quindi userà il primo slot, non quello attuale. Gli altri "
+      "salvataggi restano per il prossimo aggiornamento.",
+      "La versión anterior no tiene ranuras de guardado, así que usará la primera ranura, no la actual. Tus otras partidas "
+      "se conservan para cuando vuelvas a actualizar."}},
     {"slots.msg_create_failed",
      {"A new save slot couldn't be made: {detail}", "Impossible de créer un emplacement" NB ": {detail}",
       "Der Speicherplatz konnte nicht angelegt werden: {detail}", "Impossibile creare lo slot: {detail}",

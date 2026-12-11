@@ -32,6 +32,8 @@ inline constexpr size_t kMaxSlotNameBytes = 32;
 inline constexpr const char* kSlotEnvVar = "EATLEAD_SAVE_SLOT";
 /** Eat Lead's checkpoint save is always this size (the save worker writes it whole). */
 inline constexpr uint64_t kSaveFileSize = 316388;
+/** And its profile file (Profile1) this size: 4100 bytes in every one seen. */
+inline constexpr uint64_t kProfileFileSize = 4100;
 inline constexpr int kChapterCount = 8;
 /** Backups kept of a slot's save, newest first: save-backups\1 to \3. */
 inline constexpr int kSaveBackups = 3;
@@ -85,6 +87,14 @@ struct SlotProgress {
 
 /** The chapter (1 to 8) of a level's map id, the id at offset 8 of Save1.sav. */
 std::optional<int> ChapterOfMap(uint64_t map_id);
+/** The map id in a save's 8 bytes at offset 8. */
+uint64_t SaveMapId(const uint8_t* id);
+/**
+ * Whether a save of the right size is one the game wrote: its header, and a level the game has, or
+ * none (0: a new game before its first checkpoint, which the game also saves). Garbage, or zeros
+ * kept by a power cut, is neither.
+ */
+bool LooksLikeGameSave(const std::vector<uint8_t>& bytes);
 
 /** What a slot holds. Only reads. */
 SlotProgress ReadProgress(const fs::path& root);
@@ -171,7 +181,8 @@ enum class BackupOutcome {
   kNoSave,   ///< Nothing to back up.
   kSame,     ///< The newest backup already matches.
   kRotated,  ///< A new backup 1; the older ones moved down.
-  kDamaged,  ///< The save is the wrong size: not backed up, so the good backups stay.
+  kDamaged,  ///< The save or profile looks damaged (wrong size, or no level the game has): not
+             ///< backed up, so the good backups stay.
   kFailed,
 };
 
@@ -183,6 +194,7 @@ struct BackupResult {
 /**
  * Copies a slot's save folders to <root>\save-backups\1, moving older backups to 2 and 3 and
  * dropping the fourth. Run at start-up, before the game can write. Only reads the save itself.
+ * Backups only shift into a gap: one missing (a crash mid-rotation) is filled, never an older one dropped.
  */
 BackupResult RotateSaveBackups(const fs::path& root);
 
