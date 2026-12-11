@@ -307,6 +307,20 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   `DG_Options` is let through once), waits for it to show, then seven Downs and A, 200 ms apart, after a 400 ms settle.
   It stops at `DG_ControllerLayout` (or its `_Proxy`), and gives up, pressing nothing more, on any other dialog, a
   player press, or 5 s without the expected screen. B, B then backs out through the game's own screens.
+- **The guard on the way back (review R1):** backing out passes the let-through `DG_Options` again, the game's live
+  screen. A change there asks "accept these changes?", and YES makes the game save `Profile1` (op 14). So from the
+  layout screen until that `DG_Options` has closed, the player's pad reaches the game only with the buttons that leave:
+  B, BACK and START on the layout screen, B alone on `DG_Options` (sticks and triggers zeroed). Nothing is pressed for
+  the player. The game's Hide ops do not name their dialog, so a screen counts as closed on a Hide op within 1 s of a
+  leave press. The guard ends there, on any dialog shown (PC Settings again included), or after 60 s on one screen, so a
+  missed Hide cannot leave the menus behind on B alone for long. The help text says "Press Back twice to return to the
+  menu" (five languages).
+  - **Why this and not pressing the second B for the player** (the review's option a): nothing tells us when the game's
+    `DG_Options` takes input again after the layout closes (no show op), so a synthetic B is a timing guess. Too early,
+    it is lost and the player is left on the live screen; and a player who presses B themselves as well (the reflex, or
+    because ours seemed slow) sends that B on to the main menu (back to the title screen) or the pause menu (resumes the
+    game). The guard presses nothing: when a signal is missed, the worst case is one screen that takes only B, for at
+    most a minute.
 - **Fallback (`use_game_options_screen`):** turns off the routing, the read override and the gamma override together
   (one setting, so they cannot disagree), and hides the seven rows. Options shows the game's dialog with PC Settings at
   its bottom, as before. Switched while running, it reapplies gamma and the volumes from the profile.
@@ -320,11 +334,16 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 - **Unit:** `game_options_logic_test.cpp` (indices, clamping, the carry-over and invert migration in all four cases,
   which values are carried, the layout walk: order, spacing, every give-up path); `settings_menu_logic_test.cpp`
   (`TestGameOptionRows`: the rows, steps and ends, Controller layout's visibility and effect, the fallback hiding them).
+  `TestLayoutGuard` (R1): the buttons let through on each screen, a Hide needs a leave press within 1 s before it, one
+  press closes one screen, the proxy's show and Hide move nothing on, START is no leave press on `DG_Options`, any dialog
+  shown ends the guard, the 60 s timeout per screen, nothing pressed for the player.
 - **Headless (`settings_menu_suite.sh`):** O and P (main menu and pause: Options opens PC Settings, the op is consumed,
   the game's dialog never shows, the held A/B stay in the panel, Options still focused); F (fallback: the game's dialog
   shows, reads the profile, PC Settings row works, nothing of ours applied); N (quit items off, on the fallback); G
   (every option takes effect and is read back by the game; config written); H (carry-over with migration and a kept
-  player value; Profile1 hash unchanged over two boots); Y (Controller layout walk and back). A, W, V, K: page and row
+  player value; Profile1 hash unchanged over two boots); Y (Controller layout walk and back, the guard's two steps);
+  Z (R1, the reviewer's repro: layout, B, Up x4, Left x4, B, A: no `DG_YesNo`, no op 14, the A opens PC Settings on
+  the menu). A, W, V, K: page and row
   counts updated (Audio page, *Mute in the background* moved). `quit_suite.sh` C now runs on the fallback (it tests the
   glyphs on the game's own Controller Layout); `prompts_suite.sh` X checks that Esc closes PC Settings.
 
@@ -366,11 +385,19 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
    autoplay screenshot is taken before the presenter, so it cannot show this). Check that it survives alt-tab,
    switching window mode, and a restart.
 3. **Controller layout row** with a real pad and with the keyboard: the screen opens, B twice returns to the menu, nothing
-   else gets pressed. Also from the pause menu.
+   else gets pressed. Also from the pause menu. **R1:** after the first B, on the game's Options, try a slider (Left,
+   Right, A, the stick): nothing must move; B closes it without "accept these changes?". With the keyboard in a level's
+   pause menu, Esc (START) does nothing on the game's Options; E (B) works.
 4. **Invert vertical aim** with mouse **Direct** aim, mouse **Through the stick** (must invert once, not twice) and the
    controller.
-5. **Upgrade:** over the current playtest build with a save whose game Options were changed: the first start carries
-   them over (sound and brightness unchanged), and `eatlead.toml` gets the `[eatlead_game]` section.
+5. **Upgrade (review R3):** over the current playtest build with a save whose game Options were changed (not the
+   defaults: e.g. music 55%, aim speed 0.85, invert on): the first start carries them over (sound and brightness
+   unchanged), and `eatlead.toml` gets the `[eatlead_game]` section. Check the log's `carried over from the profile`
+   line holds those values, not the defaults (0.75 / 0.75 / off): the carry-over runs at the first world tick after
+   save op 3 and assumes the profile is in memory by then (it was in every headless run); on a slow disk it might not be.
+6. **Volume change during a cutscene (review R4):** pause in a cutscene, change a volume, resume. The rerun of the game's
+   `AudioSetupFromProfile` sets every bus of the four groups and may undo the cutscene's ducking of effects and music until
+   the game's own next setup. Listen for effects or music jumping up for the rest of the cutscene.
 
 ## Wiki changes needed (not pushed; the wiki is Dan's to publish)
 
@@ -384,8 +411,8 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   the background** (moved from Game) | "No sound while another window is in front." | On.
 - *Controls* table: replace the **Invert mouse Y** row with **Invert vertical aim** | "Up looks down, with the controller
   and the mouse alike." | Off. Add **Controller aim speed** | "How fast the right stick turns the camera. The mouse has
-  its own sensitivity." | 0.75x. Add **Controller layout** | "Shows the game's picture of the controller. Back returns to
-  the menu." | (blank).
+  its own sensitivity." | 0.75x. Add **Controller layout** | "Shows the game's picture of the controller. Press Back
+  twice to return to the menu." | (blank).
 - *Game* table: remove **Mute in the background**; add **Use the game's own Options screen** | "Options opens the game's
   original screen again, with PC Settings at its bottom. Volume, brightness, aim speed and invert then come from that
   screen and are kept in each save slot." | Off. Change **Reset all PC settings** to "Puts every setting in the menu back
@@ -405,3 +432,15 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 **PC Settings**, **Display** ..."), Updating.md line 48 and Reporting-a-problem.md line 27 ("open **Options**, then
 **PC Settings**, then the **Updates** page"): drop the PC Settings step ("open **Options** (PC Settings opens), then the
 **Updates** page").
+
+## Review fixes (2026-12-11, notes/review-one-settings-menu.md)
+
+- **R2:** merged origin/main (PRs #40 disc icon, #41 Report a problem) with a merge commit. Seven conflicts, all both
+  sides added; kept both. `settings_menu_suite.sh`: both sides had added a run F; ours (the game's own screen) keeps F,
+  #41's fallback-folder report run is now **D**. No page or row count had to change: #40's *Game icon from your disc*
+  row (Display) is registered on Windows only, so it is hidden on Linux where the suites run, and #41's *Report a
+  problem* row is on the Updates page, which no run of this branch walks by count (#41's own E and D reach it with LB
+  from Display and Up from the top, neither of which the Audio page moves). On Windows, Display has one row more below
+  Brightness, so runs that count Up from the top of Display (G, H1, W) would land one row off there; the suites do not run on Windows.
+- **R1:** the guard above, run Z, the Y checks, `TestLayoutGuard`, the help text.
+- **R3, R4:** items 5 and 6 of the Windows list.

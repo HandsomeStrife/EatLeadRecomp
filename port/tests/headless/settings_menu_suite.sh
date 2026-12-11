@@ -25,6 +25,9 @@
 #      Profile1's hash is the same after two boots that change every option
 #   Y  the Controller layout row walks to the game's Controller Layout screen; B backs out to the
 #      menu, where Options opens PC Settings again
+#   Z  review R1: back from the layout screen, the game's own Options passed on the way cannot be
+#      changed: the reviewer's repro (B, Up x4 to Music, Left x4, B, A for YES) asks nothing, saves
+#      no profile, and its A lands on the menu, where Options opens PC Settings
 #   M  Invert vertical aim and the mouse in gameplay: Direct aim inverts, through the stick the game
 #      inverts (once, not twice)
 #   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
@@ -154,7 +157,7 @@ zip_file() { unzip -p "$1" "$2" 2>/dev/null; }
 # What-happened text: spaces at the ends, a blank line, and this machine's home folder, which the
 # rest of the report scrubs but the tester's own words keep.
 REPORT_TEXT="  It froze at the docks.  Saves in $HOME/x  "
-for t in ${*:-A I R L T C O P F N G H Y M W V K E D}; do case $t in
+for t in ${*:-A I R L T C O P F N G H Y Z M W V K E D}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -640,11 +643,64 @@ quit")
      check "the layout screen shows" Y has "Show\( DG_ControllerLayout "
      check "and the walk ends there" Y has "eatlead_game: controller layout: shown"
      check "it never gives up" Y lacks "controller layout: (gave up|stopped)"
+     check "the first B closes the layout screen (guard: only B on the game's Options)" Y \
+       has "eatlead_game: controller layout: closed; only B reaches the game's Options"
+     check "the second B closes the game's Options (guard off)" Y has "eatlead_game: controller layout: back on the menu"
+     check "the guard never times out" Y lacks "controller layout: guard off"
      n=$(between "$out/Y/all.log" "MARKER back on the menu" "autoplay: finished" | grep -c "settings_menu: opened (the game's Options)")
      if [ "$n" -eq 1 ]; then pass Y "B, B back to the menu: Options opens PC Settings again"; else
        fail Y "B, B back to the menu: Options opens PC Settings again ($n)"; fi
      check "the script ran without failures" Y has "autoplay: finished, 0 failure"
      check "no crash" Y lacks "crash report|Unhandled" ;;
+  Z) # Review R1, its repro: on the layout screen B, then on the game's DG_Options (let through for
+     # the walk) Up x4 to Music, Left x4, B, A. Before the fix the Lefts changed Music, B asked
+     # "accept these changes?" (DG_YesNo) and A on YES made the game save Profile1 (op 14). Now only
+     # B reaches that screen: nothing changes, B closes it without asking, and the A lands on the
+     # menu's Options row, which opens PC Settings.
+     rm -f "$out/Z.toml"
+     f=$(script Z "$TO_MENU
+wait 6
+press DOWN
+wait 1
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 30
+wait 2
+$(press_n RB 3)
+$(press_n UP 5)
+press A
+wait_for controller layout: shown 20
+wait 3
+marker layout up
+press B
+wait 3
+marker on the game's options
+$(press_n UP 4)
+$(press_n LEFT 4)
+press B
+wait 3
+marker yes
+press A
+wait 4
+marker end
+press B
+wait 3
+quit")
+     run Z 220 "$f" --eatlead_resume.debug_log=true --eatlead_game.debug_log=true
+     log=$out/Z/all.log
+     check "the walk reaches the layout screen" Z has "eatlead_game: controller layout: shown"
+     check "B closes it; only B reaches the game's Options" Z has "controller layout: closed; only B reaches the game's Options"
+     check "B closes the game's Options" Z has "eatlead_game: controller layout: back on the menu"
+     n=$(between "$log" "MARKER layout up" "autoplay: finished" | grep -c "DG_YesNo")
+     if [ "$n" -eq 0 ]; then pass Z "no \"accept these changes?\" (no DG_YesNo)"; else fail Z "no \"accept these changes?\" ($n DG_YesNo lines)"; fi
+     n=$(between "$log" "MARKER layout up" "autoplay: finished" | grep -c "save op [0-9A-F]* op 14 ")
+     if [ "$n" -eq 0 ]; then pass Z "no profile save (no op 14)"; else fail Z "no profile save ($n op 14)"; fi
+     n=$(between "$log" "MARKER yes" "MARKER end" | grep -c "settings_menu: opened (the game's Options)")
+     if [ "$n" -eq 1 ]; then pass Z "the A meant for YES lands on the menu: Options opens PC Settings"; else
+       fail Z "the A meant for YES lands on the menu: Options opens PC Settings ($n)"; fi
+     check "the script ran without failures" Z has "autoplay: finished, 0 failure"
+     check "no crash" Z lacks "crash report|Unhandled" ;;
   M) # Invert vertical aim and the mouse, in gameplay (flow_G.txt's way in). Mouse down turns the
      # view down (negative) with Direct aim; with invert on, up. Through the stick, the mouse layer
      # never inverts (the game's camera script does, reading Invert Aim Pitch as -1 from us), so the

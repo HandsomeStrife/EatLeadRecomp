@@ -73,10 +73,13 @@ DialogName ClassifyDialog(const std::string& op_text);
 // screen, and once for the Controller Layout walk. Game thread.
 bool ShouldReplaceOptions();
 
-// The PC Settings row "Controller layout": the panel has closed; walk to the game's screen.
+// The PC Settings row "Controller layout": the panel has closed; walk to the game's screen. Back
+// out, only the buttons that leave reach the game until its Options has closed (LayoutWalk).
 void StartControllerLayout();
-// The dialog-op listener (eatlead_settings_menu.cpp) saw a dialog show, for that walk. Game thread.
+// The dialog-op listener (eatlead_settings_menu.cpp) saw a dialog show, or a Hide op run, for that
+// walk. Game thread.
 void OnDialogShown(DialogName name);
+void OnDialogHidden();
 
 // From the save-op hook (eatlead_resume.cpp), after the game ran op `number`. Game thread.
 void AfterSaveOp(int number);

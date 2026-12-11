@@ -357,7 +357,11 @@ void RunPendingAudioSetup(PPCContext& ctx, u8* base) {
 std::mutex g_walk_mutex;
 LayoutWalk g_walk;
 std::atomic<bool> g_walk_running{false};
-std::atomic<bool> g_player_pressed{false};
+// The buttons of the player's that reach the game (LayoutWalk::Allowed): all but while the guard
+// after the layout screen is on.
+std::atomic<uint16_t> g_walk_allowed{0xFFFF};
+std::atomic<uint16_t> g_player_pressed{0};  // new presses since the walk last took them
+std::atomic<int64_t> g_player_pressed_ms{0};
 std::atomic<uint16_t> g_player_buttons{0};
 std::atomic<bool> g_let_options_through{false};
 uint16_t g_previous_buttons = 0;  // polling thread
@@ -367,6 +371,15 @@ void LogWalk() {  // g_walk_mutex held
     REXLOG_INFO("eatlead_game: {}", why);
   }
   g_walk_running = g_walk.Running();
+  g_walk_allowed = g_walk.Allowed();
+}
+
+// The player's presses since the last call, to the walk (before a dialog op too: the game can run
+// the Hide op of a press in the frame it reads it). g_walk_mutex held.
+void TakePlayerInput() {
+  if (const uint16_t pressed = g_player_pressed.exchange(0)) {
+    g_walk.OnPlayerInput(pressed, g_player_pressed_ms.load());
+  }
 }
 
 void WalkFrame() {
@@ -376,9 +389,7 @@ void WalkFrame() {
   uint16_t press = 0;
   {
     std::lock_guard lock(g_walk_mutex);
-    if (g_player_pressed.exchange(false)) {
-      g_walk.OnPlayerInput();
-    }
+    TakePlayerInput();
     press = g_walk.Tick(NowMs(), g_player_buttons.load() == 0);
     g_let_options_through = g_walk.WantsOptions();
     LogWalk();
@@ -388,17 +399,26 @@ void WalkFrame() {
   }
 }
 
-// The player's own presses (the walk's go in after the filters, so they never show here).
+// The player's own presses (the walk's go in after the filters, so they never show here). While
+// the guard is on, the rest of the pad is taken away from the game.
 void PadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   if (user != 0) {
     return;
   }
   const uint16_t buttons = connected ? pad.buttons : 0;
   g_player_buttons.store(buttons);
-  if (g_walk_running.load() && (buttons & ~g_previous_buttons) != 0) {
-    g_player_pressed = true;
+  const uint16_t pressed = static_cast<uint16_t>(buttons & ~g_previous_buttons);
+  if (g_walk_running.load() && pressed != 0) {
+    g_player_pressed_ms = NowMs();
+    g_player_pressed.fetch_or(pressed);
   }
   g_previous_buttons = buttons;
+  const uint16_t allowed = g_walk_allowed.load();
+  if (connected && allowed != 0xFFFF) {
+    pad.buttons &= allowed;
+    pad.left_trigger = pad.right_trigger = 0;
+    pad.lx = pad.ly = pad.rx = pad.ry = 0;
+  }
 }
 
 void OnFrame() {
@@ -525,10 +545,21 @@ void OnDialogShown(DialogName name) {
     return;
   }
   std::lock_guard lock(g_walk_mutex);
+  TakePlayerInput();
   g_walk.OnShow(name == DialogName::kOptions          ? LayoutWalk::Dialog::kOptions
                 : name == DialogName::kControllerLayout ? LayoutWalk::Dialog::kLayout
                                                         : LayoutWalk::Dialog::kOther,
                 NowMs());
+  LogWalk();
+}
+
+void OnDialogHidden() {
+  if (!g_walk_running.load()) {
+    return;
+  }
+  std::lock_guard lock(g_walk_mutex);
+  TakePlayerInput();
+  g_walk.OnHide(NowMs());
   LogWalk();
 }
 

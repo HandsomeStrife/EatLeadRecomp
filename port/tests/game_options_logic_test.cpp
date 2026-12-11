@@ -175,10 +175,10 @@ void TestLayoutWalk() {
     Check(t.presses.back() == LayoutWalk::kButtonA && t.Count(LayoutWalk::kButtonA) == 2,
           "then A on Controller Layout");
     t.w.OnShow(LayoutWalk::Dialog::kLayout, t.now);
-    Check(!t.w.Running(), "done once the layout screen shows");
+    Check(t.w.Guarding(), "the layout screen shows: the guard is on");
     Check(std::string(t.w.TakeLog() ? "x" : "") == "x", "and says so");
     t.Frames(100);
-    Check(t.Count(LayoutWalk::kButtonA) == 2, "nothing after it");
+    Check(t.Count(LayoutWalk::kButtonA) == 2, "nothing pressed after it");
   }
   {
     // Presses are spaced: the game reads one press per poll pair.
@@ -223,7 +223,7 @@ void TestLayoutWalk() {
     t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now);
     t.Frames(40);
     const size_t before = t.presses.size();
-    t.w.OnPlayerInput();
+    t.w.OnPlayerInput(LayoutWalk::kButtonA, t.now);
     t.Frames(200);
     Check(!t.w.Running() && t.presses.size() == before, "the player's press stops the walk");
   }
@@ -239,8 +239,129 @@ void TestLayoutWalk() {
     // that chose the row).
     Walk t;
     t.w.Start(t.now);
-    t.w.OnPlayerInput();
+    t.w.OnPlayerInput(LayoutWalk::kButtonA, t.now);
     Check(t.w.Running(), "the choosing press does not stop it");
+  }
+}
+
+// To the layout screen, as TestLayoutWalk: the guard is on.
+Walk ToLayout() {
+  Walk t;
+  t.w.Start(t.now);
+  t.Frames(1);
+  t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now);
+  t.Frames(200);
+  t.w.OnShow(LayoutWalk::Dialog::kLayout, t.now);
+  t.w.TakeLog();
+  return t;
+}
+
+// Review R1: back from the layout screen, the game's live DG_Options must not be usable: a change
+// there, then YES, would make the game save its profile.
+void TestLayoutGuard() {
+  constexpr uint16_t kAll = 0xFFFF;
+  constexpr uint16_t kLeft = 0x0004;
+  {
+    Walk t = ToLayout();
+    const size_t presses = t.presses.size();
+    Check(t.w.Allowed() == (LayoutWalk::kButtonB | LayoutWalk::kButtonBack | LayoutWalk::kButtonStart),
+          "on the layout screen only B, BACK and START reach the game");
+    // The proxy shows first, then the real screen: no change.
+    t.w.OnShow(LayoutWalk::Dialog::kLayout, t.now);
+    Check(t.w.Guarding() && t.w.TakeLog() == nullptr, "the real layout screen after its proxy: still on");
+    // A Hide op with no leave press before it (the proxy's): nothing moves on.
+    t.Frames(10);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "a Hide with no press before it: still on the layout");
+    // A press the guard takes away is no leave press.
+    t.w.OnPlayerInput(LayoutWalk::kButtonA, t.now);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "A (taken away) then a Hide: still on the layout");
+    // B, and the game hides the layout screen: DG_Options is back, B alone reaches it.
+    t.Frames(30);
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+    t.Frames(2);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions && t.w.Allowed() == LayoutWalk::kButtonB,
+          "B, Hide: on the game's Options only B reaches the game");
+    Check(!(t.w.Allowed() & kLeft) && !(t.w.Allowed() & LayoutWalk::kButtonA) &&
+              !(t.w.Allowed() & LayoutWalk::kButtonStart),
+          "no slider or row there can be changed (Left, A, START taken away)");
+    // The same B's Hide seen twice does not close two screens: the next needs its own press.
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "one press closes one screen");
+    // Left, then a Hide: not a leave press.
+    t.Frames(30);
+    t.w.OnPlayerInput(kLeft, t.now);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "Left then a Hide: still on the game's Options");
+    // B again, the Options close: back on the menu, every button is the player's again.
+    t.Frames(30);
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+    t.Frames(1);
+    t.w.OnHide(t.now);
+    Check(!t.w.Running() && t.w.Allowed() == kAll, "B, Hide: back on the menu, the guard is off");
+    Check(t.w.TakeLog() != nullptr, "and says so");
+    t.Frames(100);
+    Check(t.presses.size() == presses, "nothing was ever pressed for the player");
+  }
+  {
+    // A Hide long after the press is not that press's.
+    Walk t = ToLayout();
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+    t.Frames(LayoutWalk::kHideAfterLeaveMs / 16 + 5);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "a Hide over a second after B: still on the layout");
+  }
+  {
+    // START and BACK leave the layout screen too (as the glyphs see it).
+    Walk t = ToLayout();
+    t.w.OnPlayerInput(LayoutWalk::kButtonStart, t.now);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "START, Hide: the layout closed");
+    // On DG_Options only B: START is taken away, so its Hide moves nothing on.
+    t.Frames(30);
+    t.w.OnPlayerInput(LayoutWalk::kButtonStart, t.now);
+    t.w.OnHide(t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "START on the game's Options is no leave press");
+  }
+  {
+    // Another dialog shows (PC Settings again, a storage prompt): the guard is off at once.
+    Walk t = ToLayout();
+    t.w.OnShow(LayoutWalk::Dialog::kOther, t.now);
+    Check(!t.w.Running() && t.w.Allowed() == kAll, "another dialog: guard off");
+    Walk u = ToLayout();
+    u.w.OnPlayerInput(LayoutWalk::kButtonB, u.now);
+    u.w.OnHide(u.now);
+    u.w.OnShow(LayoutWalk::Dialog::kOptions, u.now);
+    Check(!u.w.Running() && u.w.Allowed() == kAll, "Options shown again (PC Settings opens): guard off");
+  }
+  {
+    // A missed Hide never leaves the menus on B alone for long: one screen, at most a minute.
+    Walk t = ToLayout();
+    t.Frames(LayoutWalk::kGuardTimeoutMs / 16 - 10);
+    Check(t.w.Guarding(), "the layout screen can be looked at for a while");
+    t.Frames(20);
+    Check(!t.w.Running() && t.w.Allowed() == kAll, "then the guard times out");
+    Walk u = ToLayout();
+    u.Frames(LayoutWalk::kGuardTimeoutMs / 16 - 10);
+    u.w.OnPlayerInput(LayoutWalk::kButtonB, u.now);
+    u.w.OnHide(u.now);
+    u.Frames(20);
+    Check(u.w.GetStep() == LayoutStep::kOnOptions, "the timeout starts again on the game's Options");
+    u.Frames(LayoutWalk::kGuardTimeoutMs / 16 + 10);
+    Check(!u.w.Running(), "and ends there too");
+  }
+  {
+    // During the guard the player's presses never stop it (they are how it ends).
+    Walk t = ToLayout();
+    t.w.OnPlayerInput(LayoutWalk::kButtonA, t.now);
+    Check(t.w.Guarding(), "a press during the guard does not stop it");
+    // Not guarding: everything reaches the game.
+    Walk u;
+    Check(u.w.Allowed() == kAll, "no walk: every button");
+    u.w.Start(u.now);
+    Check(u.w.Allowed() == kAll, "during the walk itself: every button (a press stops it)");
   }
 }
 
@@ -253,6 +374,7 @@ int main() {
   TestCarryWhich();
   TestChanged();
   TestLayoutWalk();
+  TestLayoutGuard();
   if (g_failures == 0) {
     std::printf("game_options_logic_test: all passed\n");
   }

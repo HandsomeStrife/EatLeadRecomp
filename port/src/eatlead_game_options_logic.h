@@ -119,9 +119,18 @@ inline bool Changed(double a, double b) {
 // The game's Controller Layout screen (the 360 pad picture) is the eighth row of its Options
 // dialog, which the port no longer shows. The PC Settings row "Controller layout" closes the panel
 // and walks there with the game's own menus: the menu's Options row is still focused (opening PC
-// Settings consumed its ShowDialog), so A, then once DG_Options shows, seven Downs and A. B then
-// backs out through the game's own screens. Anything unexpected ends the walk with nothing more
-// pressed.
+// Settings consumed its ShowDialog), so A, then once DG_Options shows, seven Downs and A. Anything
+// unexpected ends the walk with nothing more pressed.
+//
+// Back out, the player passes the game's live DG_Options again (review R1): a change there would
+// ask "accept these changes?", and YES makes the game save its profile (Profile1). So from the
+// layout screen until that DG_Options has closed, a guard lets only the buttons that leave through
+// the player's pad: B, BACK and START on the layout screen (they close it), B alone on DG_Options
+// (with nothing changed it closes without asking). Nothing is ever pressed for the player. The game's
+// Hide ops do not name their dialog, so a screen counts as closed on a Hide op that follows a leave
+// press (a press the game ignored, or a Hide of the layout's proxy, moves nothing on). The guard
+// ends there, on any dialog shown, or after kGuardTimeoutMs on one screen, so a missed Hide can
+// never leave the menus behind it on B alone for long.
 
 enum class LayoutStep : uint8_t {
   kOff,
@@ -129,21 +138,29 @@ enum class LayoutStep : uint8_t {
   kWaitOptions,  // A pressed on the menu's Options row: wait for DG_Options to show
   kDowns,        // DG_Options is up: the Downs, one at a time
   kWaitLayout,   // A pressed on Controller Layout: wait for it to show
+  kOnLayout,     // the layout screen is up: only its leave buttons reach the game
+  kOnOptions,    // it closed, the let-through DG_Options is back: only B reaches the game
 };
 
 class LayoutWalk {
  public:
   static constexpr uint16_t kButtonDown = 0x0002;
+  static constexpr uint16_t kButtonStart = 0x0010;
+  static constexpr uint16_t kButtonBack = 0x0020;
   static constexpr uint16_t kButtonA = 0x1000;
+  static constexpr uint16_t kButtonB = 0x2000;
   static constexpr int kDowns = 7;
   static constexpr int64_t kSettleMs = 400;    // after a dialog shows, before the first press
   static constexpr int64_t kPressGapMs = 200;  // between presses (each is held for two polls)
   static constexpr int64_t kStepTimeoutMs = 5000;
+  static constexpr int64_t kHideAfterLeaveMs = 1000;  // a Hide op this soon after a leave press
+  static constexpr int64_t kGuardTimeoutMs = 60000;   // the most the guard stays on one screen
 
   void Start(int64_t now_ms) {
     step_ = LayoutStep::kWaitRelease;
     since_ms_ = now_ms;
     downs_ = 0;
+    leave_ms_ = kNever;
     log_ = "controller layout: walking there";
   }
   bool Running() const { return step_ != LayoutStep::kOff; }
@@ -157,21 +174,55 @@ class LayoutWalk {
       since_ms_ = now_ms;
       next_press_ms_ = now_ms + kSettleMs;
     } else if (step_ == LayoutStep::kWaitLayout && dialog == Dialog::kLayout) {
-      Stop("controller layout: shown");
+      Enter(LayoutStep::kOnLayout, now_ms, "controller layout: shown (only B, BACK, START reach it)");
+    } else if (step_ == LayoutStep::kOnLayout && dialog == Dialog::kLayout) {
+      // The layout screen shows through a proxy: the real one follows.
+    } else if (Guarding()) {
+      Stop("controller layout: guard off (another dialog showed)");
     } else if (step_ != LayoutStep::kOff && step_ != LayoutStep::kWaitRelease) {
       Stop("controller layout: gave up (another dialog showed)");
     }
   }
-  // The player pressed something of their own: they take over.
-  void OnPlayerInput() {
-    if (step_ != LayoutStep::kOff && step_ != LayoutStep::kWaitRelease) {
+  // The game ran a Hide op (which does not say what it hides).
+  void OnHide(int64_t now_ms) {
+    if (!Guarding() || leave_ms_ == kNever || now_ms - leave_ms_ > kHideAfterLeaveMs) {
+      return;
+    }
+    if (step_ == LayoutStep::kOnLayout) {
+      Enter(LayoutStep::kOnOptions, now_ms, "controller layout: closed; only B reaches the game's Options");
+    } else {
+      Stop("controller layout: back on the menu (the game's Options closed)");
+    }
+  }
+  // The player pressed something of their own (buttons: the new presses). During the walk they
+  // take over; during the guard a leave press is noted for OnHide.
+  void OnPlayerInput(uint16_t pressed, int64_t now_ms) {
+    if (Guarding()) {
+      if (pressed & Allowed()) {
+        leave_ms_ = now_ms;
+      }
+    } else if (step_ != LayoutStep::kOff && step_ != LayoutStep::kWaitRelease) {
       Stop("controller layout: stopped (the player pressed something)");
     }
+  }
+  // While the guard is on, only these of the player's buttons reach the game (and no stick or
+  // trigger); otherwise all of them.
+  bool Guarding() const { return step_ == LayoutStep::kOnLayout || step_ == LayoutStep::kOnOptions; }
+  uint16_t Allowed() const {
+    return step_ == LayoutStep::kOnLayout    ? static_cast<uint16_t>(kButtonB | kButtonBack | kButtonStart)
+           : step_ == LayoutStep::kOnOptions ? kButtonB
+                                             : static_cast<uint16_t>(0xFFFF);
   }
   // Each game frame. The buttons to press now (0 for none). `released`: no player button held.
   uint16_t Tick(int64_t now_ms, bool released) {
     switch (step_) {
       case LayoutStep::kOff:
+        return 0;
+      case LayoutStep::kOnLayout:
+      case LayoutStep::kOnOptions:
+        if (now_ms - since_ms_ > kGuardTimeoutMs) {
+          Stop("controller layout: guard off (timed out)");
+        }
         return 0;
       case LayoutStep::kWaitRelease:
         if (!released) {
@@ -215,7 +266,14 @@ class LayoutWalk {
   bool WantsOptions() const { return step_ == LayoutStep::kWaitOptions; }
 
  private:
+  static constexpr int64_t kNever = INT64_MIN;
   bool TimedOut(int64_t now_ms) const { return now_ms - since_ms_ > kStepTimeoutMs; }
+  void Enter(LayoutStep step, int64_t now_ms, const char* why) {
+    step_ = step;
+    since_ms_ = now_ms;
+    leave_ms_ = kNever;
+    log_ = why;
+  }
   void Stop(const char* why) {
     step_ = LayoutStep::kOff;
     log_ = why;
@@ -225,6 +283,7 @@ class LayoutWalk {
   int64_t since_ms_ = 0;
   int64_t next_press_ms_ = 0;
   int downs_ = 0;
+  int64_t leave_ms_ = kNever;
   const char* log_ = nullptr;
 };
 

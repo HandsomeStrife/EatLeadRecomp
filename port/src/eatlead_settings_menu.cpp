@@ -624,7 +624,11 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
 //   rows): PC Settings holds its settings (eatlead_game_options.h), unless the player chose the
 //   game's own screen.
 bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
-  if (kind != dialog_ops::Kind::kShow || op == 0) {
+  if (kind == dialog_ops::Kind::kHide) {
+    game_options::OnDialogHidden();  // the Controller Layout walk's guard follows the screens closing
+    return false;
+  }
+  if (op == 0) {
     return false;
   }
   if (op == quit::PcSettingsOp()) {
