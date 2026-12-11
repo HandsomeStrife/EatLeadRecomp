@@ -7,6 +7,7 @@
 #include "eatlead_game_state.h"
 #include "eatlead_kbm.h"
 #include "eatlead_pad.h"
+#include "eatlead_report_box.h"
 #include "eatlead_quit.h"
 #include "eatlead_settings_menu_logic.h"
 #include "eatlead_strings.h"
@@ -303,7 +304,7 @@ struct ReportJob {
 ReportHooks g_report_hooks;                // set before the title launches
 std::shared_ptr<ReportJob> g_report_job;   // g_mutex
 std::array<char, 4096> g_report_buffer{};  // g_mutex: the text box's text
-bool g_report_typing = false;              // UI thread: the text box has the keyboard
+ReportBoxState g_report_box;               // UI thread: the text box (typing, focus)
 std::atomic<bool> g_report_focus_text{false};
 void StartReport();
 void OpenReportFolder();
@@ -433,10 +434,11 @@ void HandleCommand(Command command, const char* source) {
   const bool was_reporting = g_menu.GetState() == State::kReport;
   const Effect effect = g_menu.Handle(command);
   if (!was_reporting && g_menu.GetState() == State::kReport) {
-    // The dialog opened: its box starts with the debug text (headless runs can't type), and with
-    // the keyboard in use, typing goes straight in.
-    const std::string text = g_settings.debug_report_text.Get().substr(0, g_report_buffer.size() - 1);
-    g_menu.SetReportText(text);
+    // The dialog opened: its box holds what was typed before a cancel (or the debug text: headless
+    // runs can't type), and with the keyboard in use, typing goes straight in.
+    const std::string debug_text = g_settings.debug_report_text.Get();
+    if (!debug_text.empty()) g_menu.SetReportText(debug_text.substr(0, g_report_buffer.size() - 1));
+    const std::string text = g_menu.GetReportText().substr(0, g_report_buffer.size() - 1);
     std::fill(g_report_buffer.begin(), g_report_buffer.end(), '\0');
     std::copy(text.begin(), text.end(), g_report_buffer.begin());
     g_report_focus_text = kbm::PromptsWantKbm();
@@ -732,14 +734,16 @@ class Panel final : public rex::ui::DialogBase {
     // ImGui does not claim the keyboard (a focused ImGui window would mark them handled). Typing
     // in the report's box is the exception: those keys are text, and must not press buttons.
     CollectReport();
-    if (g_menu.GetState() != State::kReport) {
-      g_report_typing = false;
+    // The box is drawn only on the dialog's first page: anywhere else nothing types (a mouse click
+    // on Save while typing moves on with the box still flagged).
+    if (g_menu.GetState() != State::kReport || g_menu.GetReportPhase() != ReportPhase::kEdit) {
+      g_report_box.typing = false;
     }
-    if (!g_report_typing) {
+    if (!g_report_box.typing) {
       ImGui::SetNextFrameWantCaptureKeyboard(false);
     }
     PollCapture();
-    if (!g_report_typing) {
+    if (!g_report_box.typing) {
       KeyboardNav();
     }
     if (!g_open.load()) {
@@ -1042,14 +1046,20 @@ class Panel final : public rex::ui::DialogBase {
                     "<  " + tr("report.kind." + ReportKinds()[kind]) + "  >", width, size);
         ImGui::TextColored(g_menu.GetReportItem() == ReportItem::kText ? kAmber : kText, "%s",
                            tr("report.text_label").c_str());
-        if (ImGui::InputTextMultiline("##what", g_report_buffer.data(), g_report_buffer.size(),
-                                      ImVec2(width, size * 5.0f))) {
+        if (g_report_focus_text.exchange(false)) {
+          g_report_box.focus = true;
+        }
+        const ReportBoxFrame box =
+            ReportTextBox(g_report_buffer.data(), g_report_buffer.size(), ImVec2(width, size * 5.0f), g_report_box);
+        if (box.changed) {
           g_menu.SetReportText(g_report_buffer.data());
         }
-        if (g_report_focus_text.exchange(false)) {
-          ImGui::SetKeyboardFocusHere(-1);
+        typing = g_report_box.typing;
+        if (box.ended) {
+          // Esc or Tab: done typing, the text kept. The cursor goes to Save; a second Esc (now the
+          // menu's own back) leaves the dialog, which keeps the text for its next open.
+          g_menu.SetReportItem(ReportItem::kSave);
         }
-        typing = ImGui::IsItemActive();
         if (ImGui::IsItemActivated()) {
           g_menu.SetReportItem(ReportItem::kText);
         }
@@ -1085,18 +1095,6 @@ class Panel final : public rex::ui::DialogBase {
         }
       }
       ImGui::PopTextWrapPos();
-      // Typing: Esc cancels the dialog as B does, Tab ends the typing (the keys are ImGui's now,
-      // not the keyboard and mouse layer's, so they are read here).
-      if (typing && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        ImGui::ClearActiveID();
-        typing = false;
-        HandleCommand(Command::kBack, "keyboard");
-      } else if (typing && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
-        ImGui::ClearActiveID();
-        typing = false;
-        g_menu.SetReportItem(ReportItem::kSave);
-      }
-      g_report_typing = typing;
       // Button prompts.
       ImVec2 at = ImGui::GetCursorScreenPos();
       at.y += size * 0.3f;

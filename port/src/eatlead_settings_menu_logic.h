@@ -131,7 +131,8 @@ enum class State : uint8_t {
 
 // The "Report a problem" dialog. kEdit: the player picks a kind and types; kSaving: the report is
 // being written on another thread; then kSaved or kFailed. B / Esc leave it in any phase (a write
-// still running finishes on its own; its result is dropped).
+// still running finishes on its own; its result is dropped). The kind and the text stay until a
+// report is saved, so leaving the dialog never loses them.
 enum class ReportPhase : uint8_t { kEdit, kSaving, kSaved, kFailed };
 // What the dialog's cursor can be on. kEdit: kKind, kText, kSave, kCancel; kSaved and kFailed:
 // kOpenFolder, kClose; kSaving: kClose.

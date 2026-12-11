@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <format>
@@ -67,6 +68,18 @@ std::string ReadTail(const fs::path& path, uint64_t max_bytes) {
   if (!text.empty() && !reader.ReadAt(start, text.data(), text.size())) return {};
   if (start) text = "[... earlier part of the log left out ...]\n" + text;
   return text;
+}
+
+/** Creates an empty file, failing if anything already has that name. */
+bool CreateNewFile(const fs::path& path) {
+#ifdef _WIN32
+  std::FILE* file = _wfopen(path.c_str(), L"wbx");
+#else
+  std::FILE* file = std::fopen(path.c_str(), "wbx");
+#endif
+  if (!file) return false;
+  std::fclose(file);
+  return true;
 }
 
 std::string Gib(uint64_t bytes) { return std::format("{:.1f} GB", bytes / double(1ull << 30)); }
@@ -199,14 +212,31 @@ std::expected<fs::path, std::string> WriteReport(const ReportContext& context, c
   }
 
   const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-  const fs::path zip_path = folder / std::format("EatLead-problem-report-{:%Y%m%d-%H%M%S}.zip", now);
+  const std::string stem = std::format("EatLead-problem-report-{:%Y%m%d-%H%M%S}", now);
   fs::create_directories(folder, ec);
   if (std::error_code dir_ec; !fs::is_directory(folder, dir_ec)) {
     return std::unexpected(std::format("Couldn't use the folder {}", PathToUtf8(folder)));
   }
+  // Two reports in one second (a slow write and a second save, a double click) each get a name of
+  // their own: the name is taken by creating the file, which fails if it exists, so two writers
+  // can never pick the same one.
+  fs::path zip_path;
+  for (int n = 1; n <= 99 && zip_path.empty(); ++n) {
+    const fs::path candidate = folder / (n == 1 ? stem + ".zip" : std::format("{}-{}.zip", stem, n));
+    if (CreateNewFile(candidate)) {
+      zip_path = candidate;
+    } else if (std::error_code exists_ec; !fs::exists(candidate, exists_ec)) {
+      return std::unexpected(std::format("Couldn't create {} in {}", PathToUtf8(candidate.filename()),
+                                         PathToUtf8(folder)));
+    }
+  }
+  if (zip_path.empty()) {
+    return std::unexpected(std::format("Too many reports in {} this second", PathToUtf8(folder)));
+  }
   mz_zip_archive zip{};
   const std::string zip_utf8 = PathToUtf8(zip_path);
   if (!mz_zip_writer_init_file(&zip, zip_utf8.c_str(), 0)) {
+    fs::remove(zip_path, ec);
     return std::unexpected(std::format("Couldn't create {} in {}", PathToUtf8(zip_path.filename()),
                                        PathToUtf8(folder)));
   }

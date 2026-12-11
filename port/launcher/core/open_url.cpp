@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 #else
 #include <spawn.h>
@@ -43,8 +44,11 @@ bool OpenFolder(const std::filesystem::path& folder) {
   std::error_code ec;
   if (std::filesystem::symlink_status(folder, ec).type() != std::filesystem::file_type::directory) return false;
 #ifdef _WIN32
+  // Shell extensions may need COM on the calling thread (often a fresh one here).
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
   const auto result = reinterpret_cast<INT_PTR>(
       ShellExecuteW(nullptr, L"explore", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+  if (SUCCEEDED(com)) CoUninitialize();
   return result > 32;
 #else
   // Not waited for: without a file manager xdg-open may never return, and the caller is a screen's

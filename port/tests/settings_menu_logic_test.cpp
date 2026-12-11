@@ -572,6 +572,21 @@ void TestReport() {
   menu.Handle(Command::kAccept);
   Check(menu.GetState() == State::kBrowse, "Cancel closes the dialog");
 
+  // Leaving the dialog never loses what was picked or typed: the next open has it back.
+  OpenReport(menu);
+  menu.Handle(Command::kRight);
+  menu.SetReportText("half a description");
+  menu.Handle(Command::kBack);
+  Check(OpenReport(menu) && menu.GetReportKind() == 1 && menu.GetReportText() == "half a description",
+        "B and reopen: the kind and the text are kept");
+  menu.SetReportItem(ReportItem::kCancel);
+  menu.Handle(Command::kAccept);
+  Check(OpenReport(menu) && menu.GetReportText() == "half a description", "Cancel and reopen: the text is kept");
+  Check(menu.GetReportItem() == ReportItem::kKind, "reopen: the cursor starts on the kind");
+  menu.Handle(Command::kLeft);
+  menu.SetReportText("");
+  menu.Handle(Command::kBack);
+
   // Save: the writer gets the kind and the text as typed, and the dialog waits for it.
   OpenReport(menu);
   menu.Handle(Command::kRight);
@@ -601,9 +616,11 @@ void TestReport() {
   Check(menu.ReportSerial() == serial + 1, "each save has its own number");
   menu.OnReportDone(serial, saved);
   Check(menu.GetReportPhase() == ReportPhase::kSaving, "an older save's outcome is ignored");
+  menu.SetReportText("second try");
   menu.OnReportDone(serial + 1, saved);
   Check(menu.GetReportPhase() == ReportPhase::kSaved && menu.GetReportItem() == ReportItem::kOpenFolder,
         "saved: Open folder first");
+  Check(menu.GetReportText().empty() && menu.GetReportKind() == 0, "saved: the next report starts clean");
   Check(menu.Handle(Command::kAccept).kind == Effect::kOpenFolder, "A: open the folder");
   Check(menu.GetState() == State::kReport, "opening the folder keeps the dialog");
   menu.Handle(Command::kRight);
@@ -636,11 +653,13 @@ void TestReport() {
   Check(ReportResultText(failed, Lang::kGerman).find("/x/logs") != std::string::npos, "failed, German: the folder");
   // A failure lands like a save, with Open folder for the logs.
   OpenReport(menu);
+  menu.SetReportText("after a failure");
   menu.SetReportItem(ReportItem::kSave);
   menu.Handle(Command::kAccept);
   menu.OnReportDone(menu.ReportSerial(), failed);
   Check(menu.GetReportPhase() == ReportPhase::kFailed && menu.GetReportItem() == ReportItem::kOpenFolder,
         "failed: Open folder (the logs) first");
+  Check(menu.GetReportText() == "after a failure", "failed: the text is kept for another try");
   menu.OnReportDone(menu.ReportSerial(), ReportOutcome{});
   Check(menu.GetReportPhase() == ReportPhase::kFailed, "an outcome lands once");
   menu.Handle(Command::kBack);

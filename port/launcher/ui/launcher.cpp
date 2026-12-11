@@ -684,6 +684,7 @@ ReportContext MakeReportContext(const LauncherPaths& paths, const std::string& n
 std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
   const ReportContext context = MakeReportContext(paths, note);
   const fs::path desktop = ReportFolder();
+  rex::log::Flush();  // this run's log, up to now
   auto written = WriteProblemReportToFirst(context, CollectSystemInfo(), {desktop, ReportFallbackFolder(context)});
   if (!written) {
     REXLOG_ERROR("launcher: problem report failed: {}", written.error());

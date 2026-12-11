@@ -1,6 +1,7 @@
 // eatlead launcher tests - playtest helpers: finding the game, preflight rules, problem reports
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <map>
 
@@ -133,6 +134,11 @@ TEST(report_zip_contents) {
   for (int i = 0; i < 5; ++i) {
     test::WriteBytes(paths.LogRoot() / std::format("eatlead_00{}.log", i), {'l', 'o', 'g', static_cast<uint8_t>('0' + i)});
   }
+  // Only logs: not an icon made from the disc, or anything else that lands in the logs folder, even
+  // when it is newer than every log.
+  test::WriteBytes(paths.LogRoot() / "title.ico", {'I', 'C', 'O'});
+  test::WriteBytes(paths.LogRoot() / "notes.txt", {'t', 'x', 't'});
+  test::WriteBytes(paths.LogRoot() / "eatlead.log.bak", {'b', 'a', 'k'});
   ReportContext context{paths, "0.1.0-playtest.1", "copy, health 0", "It crashed on level 2"};
   SystemInfo system;
   system.os = "TestOS";
@@ -145,6 +151,8 @@ TEST(report_zip_contents) {
   CHECK(files.contains("system.txt"));
   CHECK(files.contains("install.toml"));
   CHECK(std::ranges::count_if(files, [](const auto& f) { return f.first.starts_with("logs/"); }) == 3);
+  CHECK(std::ranges::all_of(files, [](const auto& f) { return !f.first.starts_with("logs/") || f.first.ends_with(".log"); }));
+  CHECK(everything.find("ICO") == std::string::npos && everything.find("bak") == std::string::npos);
   CHECK(files.contains("what-happened.txt"));
   CHECK(everything.find("It crashed on level 2") != std::string::npos);
   CHECK(everything.find(home_text) == std::string::npos);  // The home folder never appears.
@@ -229,4 +237,35 @@ TEST(report_falls_back_when_the_desktop_fails) {
   // A Desktop that is a file itself.
   auto into_file = WriteProblemReport(context, SystemInfo{}, root / "blocker");
   CHECK(!into_file.has_value());
+}
+
+TEST(reports_in_the_same_second_get_their_own_names) {
+  // A slow save and a second one, or a double click: never one file for two reports.
+  const fs::path root = test::TempDir("report-names");
+  std::vector<fs::path> written;
+  for (int i = 0; i < 3; ++i) {
+    ReportContext context{ReportPaths(root), "0.1.0", "copy, health 0", std::format("report {}", i)};
+    auto zip_path = WriteProblemReport(context, SystemInfo{}, root / "Desktop");
+    CHECK(zip_path.has_value());
+    if (zip_path) written.push_back(*zip_path);
+  }
+  CHECK(written.size() == 3);
+  if (written.size() != 3) return;
+  CHECK(written[0] != written[1] && written[1] != written[2] && written[0] != written[2]);
+  for (int i = 0; i < 3; ++i) {
+    const auto files = ReadZip(written[i]);
+    CHECK(files.contains("what-happened.txt") && files.at("what-happened.txt") == std::format("report {}", i));
+  }
+  // A name taken by something else (here a folder) is skipped, not overwritten or failed on.
+  const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+  for (int s = 0; s < 3; ++s) {
+    const std::string stem = std::format("EatLead-problem-report-{:%Y%m%d-%H%M%S}", now + std::chrono::seconds(s));
+    fs::create_directories(root / "Taken" / (stem + ".zip"));
+  }
+  ReportContext context{ReportPaths(root), "0.1.0", "copy, health 0", "taken"};
+  auto zip_path = WriteProblemReport(context, SystemInfo{}, root / "Taken");
+  CHECK(zip_path.has_value());
+  if (zip_path) {
+    CHECK(zip_path->filename().string().ends_with("-2.zip"));
+  }
 }

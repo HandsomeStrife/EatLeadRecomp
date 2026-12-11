@@ -336,9 +336,8 @@ Effect Menu::DoAction(const Row& row) {
     case Action::kReport:
       state_ = State::kReport;
       report_phase_ = ReportPhase::kEdit;
+      // The kind and the text stay from a dialog left without saving: typed text is never lost.
       report_item_ = ReportItem::kKind;
-      report_kind_ = 0;
-      report_text_.clear();
       return {Effect::kNone, "report dialog"};
     case Action::kVerify:
     case Action::kWizard:
@@ -522,6 +521,10 @@ Effect Menu::OnReportDone(uint32_t serial, const ReportOutcome& outcome) {
   }
   report_outcome_ = outcome;
   report_phase_ = outcome.saved ? ReportPhase::kSaved : ReportPhase::kFailed;
+  if (outcome.saved) {  // it's in the file: the next report starts clean
+    report_kind_ = 0;
+    report_text_.clear();
+  }
   report_item_ = outcome.folder.empty() ? ReportItem::kClose : ReportItem::kOpenFolder;
   return {Effect::kNone, outcome.saved ? "report saved" + std::string(outcome.fallback ? " (fallback folder)" : "")
                                        : "report failed"};

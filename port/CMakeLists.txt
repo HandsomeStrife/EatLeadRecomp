@@ -89,6 +89,7 @@ rexglue_project(eatlead OUTPUT_DIR generated/default)
 set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_quit_data.cpp
                          src/eatlead_dialog_ops.cpp src/eatlead_settings_menu.cpp
                          src/eatlead_settings_menu_logic.cpp src/eatlead_settings_menu_rows.cpp
+                         src/eatlead_report_box.cpp
                          src/eatlead_strings.cpp src/eatlead_skip_intro.cpp
                          src/eatlead_cutscenes.cpp src/eatlead_pad_inject.cpp
                          src/eatlead_game_state.cpp src/eatlead_load_waits.cpp src/eatlead_focus.cpp
