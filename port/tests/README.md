@@ -10,7 +10,9 @@ Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers t
 setting changes, hitches and hint rules from the feature/skips review; and the second playtest's rules: what counts as a
 cutscene (`Classify`: QTEs and background dialogue never do), chains, auto-skip, and START where the game opens no pause menu. `autoplay_script_test.cpp` covers the autoplay
 script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
-(notes/autoplay.md). `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
+(notes/autoplay.md). `script_rate_logic_test.cpp` covers which script reads of `UPDATES_PER_SEC` get the real rate
+(`eatlead_script_rate_logic.h`): all 26 references in the game's data by their runtime owner and expression, e.g.
+`CoverLeanStart`'s `6 / UPS` still gets 30 at 60 fps. `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
 gameplay-camera gate, the zoom carry), `cursor_logic_test.cpp` when the mouse pointer shows (a key or the controller
 hides it, the mouse shows it, desk bumps and window moves don't, mouse look keeps it hidden, a pad held at rest
 counts once) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
@@ -160,6 +162,25 @@ after the change.
 ```
 port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
 ```
+
+```
+port/tests/headless/script_rate_suite.sh    # all runs, or pass some of: T S O
+```
+The game's scripts use `UPDATES_PER_SEC` (30 on the disc; notes/60fps.md section 9) two ways: 14 references count seconds in
+updates and get the real rate, 12 turn a 30 Hz frame count into seconds and keep 30. The hook decides per reference from an
+allow-list (owner path and expression). All three runs drive `autoplay/script_rate.txt` into level 1's opening cutscene with
+`eatlead_debug.script_rate_census`, which logs every reference in memory with the value it gets: the suite checks the split
+(13 of the .gam's 25 allow-listed, 14 of 26 in level 1), that `CHAR_Biped.CoverLeanStart` `6 / UPS`, the aim assist's
+deadstick check and all three of the camera's `Reorient` references keep 30, and what the boss meter, slow motion and
+level 1's music fade get. It then checks the value a
+material fade at the cutscene's start reads, and reports its updates / `UPDATES_PER_SEC` per second of game time. That ratio
+is fps / the value given (1.0 when the script gets the frame rate): a wiring check, not a timing of any countdown. It does not
+depend on the machine's load.
+| Run | What it boots | Checks |
+|-|-|-|
+| T | `eatlead.fps=30` | census split; everything gets 30; the fade gets 30, ratio 1.0 +-5% |
+| S | 60 fps (default) | census split; the frames-to-seconds uses get 30, the boss meter and slow motion 60; the fade gets 60, ratio 1.0 |
+| O | 60 fps, `eatlead_debug.script_rate_fix=false` | the disc's behaviour: everything gets 30, the fade's ratio is 2.0 |
 
 ```
 port/tests/headless/vulkan_exit_suite.sh    # R then W; needs a Vulkan device (a GPU, or Mesa's lavapipe)
