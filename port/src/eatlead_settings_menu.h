@@ -77,6 +77,10 @@ void SetSaveSlot(int slot);
 // Without one, the Rollback row is hidden.
 void SetRollbackAvailable(bool available);
 
+// Whether Recomp Launcher started the game (launcher::StartedByRecompLauncher). Then the Updates page
+// shows that the launcher updates the game instead of our updater's rows.
+void SetUpdatesByRecompLauncher(bool launcher);
+
 // TitleApp::OnInit (UI thread): the panel's font, and the input system for key capture.
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 

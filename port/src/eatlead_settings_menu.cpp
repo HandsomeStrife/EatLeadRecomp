@@ -935,8 +935,9 @@ class Panel final : public rex::ui::DialogBase {
     ImVec2 at = ImGui::GetCursorScreenPos();
     at.y += size * 0.3f;
     const bool binding = row && row->control == Control::kBinding;
-    Prompt(draw, at, size, ButtonLabel("a", "A"),
-           Tr(lang, binding ? "prompt.add_key" : "prompt.select"));
+    if (!row || row->Selectable()) {
+      Prompt(draw, at, size, ButtonLabel("a", "A"), Tr(lang, binding ? "prompt.add_key" : "prompt.select"));
+    }
     Prompt(draw, at, size, ButtonLabel("start", "B"), Tr(lang, "prompt.back"));
     Prompt(draw, at, size, ButtonLabel("y", "Y"), Tr(lang, "prompt.default"));
     if (binding) {
@@ -1153,6 +1154,11 @@ void SetSaveSlot(int slot) { g_save_slot = slot; }
 void SetRollbackAvailable(bool available) {
   std::lock_guard lock(g_mutex);
   g_menu.SetRollbackAvailable(available);
+}
+
+void SetUpdatesByRecompLauncher(bool launcher) {
+  std::lock_guard lock(g_mutex);
+  g_menu.SetUpdatesByRecompLauncher(launcher);
 }
 
 void SetReportHooks(ReportHooks hooks) {

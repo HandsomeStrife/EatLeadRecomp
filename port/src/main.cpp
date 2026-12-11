@@ -124,6 +124,7 @@ class EatleadApp : public rex::app::TitleApp {
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
     eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
     eatlead::settings_menu::SetRollbackAvailable(eatlead::launcher::PreviousVersionKept());
+    eatlead::settings_menu::SetUpdatesByRecompLauncher(eatlead::launcher::StartedByRecompLauncher());
     // "Report a problem" in PC Settings writes the launcher's report (port/launcher/core/report).
     eatlead::settings_menu::SetReportHooks({
         [this](const std::string& description, const std::string& folder) {

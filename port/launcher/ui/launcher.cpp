@@ -59,13 +59,43 @@ namespace {
 /** The save slot Configure pointed app.user_root at, before the SDK froze it. */
 SlotStart g_slot_start;
 
+/**
+ * Tells the player why the game won't start, before any window or log exists: a message box on
+ * Windows (none headless, where nobody could close it) and stderr.
+ */
+void ShowDataFolderRefusal(const std::string& error, bool headless) {
+  const std::string message = std::format(
+      "Eat Lead can't start: {}.\n\nRecomp Launcher normally makes this folder before it starts the "
+      "game. Nothing was written or moved. Start the game from Recomp Launcher again, or check the "
+      "launch options for RECOMPLAUNCHER_DATA.",
+      error);
+  std::fprintf(stderr, "eatlead: %s\n", message.c_str());
+#ifdef _WIN32
+  if (headless) return;
+  const std::wstring wide = PathFromUtf8(message).wstring();
+  // No window of ours exists yet to own it, and another process's window mustn't. Topmost, and
+  // brought forward, so a launcher in full screen (Big Picture) can't hide it.
+  MessageBoxW(nullptr, wide.c_str(), L"Eat Lead", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+#else
+  (void)headless;
+#endif
+}
+
 }  // namespace
 
 LauncherPaths CurrentPaths() {
   const fs::path exe_dir = rex::platform::GetExecutableFolder();
-  LauncherPaths paths = ResolvePaths(exe_dir);
+  // The launcher's variables are read once, and a data folder is checked once per run: its check
+  // writes a test file, and a moment's refusal (a virus scanner) mid-run mustn't empty the paths.
+  static const RecompLauncherEnv launcher = RecompLauncherEnv::FromProcess();
+  static const bool has_data = launcher.data && !launcher.data->empty();
+  static const LauncherPaths with_data = has_data ? ResolvePaths(exe_dir, launcher) : LauncherPaths{};
+  LauncherPaths paths = has_data ? with_data : ResolvePaths(exe_dir, launcher);
+  // Main refuses to start; nothing may fall back to the exe folder meanwhile.
+  if (!paths.data_error.empty()) return paths;
   std::error_code ec;
-  if (!paths.portable && fs::exists(exe_dir / "eatlead.toml", ec)) {
+  // The launcher's data folder wins over an eatlead.toml next to the exe too.
+  if (!paths.portable && !paths.launcher_data && fs::exists(exe_dir / "eatlead.toml", ec)) {
     paths.portable = true;
     paths.config_root = exe_dir;
     paths.local_root = exe_dir;
@@ -448,7 +478,7 @@ std::optional<InstallRecord> RunWizard(rex::app::TitleApp& app, LauncherWindow& 
   *shaders_attempted = model.ShaderPrepAttempted();
   if (model.ShaderPrepAttempted()) LogShaderReport(model.ShaderPrepResult());
   if (!model.Finished()) return std::nullopt;
-  if (GetUpdaterSettings().check_on_startup.Get() != model.CheckForUpdates()) {
+  if (!paths.recomp_launcher && GetUpdaterSettings().check_on_startup.Get() != model.CheckForUpdates()) {
     (void)GetUpdaterSettings().check_on_startup.Set(rex::SettingLayer::kRuntime,
                                                     model.CheckForUpdates());
   }
@@ -672,6 +702,8 @@ int ConfiguredSaveSlot() {
 
 bool PreviousVersionKept() { return PreviousVersionKept(CurrentPaths()); }
 
+bool StartedByRecompLauncher() { return CurrentPaths().recomp_launcher; }
+
 namespace {
 ReportContext MakeReportContext(const LauncherPaths& paths, const std::string& note) {
   ReportContext context;
@@ -740,6 +772,8 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
   REX_TRY_VOID(settings.Register(GetDiscIconSettings()));
 #endif
   const LauncherPaths paths = CurrentPaths();
+  // Main has already refused to start; set nothing that would write anywhere.
+  if (!paths.data_error.empty()) return {};
   // No install yet: the wizard comes first, so open straight into an ordinary window.
   if (std::error_code ec; !fs::exists(paths.InstallRecord(), ec)) LauncherWindow::OpenWindowed(app.GetUI());
   // The save slot, now: app.user_root is frozen once the SDK's modules start. The one a restart of
@@ -756,7 +790,8 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
     return {};
   }
   // Saves and settings roam in %APPDATA%; caches and logs stay in %LOCALAPPDATA%. The SDK default
-  // is the exe folder whenever it's writable, which a per-user install always is.
+  // is the exe folder whenever it's writable, which a per-user install always is. Under Recomp
+  // Launcher with a data folder, both roots are that folder, so everything goes there.
   REX_TRY_VOID(app.root.Set(rex::SettingLayer::kTitle, paths.config_root));
   REX_TRY_VOID(app.log_root.Set(rex::SettingLayer::kTitle, paths.LogRoot()));
   REX_TRY_VOID(REX_PATHS().user_root.Set(rex::SettingLayer::kTitle, slots.Root(g_slot_start.slot)));
@@ -765,6 +800,14 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
 }
 
 int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
+  // A data folder from Recomp Launcher that can't be used: falling back to the usual folders would
+  // put this run's saves where the player's others aren't (and outside the launcher's backups), so
+  // nothing starts and nothing is written.
+  if (const LauncherPaths paths = CurrentPaths(); !paths.data_error.empty()) {
+    const auto headless = args.Get("kernel.headless");
+    ShowDataFolderRefusal(paths.data_error, headless && *headless != "false");
+    return kExitDataFolderRefused;
+  }
   // The uninstaller runs "eatlead.exe --delete-game-files" before it removes the program: delete
   // only what the install wizard copied, without opening a window.
   if (args.Has("delete-game-files")) {
@@ -774,6 +817,10 @@ int Main(rex::app::TitleApp& app, const rex::CLIArgList& args) {
     return result.ExitCode();
   }
   if (!app.Init(args)) return app.Shutdown();
+  if (const LauncherPaths paths = CurrentPaths(); paths.recomp_launcher || !paths.data_note.empty()) {
+    REXLOG_INFO("launcher: started by Recomp Launcher: {}; {}", paths.recomp_launcher ? "yes, updates are its job" : "no",
+                paths.data_note.empty() ? "no data folder given" : paths.data_note);
+  }
 
   auto& game_root = app.GetTitleRuntime().GetTitlePaths().game_root;
   const bool dev_mode = game_root.GetLayer() > rex::SettingLayer::kTitle && !game_root.Get().empty();
