@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Eat Lead PC port app icon, 16 px: the letters on an orange tile with crosshair notches. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#ff6a1f" fill-rule="evenodd" d="M3 0h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3h-10a3 3 0 0 1-3-3v-10a3 3 0 0 1 3-3z"/>
+  <g fill="#1a1d22">
+    <rect x="7" y="0" width="2" height="2"/>
+    <rect x="7" y="14" width="2" height="2"/>
+    <rect x="0" y="7" width="2" height="2"/>
+    <rect x="14" y="7" width="2" height="2"/>
+    <path d="M3 3h5v2h-3v2h2v2h-2v2h3v2h-5z"/>
+    <path d="M9 3h2v8h2v2h-4z"/>
+  </g>
+</svg>

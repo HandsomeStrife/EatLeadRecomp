@@ -110,6 +110,13 @@ rexglue_setup_host_library(eatlead_common)
 
 if (WIN32)
   add_executable(eatlead WIN32 src/main.cpp)
+  # The app icon. An absolute path, so rc.exe and llvm-rc (which compiles a preprocessed copy in
+  # the build folder) both find it; neither tracks it, hence OBJECT_DEPENDS.
+  cmake_path(SET EATLEAD_ICON NORMALIZE "${CMAKE_CURRENT_SOURCE_DIR}/../release/icon/eatlead.ico")
+  configure_file(src/eatlead.rc.in "${CMAKE_CURRENT_BINARY_DIR}/eatlead.rc" @ONLY)
+  target_sources(eatlead PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/eatlead.rc")
+  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/eatlead.rc" PROPERTIES
+                              OBJECT_DEPENDS "${EATLEAD_ICON}")
 else ()
   add_executable(eatlead src/main.cpp)
 endif ()

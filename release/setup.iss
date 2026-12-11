@@ -42,6 +42,9 @@ OutputDir={#OutputDir}
 OutputBaseFilename=EatLeadSetup
 UninstallDisplayName=Eat Lead PC port
 UninstallDisplayIcon={app}\eatlead.exe
+; The app icon (release/icon) is in eatlead.exe, so the shortcuts and the uninstall entry show it,
+; and an update that replaces the exe keeps them right.
+SetupIconFile=icon\eatlead.ico
 CloseApplications=yes
 RestartApplications=no
 
