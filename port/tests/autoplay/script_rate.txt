@@ -1,0 +1,15 @@
+# Script countdown check (port/tests/headless/script_rate_suite.sh, notes/60fps.md section 9): a
+# new game into level 1, whose opening cutscene starts with a material fade (the FX_ModMaterialVar
+# script) that reads UPDATES_PER_SEC once per update for as many updates as its length needs. The
+# suite times it from the log. Each step waits for the game, not the clock.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+wait_for skippable_gate [1-9] 120
+wait 5
+quit
