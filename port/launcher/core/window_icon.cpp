@@ -16,13 +16,13 @@ namespace {
 HICON g_big = nullptr;
 HICON g_small = nullptr;
 
-void Replace(HWND window, HICON big, HICON small) {
-  SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
-  SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small));
+void Replace(HWND window, HICON big_icon, HICON small_icon) {
+  SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big_icon));
+  SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(small_icon));
   if (g_big) DestroyIcon(g_big);
   if (g_small) DestroyIcon(g_small);
-  g_big = big;
-  g_small = small;
+  g_big = big_icon;
+  g_small = small_icon;
 }
 
 }  // namespace
@@ -38,14 +38,14 @@ bool SetWindowIconFromPng(void* hwnd, const std::vector<uint8_t>& png) {
     return CreateIconFromResourceEx(const_cast<PBYTE>(png.data()), static_cast<DWORD>(png.size()), TRUE,
                                     0x00030000, side, side, LR_DEFAULTCOLOR);
   };
-  const HICON big = make(SM_CXICON);
-  const HICON small = make(SM_CXSMICON);
-  if (!big || !small) {
-    if (big) DestroyIcon(big);
-    if (small) DestroyIcon(small);
+  const HICON big_icon = make(SM_CXICON);
+  const HICON small_icon = make(SM_CXSMICON);
+  if (!big_icon || !small_icon) {
+    if (big_icon) DestroyIcon(big_icon);
+    if (small_icon) DestroyIcon(small_icon);
     return false;
   }
-  Replace(window, big, small);
+  Replace(window, big_icon, small_icon);
   return true;
 }
 

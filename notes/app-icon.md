@@ -48,10 +48,11 @@ What happens (`port/launcher/ui/disc_icon.cpp`, called from `OnTitleLaunch`):
    - off: only a shortcut on title.ico goes back to `eatlead.exe,0`. Shortcuts the game never changed
      are not touched.
    If title.ico can't be written, shortcuts on it go back to the exe's icon.
-3. The window and its taskbar button get the PNG as their big and small icons (`WM_SETICON`, sized
+3. The window (title bar, Alt+Tab) gets the PNG as its big and small icons (`WM_SETICON`, sized
    for the window's DPI: `core/window_icon.cpp`). Off sends a null icon, so the window shows its
    class icon again, which SDL registers from eatlead.exe's icon 1.
-4. Turning the setting off or on in PC Settings applies at once, both ways.
+4. Turning the setting off or on in PC Settings applies at once, both ways, to the shortcuts and the
+   window. **Not to the taskbar button**, which changes at the next start (below).
 5. Uninstall deletes title.ico (and a stray title.ico.tmp) whatever the player answers about saves;
    the shortcuts go with the uninstall anyway.
 
@@ -61,6 +62,25 @@ Not everywhere:
 - Linux: the setting isn't registered (so its PC Settings row is hidden); the game only reads the
   image and logs its size. No shortcuts, and no window icon (the port has none of its own there to
   go back to).
+
+**The taskbar button follows at the next start, not at once** (Windows check, 2026-12-11,
+notes/wincheck-2026-12-11.md bug 2). Windows takes the button's icon from the Start menu shortcut as
+it was when the window appeared, not from `WM_SETICON`, and doesn't look again. So the first start
+shows our icon on the button (the shortcut is rewritten about a second after launch), and turning the
+setting off leaves the disc icon on the button until the game is restarted. The same happens when the
+exe is started directly. The help text and PLAYTEST.md say so.
+
+Not done, and why: the candidate fix is giving the window its own AppUserModel properties
+(`SHGetPropertyStoreForWindow`: `PKEY_AppUserModel_ID` plus `RelaunchCommand`,
+`RelaunchDisplayNameResource` and `RelaunchIconResource`, as Chrome does per profile). An explicit ID
+on the window that the shortcuts don't carry would make the taskbar use the window's icon, but it
+would also split the running game from a pinned "Eat Lead" (two buttons) and change what a pin made
+from the running game starts. Giving the shortcuts the same ID (Inno `AppUserModelID`) brings the
+shortcut icon back into play, with the same staleness. None of that can be tried without Windows, and
+it trades a cosmetic delay for a grouping change, so it waits for Dan's call and a Windows session.
+The other idea, `ITaskbarList::DeleteTab` then `AddTab` to make the taskbar look again, would most
+likely re-read the same shortcut, since the window already sends both `ICON_BIG` and `ICON_SMALL`
+(the check saw both set). It is cheap to try on Windows, but this branch doesn't ship it untried.
 
 Limits: until the game window has loaded the title (the install wizard, the shaders screen), the
 window shows our icon. The disc image is 64x64, so large Explorer views upscale it. Reinstalling with
@@ -76,7 +96,10 @@ real shell link object: on, on again, off, off again, a shortcut to another exe 
 a missing shortcut. Its window checks need a Wine that can open a window, which this server's can't,
 so they run on Windows only.
 
-Not yet checked on Windows (Dan's PC was off when this was built):
+Checked on Windows on 2026-12-11 (notes/wincheck-2026-12-11.md): 1 failed (a variable named `small`
+against rpcndr.h's `#define small char`; renamed, and the Wine test now builds with `-Dsmall=char`), 2,
+4 (shortcuts, window), 5-8 and 10 passed; the taskbar in 3 and 4 is the limit above. 9, 11 and 12
+were not run. The list as it was:
 1. The win-amd64 build compiles and links the three new files (clang-cl; `GetDpiForWindow` needs the
    Windows SDK's default target of Windows 10, which the build doesn't lower).
 2. Fresh EatLeadSetup.exe install with the desktop shortcut, then the first start past the wizard:

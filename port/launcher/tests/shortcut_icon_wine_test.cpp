@@ -130,15 +130,15 @@ void Window(const std::vector<uint8_t>& png) {
     return;
   }
   auto big = [&] { return SendMessageW(window, WM_GETICON, ICON_BIG, 0); };
-  auto small = [&] { return SendMessageW(window, WM_GETICON, ICON_SMALL, 0); };
+  auto small_icon = [&] { return SendMessageW(window, WM_GETICON, ICON_SMALL, 0); };
   Check(big() == 0, "a new window has no icon of its own (the class icon shows)");
   Check(SetWindowIconFromPng(window, png), "PNG icon set");
   const LRESULT set_big = big();
-  Check(set_big != 0 && small() != 0, "big and small icons on the window");
+  Check(set_big != 0 && small_icon() != 0, "big and small icons on the window");
   Check(!SetWindowIconFromPng(window, {1, 2, 3, 4}), "not a PNG: refused");
   Check(big() == set_big, "not a PNG: the icons stay as they were");
   ResetWindowIcon(window);
-  Check(big() == 0 && small() == 0, "reset: back to the class icon");
+  Check(big() == 0 && small_icon() == 0, "reset: back to the class icon");
   Check(!SetWindowIconFromPng(nullptr, png), "no window: refused");
   DestroyWindow(window);
 }

@@ -23,8 +23,10 @@ png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6,
 open(sys.argv[1], "wb").write(png)
 EOF
 core=$here/../core
-# Windows 10 APIs (GetDpiForWindow): the Windows SDK defaults to them, MinGW does not.
-if ! x86_64-w64-mingw32-g++ -std=c++17 -O1 -Wall -Wextra -D_WIN32_WINNT=0x0A00 -I "$here/.." \
+# Windows 10 APIs (GetDpiForWindow): the Windows SDK defaults to them, MinGW does not. The SDK's
+# rpcndr.h also does "#define small char", which MinGW does only for resources: emulate it, so a
+# variable named small fails here as it does in the real Windows build (PR #40 review).
+if ! x86_64-w64-mingw32-g++ -std=c++17 -O1 -Wall -Wextra -D_WIN32_WINNT=0x0A00 -Dsmall=char -I "$here/.." \
     "$here/shortcut_icon_wine_test.cpp" "$core/shortcut_icon.cpp" "$core/window_icon.cpp" \
     -o "$out/shortcut_icon_wine_test.exe" -static -lole32 -lshell32 -luuid -luser32 2>"$out/build.txt"; then
   cat "$out/build.txt"; echo "BUILD FAILED"; exit 1
