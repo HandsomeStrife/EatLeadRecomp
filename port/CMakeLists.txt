@@ -96,7 +96,7 @@ set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_
                          src/eatlead_frame_capture.cpp src/eatlead_pad.cpp
                          src/eatlead_glyph_sheet.cpp src/eatlead_glyphs.cpp src/eatlead_kbm.cpp
                          src/eatlead_resume.cpp
-                         src/eatlead_fov.cpp)
+                         src/eatlead_fov.cpp src/eatlead_script_rate.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
 add_library(eatlead_common OBJECT ${EATLEAD_HOST_SOURCES})

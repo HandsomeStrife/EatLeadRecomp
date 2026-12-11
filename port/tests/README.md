@@ -140,6 +140,20 @@ port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both o
 ```
 
 ```
+port/tests/headless/script_rate_suite.sh    # all runs, or pass some of: T S O
+```
+The game's scripts count seconds in updates with `UPDATES_PER_SEC` (30 on the disc; notes/60fps.md section 9), so a
+script countdown keeps pace with the game (animations follow game time, 600 ticks a second) only when that many updates
+take one second of game time. All three runs drive `autoplay/script_rate.txt` into level 1's opening cutscene, which starts
+with a material fade that reads the constant every update, and measure from `eatlead_debug.log_script_rate`'s per-read
+lines how many script seconds pass per second of game time. It does not depend on the machine's load.
+| Run | What it boots | Checks |
+|-|-|-|
+| T | `eatlead.fps=30` | the fade's script gets 30; script time runs at game time (1.0 +-5%) |
+| S | 60 fps (default) | it gets 60; script time runs at game time |
+| O | 60 fps, `eatlead_debug.script_rate_fix=false` | the bug the fix removes: it gets 30 and script time runs at 2.0x |
+
+```
 port/tests/headless/vulkan_exit_suite.sh    # R then W; needs a Vulkan device (a GPU, or Mesa's lavapipe)
 ```
 Unlike the others this runs the real Vulkan driver, since the stored pipeline list only exists there. R boots on a fresh

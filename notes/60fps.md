@@ -282,3 +282,80 @@ Option A is implemented in `port/src`, behind a port setting.
   front end). After that it's 58-61. **One hitch:** at 18:10:45 fps was 49, and that stats line came 1.16 s after the previous one, so there was a stall
   of about 150 ms on the guest thread as the title screen came up. The cause isn't known yet; pipeline compilation is the first guess.
   If it recurs at the same point on the next run with a warm `run\cache`, it isn't compilation.
+
+## 9. Script frame counts (QTE speed), 2026-12-11
+
+Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
+
+### Cause
+- The engine is tick-based and right at 60 (sections 3 and 5). The game's **scripts** are not always: they turn
+  seconds into update counts with a script constant, **`UPDATES_PER_SEC` = 30.0**, defined in
+  `Games/0000000100000001.gam` (the first gcConstant reference to it, at file offset 0xD93847, carries the name and the
+  value 30.0 at 0xD938B4). At 60 fps a script runs every update, so each "N seconds" countdown built with it
+  ends after N/2 seconds.
+- **Who uses it.** There are 25 references in the `.gam` (offset, the nearest script names):
+  - **Boss fights:** `UI_Boss_HitTracker_Fill` / `Group_FPrompt` (0x25C3643), the boss melee UI's hit tracker meter.
+  - **Slow motion:** `MGR_GameTime` (0x24831BF, 0x2484B33, 0x2485D07), the manager behind the script call
+    `GAME_SetTimeScale(scale, duration, ease in, ease out)`. Its own comment: "Calc num ease-in/out steps (update
+    frames) ... Normally, this would just use a StateTimer, instead of a frame counter". So the duration and the
+    ease of every scripted slow motion halve at 60 (from the script, not measured). The melee script has
+    "death slow mo!" next to its call.
+  - Health regen (`CalcHealthRegenPerTick`, 0xFB819F), the HUD hit arc and heartbeat (0xD93847, 0xD93A5F),
+    `UpgradeTimeLimit` (0xFC3CC3), cover lean and move delays (0x1D4227B to 0x1DBA8A7, including
+    `Cover_EdgeArriveLeanDelay_frames`), an explosive's fuse (0x1F4CAE7), `FX_ModMaterialVar` material fades
+    (0xEC10A3), music fades (`MGR_MusicFade`, seen at runtime), camera reorient (0x250421F, 0x25048B7,
+    0x2504D1B), aim assist and the camera ramp (0x2524983, 0x2524C5B, 0x2527DFF), gathering/moving (0xEAB103).
+  - These uses come from the script names next to each reference. Only the material fade was measured (below); the
+    boss meter, slow motion and the rest are read from the data, not seen running.
+- **How it is read.** gcConstant (class id 0x9E, vtable 0x8200C478) holds a handle at +8. Its Evaluate (slot 13,
+  0x82190F68, no `.pdata` entry) looks the handle up in the object table 0x82420300 (checks the object's +0x44)
+  and returns the definition's f32 at +0x58. The definition is a named object: name inline at +0x08, a 64-bit name
+  hash at +0x30 (`66aa275a2a4b4b36` for this one, the same bytes as in the `.gam` reference).
+
+### Fix (`port/src/eatlead_script_rate.cpp`)
+- `REX_HOOK_RAW(sub_82190F68)`: after the original, if the definition's name is `UPDATES_PER_SEC`, return
+  600 / ticks-per-frame: 60 at 60 fps, 30 at 30 fps (retail unchanged), and the right value for any other rate the
+  port might add (120 gives 120). The game data is not touched.
+- `eatlead_debug.script_rate_fix` (default on, debug only) turns it off for A/B and for the test's control run.
+- `eatlead_debug.log_script_rate` logs the value the scripts get, each script that reads it (its owner path, e.g.
+  `MGR_GameTime.Running`), how often per second, and every time scale change (`SetTimeScale` 0x82167DC8).
+  **Run a boss fight with it on** to see what the QTE reads and which slow-motion scales it sets.
+
+### Measured (Linux headless, `script_rate_suite.sh`, 2026-12-11)
+A script countdown of N seconds lasts N * UPDATES_PER_SEC updates; the engine's animations follow game time
+(ticks). In level 1's opening cutscene a material fade (`FX_ModMaterialVar`) reads the constant once per update, and
+`log_script_rate` logs each read with the game time. The suite takes script seconds (updates / UPDATES_PER_SEC) per
+second of game time over the fade: 1.0 means script countdowns keep pace with the animations, as on the console.
+
+| Run | fps | UPDATES_PER_SEC the script gets | fade updates | game time | wall time | script s per game s |
+|-|-|-|-|-|-|-|
+| T | 30 | 30 | 28 | 933 ms | 889 ms | **1.00** |
+| S | 60 | 60 | 58 | 967 ms | 955 ms | **1.00** |
+| O (fix off) | 60 | 30 | 58 | 967 ms | 1075 ms | **2.00** |
+
+- The fade's own length follows game time (58 updates with the fix on or off); only its per-update step uses the
+  constant, so without the fix it reaches its end value in half the time. A first version of the test timed the fade's
+  length and could not see the bug; a second timed reads per wall-clock second, which this loaded server skewed (60 fps
+  runs at about 40 fps under load). Game time is exact and load-free.
+- No boss fight can be reached headless (no save past level 1, and the profile's unlocks are bit-packed), so the QTE
+  itself is not measured. In level 1's opening and 3 minutes of gameplay, only `MGR_GameTime.Running` (once, at boot),
+  `FX_ModMaterialVar` (every update for about a second at the cutscene's start) and
+  `01_JapaneseRestaurant1.MGR_MusicFade.Ready` (once: a music fade) read the constant. Nothing set a time scale other
+  than 1.0.
+- The camera turn with the right stick held is the same with the fix on or off (it does not read the constant).
+
+### Not fixed (reported)
+1. **Slow-motion rounding.** `SetTimeScale` does `scaled = round(ticks/frame * s)`. At 60 fps a scale is rounded to
+   0.1 instead of 0.05: `MGR_GameTime`'s minimum, 0.05, becomes 1 tick of 10 (0.1), so the slowest slow motion runs
+   twice as fast as on the console; 0.25 becomes 0.3 and 0.15 becomes 0.2. Fixing it needs frames that advance 0
+   ticks (an accumulator), which the console never had and which a script dividing by the frame time would not
+   survive, so it is left alone until a boss fight shows which scales QTEs use (`log_script_rate`).
+2. **Literal per-frame logic in scripts** that does not use the constant, so it still runs per update:
+   `PeripheralChanceCheck` (0x40E3F53, AI peripheral vision: "Max chance = 1 in 30 - assuming function is called
+   every frame", so enemies notice the player from the side about twice as fast), `_o_FramesUntilReplan` and
+   `_o_FramesUntillMakeplan` (AI replanning cadence, mostly a cost), `FramesTillCleanup` (cover points),
+   "Reset TimerCount so we can spawn the shot on 2nd frame" (weapon firing, one frame), `MGR_GameTime`'s
+   "0 = one frame" duration. Changing these means patching script data; none is clearly safe without play.
+3. Anything in the boss scripts that counts updates with a literal (the prompt `Lifetime`, `HitsToFill`,
+   `TotalPctToDrain`) rather than through the constant is not covered. `log_script_rate` in a boss fight and a
+   side-by-side with `--eatlead.fps=30` will show it.
