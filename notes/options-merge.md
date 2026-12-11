@@ -444,3 +444,17 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   Brightness, so runs that count Up from the top of Display (G, H1, W) would land one row off there; the suites do not run on Windows.
 - **R1:** the guard above, run Z, the Y checks, `TestLayoutGuard`, the help text.
 - **R3, R4:** items 5 and 6 of the Windows list.
+
+### Checked on Windows (2026-12-11, Release build of this branch, own roots and config, autoplay pad presses)
+- **R1, main menu** (the Z script): B closed the layout (`Hide` 16 ms after B: "closed; only B reaches the game's
+  Options"), Up x4 and Left x4 did nothing, B closed the game's Options without `DG_YesNo` ("back on the menu"), the A
+  meant for YES opened PC Settings. No op 14 after the walk. The game ran a second Hide (`<TempObject1>.Hide(`) 0.5 s
+  after the first, inside the 1 s window: one press closing one screen is what keeps it from counting twice.
+- **R1, level 1's pause menu:** the same, plus START on the game's Options: swallowed, nothing happened. No op 14.
+- **R1 with the keyboard: not checked.** Autoplay's keys never reached the game (`keys 0000`): the window was not in
+  the foreground, and nothing was done to bring it there. Item 3 of the list above stays.
+- **R3:** main's build (2b13a5a), new player, the game's own Options: invert on, aim speed 0.85, music 0.55, YES (op 14).
+  Then this branch's build over the same user folder, no config file: `carried over from the profile: invert true
+  (profile -1, mouse false), aim speed 0.85, effects 0.75, music 0.55, ...` 15 ms after save op 3, and the config got
+  them. One run on a fast disk; item 5 (a real upgrade over the installed playtest build) stays.
+- R4 (listening) not done: needs ears.
