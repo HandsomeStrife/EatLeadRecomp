@@ -95,3 +95,11 @@ made on the branch afterwards. The review is kept as written; the fixes are at t
 **Mutation runs on Windows after the fixes** (each caught): the Windows reader treating any value
 as the launcher; a data folder alone not counting as the launcher; no trailing space/dot check; a
 file reported as missing rather than "isn't a folder"; `Row::Selectable` always true.
+
+**Windows run after the fixes** (headless, with all four roots set to a scratch folder and only
+`RECOMPLAUNCHER_DATA` set): a file, a folder name with a trailing space and one with a trailing
+dot were each refused with "isn't a folder", and a missing folder with "doesn't exist". Every run
+exited with code 78 and wrote no roots, config or folder. Launcher unit tests: 243, with only the
+three finding 7 tests failing, as on `main`. Port unit tests: all 10 C++ tests pass.
+`toml_config_test.sh` can't run on Windows because it builds with `-fPIC`, which has nothing to do
+with this PR.
