@@ -39,7 +39,7 @@ saves, updates and fixing problems.**
 - When a new version is out, the game offers to update itself when you start it. Click **Update**. Your saves and settings are kept.
 
 **Report a problem**
-- The **Report a problem** link is at the bottom of the setup window (the screens that set up the game). There isn't one inside the game yet; an in-game button is coming in the next playtest.
+- The **Report a problem** link is at the bottom of the setup window (the screens that set up the game). There isn't one inside the game yet. We're working on it.
 - If the problem happened in the game: open **Options**, **PC Settings**, the **Updates** page, and choose **Open the install wizard**. Quit the
   game, then start it again, click **Report a problem** at the bottom, then **Quit**. The game starts as normal next time.
 - It saves `EatLead-problem-report-<date>-<time>.zip` on your Desktop: a description of your PC, your PC Settings, where your game files are and the
