@@ -1,0 +1,20 @@
+# Display type suite (port/tests/headless/display_type_suite.sh, run S): the title screen on TV,
+# then PC monitor, then TV again, switched live the way the PC Settings row does it. Each "grab"
+# marker has the suite take an X screenshot of the presented window (after the gamma ramp, unlike
+# the screenshot command), 3 s after it; nothing changes for 6 s.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 300
+# The title fades in over tens of seconds on lavapipe: let it settle first.
+wait 90
+marker grab tv
+wait 6
+set kernel.display_gamma_type 1
+wait_for display type 1: gamma ramp rebuild requested 30
+wait 4
+marker grab pc
+wait 6
+set kernel.display_gamma_type 2
+wait_for display type 2: gamma ramp rebuild requested 30
+wait 4
+marker grab tv_again
+wait 6
+quit
