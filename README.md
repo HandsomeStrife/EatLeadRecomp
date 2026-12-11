@@ -39,13 +39,16 @@ saves, updates and fixing problems.**
 - When a new version is out, the game offers to update itself when you start it. Click **Update**. Your saves and settings are kept.
 
 **Report a problem**
-- The **Report a problem** link is at the bottom of the setup window (the screens that set up the game). There isn't one inside the game yet. We're working on it.
-- If the problem happened in the game: open **Options**, **PC Settings**, the **Updates** page, and choose **Open the install wizard**. Quit the
-  game, then start it again, click **Report a problem** at the bottom, then **Quit**. The game starts as normal next time.
-- It saves `EatLead-problem-report-<date>-<time>.zip` on your Desktop: a description of your PC, your PC Settings, where your game files are and the
-  three newest logs. Your Windows user name and your PC's name are removed. Other folder names, like where your game file is, are left in. It doesn't
-  send anything by itself.
-- Send that zip, with a few words about what happened, to whoever invited you to the playtest, or attach it to a
+- In the game: pause, then open **Options**, **PC Settings**, the **Updates** page, and choose **Report a problem**. The game stays paused while it's open.
+- Pick what kind of problem it was. If you have a keyboard, type what happened in the box. It's optional, and with a controller you can leave it empty.
+  Then choose **Save report**.
+- It saves `EatLead-problem-report-<date>-<time>.zip` on your Desktop. If the Desktop can't be used, it goes in a `reports` folder next to the game's
+  logs, and the game tells you where. **Open folder** shows you the file.
+- The zip has what you typed, a description of your PC, your PC Settings, where your game files are and the three newest logs, including the one from
+  this session. Your Windows user name and your PC's name are removed from everything except what you typed. Other folder names, like where your game
+  file is, are left in. It doesn't send anything by itself.
+- If the game won't start, the same **Report a problem** link is at the bottom of the setup window (the screens that set up the game).
+- Send that zip to whoever invited you to the playtest, or attach it to a
   [GitHub issue](https://github.com/HandsomeStrife/EatLeadRecomp/issues). More in the wiki: [Reporting a problem](https://github.com/HandsomeStrife/EatLeadRecomp/wiki/Reporting-a-problem).
 
 **Controls**

@@ -248,6 +248,8 @@ std::vector<Row> Build() {
   add(Button(Page::kUpdates, "rollback", "updater.rollback_on_next_start", Action::kRollback));
   add(Button(Page::kUpdates, "verify", "installer.verify_on_next_start", Action::kVerify));
   add(Button(Page::kUpdates, "wizard", "installer.run_wizard", Action::kWizard));
+  // Opens its own dialog: no setting.
+  add(Button(Page::kUpdates, "report", "", Action::kReport));
   add(Button(Page::kUpdates, "reset_page", "", Action::kResetPage));
   return rows;
 }

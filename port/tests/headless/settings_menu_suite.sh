@@ -18,6 +18,10 @@
 #   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
 #   K  vibration turned off and the panel closed by the keyboard in one UI frame (review SW4): the
 #      motor stop still runs on the next poll, with the panel closed
+#   E  Report a problem (Updates page): the dialog opens, a kind is picked, the text (debug: a pad
+#      can't type) and the kind go into what-happened.txt exactly as typed, this run's own log is in
+#      the zip up to the save, B leaves the dialog and then the menu, and the game goes on
+#   F  the same with a "Desktop" that can't be written: saved in the fallback folder, said so
 #   W  the rows added last (cursor hiding, vibration, stick dead zones, controller in the
 #      background, resume on launch): each one changes, is written to the config file, and is what the next start loads
 set -u
@@ -113,7 +117,32 @@ check_row() {
   check "the script ran without failures" "$1" has "autoplay: finished, 0 failure"
   check "no crash" "$1" lacks "crash report|Unhandled"
 }
-for t in ${*:-A I R L T C O P N W V K}; do case $t in
+# The Report a problem dialog: the Updates page (LB from Display), UP twice (past Reset page, which
+# UP from the top wraps to), A; RIGHT picks the first kind (Crash), DOWN twice to Save, A.
+TO_REPORT_SAVE="wait_for settings_menu: opened 120
+wait 1
+press LB
+wait 0.5
+press UP
+wait 0.4
+press UP
+wait 0.4
+press A
+wait_for settings_menu: accept -> report dialog 10
+wait 0.5
+press RIGHT
+wait 0.4
+press DOWN
+wait 0.4
+press DOWN
+wait 0.4
+press A"
+# The zip's files: zip_file <zip> <name>
+zip_file() { unzip -p "$1" "$2" 2>/dev/null; }
+# What-happened text: spaces at the ends, a blank line, and this machine's home folder, which the
+# rest of the report scrubs but the tester's own words keep.
+REPORT_TEXT="  It froze at the docks.  Saves in $HOME/x  "
+for t in ${*:-A I R L T C O P N W V K E F}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -432,6 +461,67 @@ quit")
      if [ "$n" -eq 1 ]; then pass K "the motors stop after the panel closed"; else
        fail K "the motors stop after the panel closed ($n)"; fi
      check "the script ran without failures" K has "autoplay: finished, 0 failure" ;;
+  E) rm -rf "$out/E-desktop"
+     f=$(script E "$TO_MENU
+$TO_REPORT_SAVE
+wait_for settings_menu: report 1: saved 60
+wait 1
+press B
+wait 1
+press B
+wait 3
+marker after report
+quit")
+     run E 220 "$f" --eatlead_settings_menu.debug_open_after_s=20 \
+       "--eatlead_settings_menu.debug_report_folder=$out/E-desktop" \
+       "--eatlead_settings_menu.debug_report_text=$REPORT_TEXT"
+     check "the row opens the dialog" E has "settings_menu: accept -> report dialog"
+     check "RIGHT picks a kind" E has "settings_menu: right -> report kind crash"
+     check "A on Save writes the report" E has "settings_menu: accept -> report save 1"
+     check "saved where asked, not the fallback" E has "settings_menu: report 1: saved EatLead-problem-report-[0-9-]+\.zip$"
+     check "the dialog shows it" E has "settings_menu: report writer -> report saved$"
+     n=$(between "$out/E/all.log" "report 1: saving" "autoplay: finished" | grep -c "It froze at the docks")
+     if [ "$n" -eq 0 ]; then pass E "the typed text stays out of the log"; else fail E "the typed text stays out of the log ($n)"; fi
+     zip=$(ls "$out"/E-desktop/EatLead-problem-report-*.zip 2>/dev/null | head -1)
+     if [ -n "$zip" ]; then pass E "the zip is in the folder asked for"; else fail E "the zip is in the folder asked for"; fi
+     expected=$(printf 'Kind of problem: Crash\n\n%s' "$REPORT_TEXT")
+     if [ -n "$zip" ] && [ "$(zip_file "$zip" what-happened.txt; printf x)" = "${expected}x" ]; then
+       pass E "what-happened.txt: the kind, then the text exactly as typed (home folder kept)"; else
+       fail E "what-happened.txt: the kind, then the text exactly as typed (got: $(zip_file "$zip" what-happened.txt | head -c 200))"; fi
+     n=$( [ -n "$zip" ] && zip_file "$zip" 'logs/*' | grep -c "problem report from the game: writing")
+     if [ "${n:-0}" -gt 0 ]; then pass E "this run's log is in the zip, flushed up to the save"; else
+       fail E "this run's log is in the zip, flushed up to the save"; fi
+     n=$( [ -n "$zip" ] && zip_file "$zip" system.txt | grep -c "What happened: see what-happened.txt")
+     if [ "${n:-0}" -gt 0 ]; then pass E "system.txt points at the description"; else fail E "system.txt points at the description"; fi
+     n=$( [ -n "$zip" ] && { zip_file "$zip" system.txt; zip_file "$zip" 'logs/*'; } | grep -cF "$HOME")
+     if [ "${n:-1}" -eq 0 ]; then pass E "the collected files are scrubbed"; else fail E "the collected files are scrubbed ($n)"; fi
+     check "B leaves the dialog, the menu stays" E has "settings_menu: back -> report closed"
+     check "the second B closes the menu" E has "settings_menu: closed"
+     n=$(between "$out/E/all.log" "settings_menu: opened" "settings_menu: closed" | grep -c "settings_menu: back -> closed")
+     if [ "$n" -eq 1 ]; then pass E "one B per step"; else fail E "one B per step ($n)"; fi
+     check "the script ran without failures" E has "autoplay: finished, 0 failure"
+     check "no crash" E lacks "crash report|Unhandled" ;;
+  F) mkdir -p "$out"; : > "$out/F-blocker"  # a file where the "Desktop" folder would have to be
+     f=$(script F "$TO_MENU
+$TO_REPORT_SAVE
+wait_for settings_menu: report 1: saved 60
+wait 1
+press B
+wait 1
+press B
+wait 3
+quit")
+     run F 220 "$f" --eatlead_settings_menu.debug_open_after_s=20 \
+       "--eatlead_settings_menu.debug_report_folder=$out/F-blocker/Desktop" \
+       "--eatlead_settings_menu.debug_report_text=fallback"
+     check "the Desktop failed, the fallback folder took it" F has "settings_menu: report 1: saved EatLead-problem-report-[0-9-]+\.zip in the fallback folder"
+     check "the dialog says so" F has "settings_menu: report writer -> report saved \(fallback folder\)"
+     zip=$(ls "$out"/F/reports/EatLead-problem-report-*.zip 2>/dev/null | head -1)
+     if [ -n "$zip" ] && [ "$(zip_file "$zip" what-happened.txt)" = "$(printf 'Kind of problem: Crash\n\nfallback')" ]; then
+       pass F "the zip is in reports/, next to the logs, with the description"; else
+       fail F "the zip is in reports/, next to the logs, with the description"; fi
+     check "the script ran without failures" F has "autoplay: finished, 0 failure"
+     check "no crash" F lacks "crash report|Unhandled" ;;
   *) echo "unknown test $t"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"

@@ -333,6 +333,12 @@ Effect Menu::DoAction(const Row& row) {
       }
       state_ = State::kConfirmRollback;
       return {Effect::kNone, "confirm rollback"};
+    case Action::kReport:
+      state_ = State::kReport;
+      report_phase_ = ReportPhase::kEdit;
+      // The kind and the text stay from a dialog left without saving: typed text is never lost.
+      report_item_ = ReportItem::kKind;
+      return {Effect::kNone, "report dialog"};
     case Action::kVerify:
     case Action::kWizard:
     case Action::kChooseSave: {
@@ -383,6 +389,8 @@ Effect Menu::Handle(Command command) {
           return {};
       }
     }
+    case State::kReport:
+      return HandleReport(command);
     case State::kBrowse:
       break;
   }
@@ -450,6 +458,136 @@ Effect Menu::Handle(Command command) {
       return {Effect::kClosed, "closed"};
   }
   return {};
+}
+
+// --- Report a problem -------------------------------------------------------------------------
+
+const std::vector<std::string>& ReportKinds() {
+  static const std::vector<std::string> kinds = {"none",     "crash", "freeze", "graphics",
+                                                 "sound",    "controls", "slow", "other"};
+  return kinds;
+}
+
+std::string ReportDescription(size_t kind, std::string_view typed) {
+  std::string text;
+  if (kind > 0 && kind < ReportKinds().size()) {
+    text = "Kind of problem: " + std::string(Tr(Lang::kEnglish, "report.kind." + ReportKinds()[kind])) + "\n";
+    if (!typed.empty()) text += "\n";
+  }
+  text += typed;  // as typed: never trimmed, rewrapped or scrubbed
+  return text;
+}
+
+std::string ReportResultText(const ReportOutcome& outcome, Lang lang) {
+  if (outcome.saved) {
+    std::string text = Fill(Fill(Tr(lang, "report.saved"), "file", outcome.file), "folder", outcome.folder);
+    if (outcome.fallback) text += "\n" + std::string(Tr(lang, "report.fallback"));
+    return text + "\n\n" + std::string(Tr(lang, "report.send"));
+  }
+  std::string text(Tr(lang, "report.failed"));
+  if (!outcome.error.empty()) text += "\n" + outcome.error;
+  if (!outcome.folder.empty()) text += "\n\n" + Fill(Tr(lang, "report.failed_logs"), "folder", outcome.folder);
+  return text;
+}
+
+std::vector<ReportItem> Menu::ReportItems() const {
+  switch (report_phase_) {
+    case ReportPhase::kEdit:
+      return {ReportItem::kKind, ReportItem::kText, ReportItem::kSave, ReportItem::kCancel};
+    case ReportPhase::kSaving:
+      return {ReportItem::kClose};
+    case ReportPhase::kSaved:
+    case ReportPhase::kFailed:
+      if (report_outcome_.folder.empty()) return {ReportItem::kClose};
+      return {ReportItem::kOpenFolder, ReportItem::kClose};
+  }
+  return {ReportItem::kClose};
+}
+
+void Menu::SetReportItem(ReportItem item) {
+  const auto items = ReportItems();
+  if (std::find(items.begin(), items.end(), item) != items.end()) {
+    report_item_ = item;
+  }
+}
+
+std::string Menu::ReportDescription() const {
+  return settings_menu::ReportDescription(report_kind_, report_text_);
+}
+
+Effect Menu::OnReportDone(uint32_t serial, const ReportOutcome& outcome) {
+  if (state_ != State::kReport || report_phase_ != ReportPhase::kSaving || serial != report_serial_) {
+    return {Effect::kNone, "report " + std::to_string(serial) + " finished after its dialog closed"};
+  }
+  report_outcome_ = outcome;
+  report_phase_ = outcome.saved ? ReportPhase::kSaved : ReportPhase::kFailed;
+  if (outcome.saved) {  // it's in the file: the next report starts clean
+    report_kind_ = 0;
+    report_text_.clear();
+  }
+  report_item_ = outcome.folder.empty() ? ReportItem::kClose : ReportItem::kOpenFolder;
+  return {Effect::kNone, outcome.saved ? "report saved" + std::string(outcome.fallback ? " (fallback folder)" : "")
+                                       : "report failed"};
+}
+
+Effect Menu::HandleReport(Command command) {
+  if (command == Command::kBack) {
+    state_ = State::kBrowse;
+    return {Effect::kNone, report_phase_ == ReportPhase::kSaving ? "report closed while saving" : "report closed"};
+  }
+  const auto items = ReportItems();
+  auto at = std::find(items.begin(), items.end(), report_item_);
+  if (at == items.end()) {
+    report_item_ = items.front();
+    at = items.begin();
+  }
+  const size_t index = static_cast<size_t>(at - items.begin());
+  const size_t count = items.size();
+  const size_t kinds = ReportKinds().size();
+  switch (command) {
+    case Command::kUp:
+    case Command::kDown:
+      report_item_ = items[(index + (command == Command::kDown ? 1 : count - 1)) % count];
+      return {};
+    case Command::kLeft:
+    case Command::kRight: {
+      const bool right = command == Command::kRight;
+      if (report_item_ == ReportItem::kKind) {
+        report_kind_ = (report_kind_ + (right ? 1 : kinds - 1)) % kinds;
+        return {Effect::kNone, "report kind " + ReportKinds()[report_kind_]};
+      }
+      // The buttons sit side by side: Save / Cancel, Open folder / Close.
+      if (report_item_ == ReportItem::kSave || report_item_ == ReportItem::kOpenFolder) {
+        if (right && index + 1 < count) report_item_ = items[index + 1];
+      } else if (report_item_ == ReportItem::kCancel || report_item_ == ReportItem::kClose) {
+        if (!right && index > 0 && items[index - 1] != ReportItem::kText) report_item_ = items[index - 1];
+      }
+      return {};
+    }
+    case Command::kAccept:
+      switch (report_item_) {
+        case ReportItem::kKind:
+          report_kind_ = (report_kind_ + 1) % kinds;
+          return {Effect::kNone, "report kind " + ReportKinds()[report_kind_]};
+        case ReportItem::kText:
+          return {Effect::kEditText, "report text"};
+        case ReportItem::kSave:
+          ++report_serial_;
+          report_phase_ = ReportPhase::kSaving;
+          report_item_ = ReportItem::kClose;
+          report_outcome_ = {};
+          return {Effect::kSaveReport, "report save " + std::to_string(report_serial_)};
+        case ReportItem::kOpenFolder:
+          return {Effect::kOpenFolder, "report open folder"};
+        case ReportItem::kCancel:
+        case ReportItem::kClose:
+          state_ = State::kBrowse;
+          return {Effect::kNone, "report closed"};
+      }
+      return {};
+    default:
+      return {};
+  }
 }
 
 Effect Menu::OnCaptured(std::optional<std::string> key) {
