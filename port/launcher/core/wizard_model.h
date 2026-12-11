@@ -246,6 +246,8 @@ class WizardModel {
 
   // Done.
   bool CheckForUpdates() const { return check_updates_; }
+  /** Recomp Launcher started the game and updates it: Done has no update checkbox. */
+  bool UpdatesByRecompLauncher() const { return paths_.recomp_launcher; }
   void SetCheckForUpdates(bool on) { check_updates_ = on; }
   /** The player pressed Play: saves install.toml. Returns an error text if that failed. */
   std::string Finish();

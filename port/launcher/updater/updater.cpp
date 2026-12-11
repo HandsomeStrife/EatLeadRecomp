@@ -203,6 +203,7 @@ CheckResult CheckForUpdate(const UpdaterContext& context, const std::string& fee
     result.error = std::move(error);
     return result;
   };
+  if (context.managed_elsewhere) return fail("Recomp Launcher updates this copy");
   if (context.key.key == std::array<uint8_t, 32>{}) return fail("this build has no release key");
   // Without a real version, "newer" means nothing: an old signed release could be replayed.
   if (context.current == Version{}) return fail("this build has no valid version number");
@@ -232,6 +233,7 @@ CheckResult CheckForUpdate(const UpdaterContext& context, const std::string& fee
 
 std::expected<void, std::string> DownloadAndStage(const UpdaterContext& context, const CheckResult& check,
                                                   const std::function<bool(uint64_t, uint64_t)>& progress) {
+  if (context.managed_elsewhere) return std::unexpected(std::string("Recomp Launcher updates this copy"));
   if (!check.manifest) return std::unexpected(std::string("nothing to download"));
   const UpdateManifest& manifest = *check.manifest;
   const fs::path zip_path = DownloadPath(context, manifest.version);
@@ -322,6 +324,7 @@ std::expected<void, std::string> DownloadAndStage(const UpdaterContext& context,
 
 std::expected<void, std::string> ApplyStaged(const UpdaterContext& context,
                                              const UpdateManifest& manifest) {
+  if (context.managed_elsewhere) return std::unexpected(std::string("Recomp Launcher updates this copy"));
   if (auto pending = LoadJournal(context); pending && pending->state == "swapping") {
     return std::unexpected(std::string("an earlier update is still being undone; restart first"));
   }
@@ -404,6 +407,7 @@ std::expected<void, std::string> ApplyStaged(const UpdaterContext& context,
 
 StartupReport FinishPending(const UpdaterContext& context) {
   StartupReport report;
+  if (context.managed_elsewhere) return report;
   std::optional<Journal> journal = LoadJournal(context);
   if (!journal) {
     RemoveQuietly(context.StateDir() / "discard");
@@ -443,6 +447,7 @@ StartupReport FinishPending(const UpdaterContext& context) {
 }
 
 void MarkHealthy(const UpdaterContext& context, bool keep_backup) {
+  if (context.managed_elsewhere) return;
   std::optional<Journal> journal = LoadJournal(context);
   if (!journal || (journal->state != "verifying" && journal->state != "swapped")) return;
   journal->state = "done";
@@ -457,6 +462,7 @@ void MarkHealthy(const UpdaterContext& context, bool keep_backup) {
 }
 
 bool CanRollback(const UpdaterContext& context, std::string* version) {
+  if (context.managed_elsewhere) return false;
   std::optional<Journal> journal = LoadJournal(context);
   if (!journal || journal->steps.empty()) return false;
   if (journal->state != "verifying" && journal->state != "done" && journal->state != "swapped") return false;
@@ -481,6 +487,7 @@ std::expected<void, std::string> Rollback(const UpdaterContext& context) {
 }
 
 std::optional<CachedCheck> LoadCachedCheck(const UpdaterContext& context) {
+  if (context.managed_elsewhere) return std::nullopt;
   auto text = ReadTextFile(context.StateDir() / "check.toml", 1 << 20);
   if (!text) return std::nullopt;
   toml::parse_result parsed = toml::parse(*text);
@@ -498,6 +505,7 @@ std::optional<CachedCheck> LoadCachedCheck(const UpdaterContext& context) {
 }
 
 void SaveCachedCheck(const UpdaterContext& context, const CheckResult& result, int64_t now) {
+  if (context.managed_elsewhere) return;
   const bool available = result.status == CheckStatus::kAvailable && result.manifest;
   toml::table root{{"checked_at", now},
                    {"available", available},
@@ -510,6 +518,7 @@ void SaveCachedCheck(const UpdaterContext& context, const CheckResult& result, i
 }
 
 bool CheckIsDue(const UpdaterContext& context, int hours, int64_t now) {
+  if (context.managed_elsewhere) return false;
   const auto cached = LoadCachedCheck(context);
   if (!cached) return true;
   return now < cached->checked_at || now - cached->checked_at >= int64_t(hours) * 3600;

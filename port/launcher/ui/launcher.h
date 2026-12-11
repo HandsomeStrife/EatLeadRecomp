@@ -56,6 +56,9 @@ int ConfiguredSaveSlot();
 /** Whether the updater keeps a previous version to roll back to (none after a Setup install). */
 bool PreviousVersionKept();
 
+/** Whether Recomp Launcher started this copy (RECOMPLAUNCHER), which then does the updating. */
+bool StartedByRecompLauncher();
+
 /** Init, the wizard if the game isn't installed, then LaunchTitle, Run and Shutdown. */
 int Main(rex::app::TitleApp& app, const rex::CLIArgList& args);
 

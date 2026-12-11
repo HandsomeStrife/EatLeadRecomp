@@ -21,7 +21,10 @@ namespace eatlead::launcher {
 
 inline constexpr std::string_view kTitleIconName = "title.ico";
 
-/** Where the disc icon goes, or empty in portable mode (a folder people zip up and pass around). */
+/**
+ * Where the disc icon goes, or empty in portable mode (a folder people zip up and pass around) and
+ * under Recomp Launcher (no installer shortcuts): empty means the shortcuts are left alone.
+ */
 fs::path TitleIconPath(const LauncherPaths& paths);
 
 struct PngSize {

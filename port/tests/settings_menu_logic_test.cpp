@@ -6,10 +6,12 @@
 #include "eatlead_settings_menu_logic.h"
 #include "eatlead_strings.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace eatlead;
 using namespace eatlead::settings_menu;
@@ -683,6 +685,79 @@ void TestReport() {
 
 }  // namespace
 
+// Under Recomp Launcher our updater is off: its rows give way to a note, Reset leaves their settings
+// alone, and verify, the wizard and Report a problem still work. Without it, the page is as before.
+void TestRecompLauncher() {
+  const auto labels = [](const Menu& menu) {
+    std::vector<std::string> out;
+    for (const Row* row : menu.Visible()) out.push_back(row->label);
+    return out;
+  };
+  const std::vector<std::string> ours = {"row.check_updates", "row.channel", "row.interval", "row.keep_previous",
+                                         "row.rollback"};
+  const auto shows = [&](const Menu& menu, const std::string& label) {
+    const auto visible = labels(menu);
+    return std::find(visible.begin(), visible.end(), label) != visible.end();
+  };
+
+  FakeBackend usual;
+  Menu before(usual, Rows());
+  before.Open();
+  before.SetPage(Page::kUpdates);
+  Check(labels(before) == std::vector<std::string>({"row.check_updates", "row.channel", "row.interval",
+                                                    "row.keep_previous", "row.rollback", "row.verify", "row.wizard",
+                                                    "row.report", "row.reset_page"}),
+        "without the launcher: the Updates page as before, no launcher note");
+
+  FakeBackend backend;
+  Menu menu(backend, Rows());
+  menu.SetUpdatesByRecompLauncher(true);
+  menu.Open();
+  menu.SetPage(Page::kUpdates);
+  for (const std::string& label : ours) Check(!shows(menu, label), "launcher: hides " + label);
+  // Even a rollback scheduled before (which would otherwise keep its row).
+  backend.Set("updater.rollback_on_next_start", "true");
+  Check(!shows(menu, "row.rollback"), "launcher: hides a scheduled rollback too");
+  backend.Set("updater.rollback_on_next_start", "false");
+  Check(labels(menu) == std::vector<std::string>({"row.launcher_updates", "row.verify", "row.wizard", "row.report",
+                                                  "row.reset_page"}),
+        "launcher: the note first, then verify, wizard, report, reset");
+  Check(GoTo(menu, "row.launcher_updates"), "launcher note row");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish).empty() &&
+            menu.ValueText(*menu.Current(), Lang::kEnglish).empty(),
+        "launcher note: no tag, no value");
+  const int writes = backend.writes;
+  Check(menu.Handle(Command::kAccept).kind == Effect::kNone && menu.GetState() == State::kBrowse &&
+            backend.writes == writes,
+        "launcher note: A does nothing");
+  Check(OpenReport(menu), "launcher: Report a problem still opens");
+  menu.Handle(Command::kBack);
+
+  // Reset on this page leaves the hidden updater settings as they were.
+  backend.Set("updater.check_on_startup", "true");
+  backend.entries["updater.check_on_startup"].ours = "false";
+  backend.Set("installer.run_wizard", "true");
+  GoTo(menu, "row.reset_page");
+  menu.Handle(Command::kAccept);
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("updater.check_on_startup") == "true", "launcher: reset page leaves updater settings");
+  Check(backend.Get("installer.run_wizard") == "false", "launcher: reset page still resets the shown rows");
+  // Reset all too.
+  menu.SetPage(Page::kGameplay);
+  GoTo(menu, "row.reset_all");
+  menu.Handle(Command::kAccept);
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("updater.check_on_startup") == "true", "launcher: reset all leaves updater settings");
+
+  // The same reset without the launcher resets them, as before.
+  usual.Set("updater.check_on_startup", "true");
+  usual.entries["updater.check_on_startup"].ours = "false";
+  GoTo(before, "row.reset_page");
+  before.Handle(Command::kAccept);
+  before.Handle(Command::kAccept);
+  Check(usual.Get("updater.check_on_startup") == "false", "without the launcher: reset page resets updater settings");
+}
+
 int main() {
   TestStrings();
   TestValues();
@@ -695,6 +770,7 @@ int main() {
   TestSwitchSave();
   TestPadNav();
   TestReport();
+  TestRecompLauncher();
   if (g_failures == 0) {
     std::printf("settings_menu_logic_test: all passed\n");
   }

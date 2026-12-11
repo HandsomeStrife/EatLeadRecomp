@@ -134,7 +134,22 @@ void Menu::Close() {
   state_ = State::kClosed;
 }
 
+bool Menu::ForThisUpdater(const Row& row) const {
+  switch (row.updater) {
+    case Updater::kOurs:
+      return !recomp_launcher_;
+    case Updater::kRecompLauncher:
+      return recomp_launcher_;
+    case Updater::kAny:
+      break;
+  }
+  return true;
+}
+
 bool Menu::IsShown(const Row& row) const {
+  if (!ForThisUpdater(row)) {
+    return false;
+  }
   for (const std::string& name : row.Settings()) {
     if (!backend_.Has(name)) {
       return false;
@@ -304,7 +319,7 @@ Effect Menu::ResetRows(bool all_pages) {
   Effect effect{Effect::kChanged, all_pages ? "reset all" : "reset page"};
   int count = 0;
   for (const Row& row : rows_) {
-    if ((!all_pages && row.page != page_) || IsLocked(row)) {
+    if ((!all_pages && row.page != page_) || IsLocked(row) || !ForThisUpdater(row)) {
       continue;
     }
     for (const std::string& name : row.Settings()) {

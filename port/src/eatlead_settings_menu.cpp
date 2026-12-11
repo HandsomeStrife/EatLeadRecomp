@@ -1155,6 +1155,11 @@ void SetRollbackAvailable(bool available) {
   g_menu.SetRollbackAvailable(available);
 }
 
+void SetUpdatesByRecompLauncher(bool launcher) {
+  std::lock_guard lock(g_mutex);
+  g_menu.SetUpdatesByRecompLauncher(launcher);
+}
+
 void SetReportHooks(ReportHooks hooks) {
   std::lock_guard lock(g_mutex);
   g_report_hooks = std::move(hooks);
