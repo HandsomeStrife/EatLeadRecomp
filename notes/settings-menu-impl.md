@@ -234,6 +234,42 @@ Small edits outside the new files:
   - `app.*`, `title.*`, `kernel.*`, `runtime.*`, `perf.*`, `clock.*`, `log.*`, the `debug_*` settings, `updater.feed_url`,
     `updater.skipped_version` (the update prompt sets it): paths, harness and developer settings.
 
+## Report a problem (feature/report-in-game, 2026-12-11)
+- **Where:** the last button before Reset page on the **Updates** page. It opens a dialog over the panel: a kind of
+  problem (left/right or A: Crash, Freeze or hang, Graphics glitch, Sound, Controls, Slow or stuttering, Something
+  else), a multi-line "What happened?" box, the list of what goes in, and Save report / Cancel. Afterwards it shows
+  the file and folder, Open folder and Close, and who to send it to (whoever invited them, or a GitHub issue).
+- **Pause:** the dialog lives inside the panel, so the game sees an idle pad the whole time. In a level the panel is
+  only reachable from the pause menu (Options), so the game is paused. Focus loss (Open folder brings up Explorer)
+  presses nothing when the game is already paused.
+- **Not a pause-menu row of its own.** A row in `DG_Pause` means another `.gam` patch: a cloned widget, a new handle
+  slot, the slot count and instance size (a dialog that gains a row without more instance size corrupts memory),
+  a label in 5 `.loc` files, a new patch version and a new `quit_outputs.sha256`. The report is already three
+  presses from the pause menu (Options, PC Settings, Updates page), so it isn't worth that risk now.
+- **Typing:** the box takes the keyboard only while it is active (a click, A on it, or at once when the dialog opens
+  with the keyboard in use). Then the panel stops forcing `SetNextFrameWantCaptureKeyboard(false)`, the SDK holds
+  key downs from the keyboard and mouse layer (`IsOverlayCapturingInput`), and `KeyboardNav` is skipped, so typed
+  keys never press buttons. Esc cancels the dialog, Tab ends typing. A pad can pick a kind and leave the box empty;
+  A on the box starts text input (`SDL_StartTextInput` through the SDK), which shows an on-screen keyboard where the
+  system offers one (Steam Deck; unchecked).
+- **Writing:** the model returns `kSaveReport`; the SDK side starts a detached thread that owns its job jointly with
+  `g_report_job`, and the pad filter or the panel collects the outcome (headless has no panel). Each save has a
+  serial: an outcome lands only in the dialog that asked for it, still waiting. B closes the dialog at any time,
+  so a write that hangs (an offline OneDrive Desktop) never traps the player.
+- **The report:** `main.cpp` connects `settings_menu::SetReportHooks` to `launcher::WriteProblemReportFromGame`, which
+  builds the same `ReportContext` as the setup screens' link, logs a line, calls `rex::log::Flush()` (so this run's
+  log is complete up to the save) and writes with `WriteProblemReportToFirst`: the Desktop, else `reports` next to the
+  logs folder. `report.cpp` never throws (a failure is an error) and removes a half-written zip.
+- **The description is not scrubbed.** It goes into `what-happened.txt` byte for byte, and `system.txt` only points at
+  it. The tester wrote every word and sees what the report holds; scrubbing is a case-insensitive substring replace,
+  so a short user name ("dan") would also rewrite ordinary words ("dangerous"). The dialog says the user name, PC
+  name and home folder are removed from everything but what they type. The typed text is never logged (its length
+  is) and never sent anywhere: the report is a file.
+- **Tests:** `settings_menu_logic_test` (the dialog's states, focus, serials, texts, strings); launcher
+  `test_playtest` (`what-happened.txt` as typed, no file without a description, the given log folder, the fallback,
+  both folders failing); `settings_menu_suite.sh` E (pad through the dialog, the zip's description, this run's log
+  flushed into it, the rest scrubbed, B twice) and F (a Desktop blocked by a file: saved in the fallback folder).
+
 ## Open
 - A D3D12 look at the panel and at the Options row on the PC (the session was locked at every attempt).
 - Translations: a native speaker's check.

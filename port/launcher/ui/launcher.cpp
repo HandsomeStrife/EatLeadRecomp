@@ -665,7 +665,8 @@ int ConfiguredSaveSlot() {
 
 bool PreviousVersionKept() { return PreviousVersionKept(CurrentPaths()); }
 
-std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
+namespace {
+ReportContext MakeReportContext(const LauncherPaths& paths, const std::string& note) {
   ReportContext context;
   context.paths = paths;
   context.version = EATLEAD_VERSION;
@@ -676,15 +677,50 @@ std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::s
       std::format("{}, health {}{}{}", record ? std::string(InstallKindName(record->kind)) : "not installed",
                   static_cast<int>(health.health), health.detail.empty() ? "" : " (" + health.detail + ")",
                   note.empty() || note == health.detail ? "" : "; " + note);
-  auto written = WriteProblemReport(context, CollectSystemInfo(), ReportFolder());
+  return context;
+}
+}  // namespace
+
+std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
+  const ReportContext context = MakeReportContext(paths, note);
+  const fs::path desktop = ReportFolder();
+  auto written = WriteProblemReportToFirst(context, CollectSystemInfo(), {desktop, ReportFallbackFolder(context)});
   if (!written) {
     REXLOG_ERROR("launcher: problem report failed: {}", written.error());
     return "Sorry, the report couldn't be saved: " + written.error();
   }
   REXLOG_INFO("launcher: wrote a problem report");
-  return std::format("Saved \"{}\" on your Desktop. Please attach that file when you tell us what "
+  const std::string where = written->parent_path() == desktop ? std::string("on your Desktop")
+                                                              : "in " + PathToUtf8(written->parent_path());
+  return std::format("Saved \"{}\" {}. Please attach that file when you tell us what "
                      "happened. It contains logs and settings, not your name or personal files.",
-                     PathToUtf8(written->filename()));
+                     PathToUtf8(written->filename()), where);
+}
+
+GameReport WriteProblemReportFromGame(const std::string& description, const fs::path& preferred_folder,
+                                      const fs::path& log_folder) {
+  GameReport report;
+  ReportContext context = MakeReportContext(CurrentPaths(), {});
+  context.description = description;
+  context.log_folder = log_folder;
+  const fs::path desktop = preferred_folder.empty() ? ReportFolder() : preferred_folder;
+  report.log_folder = context.LogFolder();
+  // The typed text stays out of the log: only its length.
+  REXLOG_INFO("launcher: problem report from the game: writing ({} bytes typed)", description.size());
+  // This run's log is one of the newest: everything logged so far goes in.
+  rex::log::Flush();
+  auto written = WriteProblemReportToFirst(context, CollectSystemInfo(), {desktop, ReportFallbackFolder(context)});
+  if (!written) {
+    REXLOG_ERROR("launcher: problem report failed: {}", written.error());
+    report.error = written.error();
+    return report;
+  }
+  report.saved = true;
+  report.zip = *written;
+  report.folder = written->parent_path();
+  report.fallback = report.folder != desktop;
+  REXLOG_INFO("launcher: wrote a problem report{}", report.fallback ? " in the fallback folder" : "");
+  return report;
 }
 
 rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& settings) {

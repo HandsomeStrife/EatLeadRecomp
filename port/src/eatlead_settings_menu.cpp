@@ -13,10 +13,12 @@
 #include "eatlead_title_defaults.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -28,6 +30,7 @@
 #include <vector>
 
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <eatlead_toml.h>
 
 #include <rex/app/app.h>
@@ -289,6 +292,22 @@ std::atomic<int64_t> g_front_end_ms{-1};
 std::atomic<bool> g_debug_opened{false};
 std::atomic<bool> g_debug_commands_run{false};
 
+// "Report a problem". The writer runs on a thread of its own and owns its job jointly with
+// g_report_job, so a write still running when the dialog closes (or the game quits) touches nothing
+// else; the pad filter or the panel collects its outcome.
+struct ReportJob {
+  uint32_t serial = 0;
+  std::atomic<bool> done{false};
+  ReportOutcome outcome;
+};
+ReportHooks g_report_hooks;                // set before the title launches
+std::shared_ptr<ReportJob> g_report_job;   // g_mutex
+std::array<char, 4096> g_report_buffer{};  // g_mutex: the text box's text
+bool g_report_typing = false;              // UI thread: the text box has the keyboard
+std::atomic<bool> g_report_focus_text{false};
+void StartReport();
+void OpenReportFolder();
+
 // The front end starts its attract movie after about a minute without input
 // (HandleAttractTimeoutUpdate / UI_Var_AttractTimeout in its script). With the menu open the game
 // sees an idle pad, so in the front end it gets a short right-stick nudge every 20 s, which the
@@ -391,6 +410,15 @@ void Apply(const Effect& effect, const char* source) {
       g_draining = true;
       REXLOG_INFO("settings_menu: closed");
       break;
+    case Effect::kSaveReport:
+      StartReport();
+      break;
+    case Effect::kEditText:
+      g_report_focus_text = true;
+      break;
+    case Effect::kOpenFolder:
+      OpenReportFolder();
+      break;
     case Effect::kNone:
       break;
   }
@@ -402,11 +430,91 @@ void HandleCommand(Command command, const char* source) {
   if (g_menu.GetState() == State::kCapture && source[0] == 'p') {
     return;  // keys reach the pad filter as pad buttons while capturing; the capture owns them
   }
+  const bool was_reporting = g_menu.GetState() == State::kReport;
   const Effect effect = g_menu.Handle(command);
+  if (!was_reporting && g_menu.GetState() == State::kReport) {
+    // The dialog opened: its box starts with the debug text (headless runs can't type), and with
+    // the keyboard in use, typing goes straight in.
+    const std::string text = g_settings.debug_report_text.Get().substr(0, g_report_buffer.size() - 1);
+    g_menu.SetReportText(text);
+    std::fill(g_report_buffer.begin(), g_report_buffer.end(), '\0');
+    std::copy(text.begin(), text.end(), g_report_buffer.begin());
+    g_report_focus_text = kbm::PromptsWantKbm();
+  }
   if (effect.kind != Effect::kNone || !effect.what.empty()) {
     Apply(effect, CommandName(command));
   }
   g_scroll_to = g_menu.GetCursor();
+}
+
+// Starts writing the report on a thread of its own. g_mutex held.
+void StartReport() {
+  auto job = std::make_shared<ReportJob>();
+  job->serial = g_menu.ReportSerial();
+  g_report_job = job;
+  const std::string description = g_menu.ReportDescription();
+  const std::string folder = g_settings.debug_report_folder.Get();
+  REXLOG_INFO("settings_menu: report {}: saving ({} bytes of description)", job->serial, description.size());
+  try {
+    std::thread([job, write = g_report_hooks.write, description, folder] {
+      ReportOutcome outcome;
+      try {
+        if (write) {
+          outcome = write(description, folder);
+        } else {
+          outcome.error = "Reports can't be written by this build";
+        }
+      } catch (const std::exception& e) {
+        outcome = {};
+        outcome.error = e.what();
+      } catch (...) {
+        outcome = {};
+        outcome.error = "Unknown error";
+      }
+      job->outcome = std::move(outcome);
+      job->done.store(true, std::memory_order_release);
+    }).detach();
+  } catch (const std::exception& e) {  // no thread: fail at once
+    job->outcome.error = e.what();
+    job->done.store(true, std::memory_order_release);
+  }
+}
+
+// Takes a finished report's outcome into the dialog. g_mutex held. The pad filter and the panel
+// both call it, so it lands headless too.
+void CollectReport() {
+  if (!g_report_job || !g_report_job->done.load(std::memory_order_acquire)) {
+    return;
+  }
+  const auto job = std::move(g_report_job);
+  g_report_job.reset();
+  const ReportOutcome& outcome = job->outcome;
+  if (outcome.saved) {
+    REXLOG_INFO("settings_menu: report {}: saved {}{}", job->serial, outcome.file,
+                outcome.fallback ? " in the fallback folder" : "");
+  } else {
+    REXLOG_WARN("settings_menu: report {}: not saved: {}", job->serial, outcome.error);
+  }
+  Apply(g_menu.OnReportDone(job->serial, outcome), "report writer");
+}
+
+// g_mutex held.
+void OpenReportFolder() {
+  const std::string folder = g_menu.ReportResult().folder;
+  if (!g_report_hooks.open_folder || folder.empty()) {
+    return;
+  }
+  try {
+    std::thread([open = g_report_hooks.open_folder, folder] {
+      try {
+        if (!open(folder)) {
+          REXLOG_WARN("settings_menu: report: couldn't open the folder");
+        }
+      } catch (...) {
+      }
+    }).detach();
+  } catch (const std::exception&) {
+  }
 }
 
 // eatlead_settings_menu.debug_ui_commands: the keyboard's path (KeyboardNav runs in the panel's
@@ -476,6 +584,7 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   if (g_open.load()) {
     {
       std::lock_guard lock(g_mutex);
+      CollectReport();
       for (Command command : g_nav.Update(pad.buttons, pad.lx, pad.ly, NowSeconds())) {
         HandleCommand(command, "pad");
       }
@@ -620,10 +729,19 @@ class Panel final : public rex::ui::DialogBase {
       REXLOG_INFO("settings_menu: panel drawn ({}x{})", io.DisplaySize.x, io.DisplaySize.y);
     }
     // The keys drive the menu through the keyboard and mouse layer, which sees them only when
-    // ImGui does not claim the keyboard (a focused ImGui window would mark them handled).
-    ImGui::SetNextFrameWantCaptureKeyboard(false);
+    // ImGui does not claim the keyboard (a focused ImGui window would mark them handled). Typing
+    // in the report's box is the exception: those keys are text, and must not press buttons.
+    CollectReport();
+    if (g_menu.GetState() != State::kReport) {
+      g_report_typing = false;
+    }
+    if (!g_report_typing) {
+      ImGui::SetNextFrameWantCaptureKeyboard(false);
+    }
     PollCapture();
-    KeyboardNav();
+    if (!g_report_typing) {
+      KeyboardNav();
+    }
     if (!g_open.load()) {
       g_dialog_added = false;
       return false;
@@ -658,17 +776,24 @@ class Panel final : public rex::ui::DialogBase {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(size * 0.5f, size * 0.22f));
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                                         ImGuiWindowFlags_NoNav;
+    const bool reporting = g_menu.GetState() == State::kReport;
     if (ImGui::Begin("##eatlead_settings", nullptr, kFlags)) {
       ImGui::PushFont(g_font, size);
+      // Under the report dialog the panel shows but takes no clicks.
+      ImGui::BeginDisabled(reporting);
       DrawHeader(lang, size);
       DrawRows(lang, size, panel_size);
       DrawFooter(lang, size);
+      ImGui::EndDisabled();
       DrawOverlay(lang, size, w, h);
       ImGui::PopFont();
     }
     ImGui::End();
     ImGui::PopStyleVar(4);
     ImGui::PopStyleColor(5);
+    if (reporting) {
+      DrawReport(lang, size, w, h);
+    }
     return true;
   }
 
@@ -860,6 +985,131 @@ class Panel final : public rex::ui::DialogBase {
                   box_w - size * 2);
   }
 
+  // A plate like the menu's rows: the label, and the value at the right. A click points at it and
+  // acts, as A would.
+  void ReportPlate(ImDrawList* draw, ReportItem item, const std::string& label, const std::string& value,
+                   float width, float size) {
+    const bool focused = g_menu.GetReportItem() == item;
+    const float row_h = size * 1.75f;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::PushID(static_cast<int>(item));
+    if (ImGui::InvisibleButton("plate", ImVec2(width, row_h))) {
+      g_menu.SetReportItem(item);
+      HandleCommand(item == ReportItem::kKind ? Command::kRight : Command::kAccept, "mouse");
+    }
+    ImGui::PopID();
+    const ImVec2 b(at.x + width, at.y + row_h - size * 0.15f);
+    draw->AddRectFilled(at, ImVec2(b.x - size, b.y), Color(focused ? kPlateFocus : kPlate));
+    draw->AddTriangleFilled(ImVec2(b.x - size, at.y), ImVec2(b.x, at.y), ImVec2(b.x - size, b.y),
+                            Color(focused ? kPlateFocus : kPlate));
+    const float text_y = at.y + (row_h - size) * 0.45f;
+    const ImU32 text = Color(focused ? kTextDark : kText);
+    draw->AddText(ImVec2(at.x + size * 0.6f, text_y), text, label.c_str());
+    if (!value.empty()) {
+      draw->AddText(ImVec2(at.x + width * 0.5f, text_y), text, value.c_str());
+    }
+  }
+
+  void DrawReport(Lang lang, float size, float w, float h) {
+    const float box_w = std::min(w * 0.66f, h * 1.25f);
+    ImGui::SetNextWindowPos(ImVec2(w * 0.5f, h * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(box_w, 0), ImVec2(box_w, h * 0.95f));
+    ImGui::SetNextWindowFocus();
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, kPanel);
+    ImGui::PushStyleColor(ImGuiCol_Border, kAmber);
+    ImGui::PushStyleColor(ImGuiCol_Text, kText);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0.45f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, std::max(2.0f, h * 0.003f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(size * 1.2f, size));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(size * 0.5f, size * 0.3f));
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoNav | ImGuiWindowFlags_AlwaysAutoResize;
+    if (ImGui::Begin("##eatlead_report", nullptr, kFlags)) {
+      ImGui::PushFont(g_font, size);
+      ImDrawList* draw = ImGui::GetWindowDrawList();
+      const float width = box_w - size * 2.4f;
+      const auto tr = [lang](std::string_view key) { return std::string(Tr(lang, key)); };
+      ImGui::PushFont(g_font, size * 1.3f);
+      ImGui::TextUnformatted(tr("report.title").c_str());
+      ImGui::PopFont();
+      ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width);
+      bool typing = false;
+      const ReportPhase phase = g_menu.GetReportPhase();
+      if (phase == ReportPhase::kEdit) {
+        const size_t kind = g_menu.GetReportKind();
+        ReportPlate(draw, ReportItem::kKind, tr("report.kind_label"),
+                    "<  " + tr("report.kind." + ReportKinds()[kind]) + "  >", width, size);
+        ImGui::TextColored(g_menu.GetReportItem() == ReportItem::kText ? kAmber : kText, "%s",
+                           tr("report.text_label").c_str());
+        if (ImGui::InputTextMultiline("##what", g_report_buffer.data(), g_report_buffer.size(),
+                                      ImVec2(width, size * 5.0f))) {
+          g_menu.SetReportText(g_report_buffer.data());
+        }
+        if (g_report_focus_text.exchange(false)) {
+          ImGui::SetKeyboardFocusHere(-1);
+        }
+        typing = ImGui::IsItemActive();
+        if (ImGui::IsItemActivated()) {
+          g_menu.SetReportItem(ReportItem::kText);
+        }
+        if (g_menu.GetReportItem() == ReportItem::kText && !typing) {
+          draw->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), Color(kAmber), 0.0f, 0,
+                        std::max(2.0f, h * 0.003f));
+        }
+        ImGui::TextColored(kTextDim, "%s", tr("report.text_hint").c_str());
+        ImGui::Spacing();
+        ImGui::TextColored(kTextDim, "%s", tr("report.includes").c_str());
+        for (const char* key : {"report.inc.text", "report.inc.pc", "report.inc.settings", "report.inc.logs"}) {
+          ImGui::TextColored(kTextDim, "  •  %s", tr(key).c_str());
+        }
+        ImGui::TextColored(kTextDim, "%s", tr("report.privacy").c_str());
+        ImGui::Spacing();
+        const float half = (width - size * 0.5f) * 0.5f;
+        ReportPlate(draw, ReportItem::kSave, tr("report.save"), "", half, size);
+        ImGui::SameLine();
+        ReportPlate(draw, ReportItem::kCancel, tr("report.cancel"), "", half, size);
+      } else if (phase == ReportPhase::kSaving) {
+        ImGui::TextUnformatted(tr("report.saving").c_str());
+        ImGui::Spacing();
+        ReportPlate(draw, ReportItem::kClose, tr("report.close"), "", width * 0.5f, size);
+      } else {
+        ImGui::TextUnformatted(ReportResultText(g_menu.ReportResult(), lang).c_str());
+        ImGui::Spacing();
+        const auto items = g_menu.ReportItems();
+        const float half = (width - size * 0.5f) * 0.5f;
+        for (size_t i = 0; i < items.size(); ++i) {
+          if (i > 0) ImGui::SameLine();
+          ReportPlate(draw, items[i], tr(items[i] == ReportItem::kOpenFolder ? "report.open_folder" : "report.close"),
+                      "", half, size);
+        }
+      }
+      ImGui::PopTextWrapPos();
+      // Typing: Esc cancels the dialog as B does, Tab ends the typing (the keys are ImGui's now,
+      // not the keyboard and mouse layer's, so they are read here).
+      if (typing && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        ImGui::ClearActiveID();
+        typing = false;
+        HandleCommand(Command::kBack, "keyboard");
+      } else if (typing && ImGui::IsKeyPressed(ImGuiKey_Tab, false)) {
+        ImGui::ClearActiveID();
+        typing = false;
+        g_menu.SetReportItem(ReportItem::kSave);
+      }
+      g_report_typing = typing;
+      // Button prompts.
+      ImVec2 at = ImGui::GetCursorScreenPos();
+      at.y += size * 0.3f;
+      Prompt(draw, at, size, ButtonLabel("a", "A"), tr("prompt.select"));
+      Prompt(draw, at, size, ButtonLabel("start", "B"), tr("prompt.back"));
+      ImGui::Dummy(ImVec2(width, size * 1.6f));
+      ImGui::PopFont();
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(4);
+    ImGui::PopStyleColor(4);
+  }
+
   bool logged_ = false;
 };
 
@@ -905,6 +1155,11 @@ void SetSaveSlot(int slot) { g_save_slot = slot; }
 void SetRollbackAvailable(bool available) {
   std::lock_guard lock(g_mutex);
   g_menu.SetRollbackAvailable(available);
+}
+
+void SetReportHooks(ReportHooks hooks) {
+  std::lock_guard lock(g_mutex);
+  g_report_hooks = std::move(hooks);
 }
 
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input) {

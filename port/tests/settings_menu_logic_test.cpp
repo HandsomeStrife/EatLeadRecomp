@@ -107,8 +107,16 @@ void TestStrings() {
                           "tag.restart", "tag.next_start", "tag.locked", "banner.pending",
                           "confirm.restart_level", "confirm.reset_page", "confirm.reset_all",
                           "confirm.rollback", "capture.title", "capture.hint", "val.on", "val.off",
-                          "val.scheduled", "val.show", "val.hide", "val.unbound", "help.locked"}) {
+                          "val.scheduled", "val.show", "val.hide", "val.unbound", "help.locked",
+                          "report.title", "report.kind_label", "report.text_label", "report.text_hint",
+                          "report.includes", "report.inc.text", "report.inc.pc", "report.inc.settings",
+                          "report.inc.logs", "report.privacy", "report.save", "report.cancel",
+                          "report.open_folder", "report.close", "report.saving", "report.saved",
+                          "report.fallback", "report.send", "report.failed", "report.failed_logs"}) {
     needed.insert(key);
+  }
+  for (const std::string& kind : ReportKinds()) {
+    needed.insert("report.kind." + kind);
   }
   for (const std::string& key : needed) {
     Check(HasString(key), "string exists: " + key);
@@ -511,6 +519,144 @@ void TestPadNav() {
         "a held direction at open waits for release");
 }
 
+// Opens the report dialog from its row on the Updates page.
+bool OpenReport(Menu& menu) {
+  menu.SetPage(Page::kUpdates);
+  if (!GoTo(menu, "row.report")) return false;
+  menu.Handle(Command::kAccept);
+  return menu.GetState() == State::kReport;
+}
+
+void TestReport() {
+  FakeBackend backend;
+  Menu menu(backend, Rows());
+  menu.Open();
+  // The row: on the Updates page, a button with no setting, so no tag and no value.
+  menu.SetPage(Page::kUpdates);
+  Check(GoTo(menu, "row.report"), "report row on the Updates page");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish).empty() &&
+            menu.ValueText(*menu.Current(), Lang::kEnglish).empty(),
+        "report row: no tag, no value");
+  Check(OpenReport(menu), "A opens the report dialog");
+  Check(menu.GetReportPhase() == ReportPhase::kEdit && menu.GetReportItem() == ReportItem::kKind &&
+            menu.GetReportKind() == 0 && menu.GetReportText().empty(),
+        "the dialog opens clean, on the kind");
+  const int writes = backend.writes;
+
+  // B (and Esc, which is B to the menu) leaves the dialog for the menu, never the whole menu.
+  Effect effect = menu.Handle(Command::kBack);
+  Check(menu.GetState() == State::kBrowse && menu.IsOpen() && effect.kind == Effect::kNone,
+        "B cancels the dialog, the menu stays open");
+  Check(menu.Current() && menu.Current()->label == "row.report", "back on the report row");
+
+  // The kind, without typing: left/right and A cycle it, wrapping.
+  OpenReport(menu);
+  menu.Handle(Command::kRight);
+  Check(menu.GetReportKind() == 1 && ReportKinds()[1] == "crash", "right picks Crash");
+  menu.Handle(Command::kLeft);
+  menu.Handle(Command::kLeft);
+  Check(menu.GetReportKind() == ReportKinds().size() - 1, "left wraps to the last kind");
+  menu.Handle(Command::kAccept);
+  Check(menu.GetReportKind() == 0, "A steps the kind too");
+  // Up/down go round the items; A on the box asks for the keyboard.
+  menu.Handle(Command::kDown);
+  Check(menu.GetReportItem() == ReportItem::kText, "down: the text box");
+  Check(menu.Handle(Command::kAccept).kind == Effect::kEditText, "A on the box: type");
+  menu.Handle(Command::kDown);
+  Check(menu.GetReportItem() == ReportItem::kSave, "down: Save");
+  menu.Handle(Command::kRight);
+  Check(menu.GetReportItem() == ReportItem::kCancel, "right: Cancel, beside Save");
+  menu.Handle(Command::kDown);
+  Check(menu.GetReportItem() == ReportItem::kKind, "down from Cancel wraps to the kind");
+  menu.Handle(Command::kUp);
+  menu.Handle(Command::kAccept);
+  Check(menu.GetState() == State::kBrowse, "Cancel closes the dialog");
+
+  // Save: the writer gets the kind and the text as typed, and the dialog waits for it.
+  OpenReport(menu);
+  menu.Handle(Command::kRight);
+  menu.SetReportText("It froze\n  at the docks  ");
+  menu.SetReportItem(ReportItem::kSave);
+  effect = menu.Handle(Command::kAccept);
+  Check(effect.kind == Effect::kSaveReport, "Save: write the report");
+  Check(menu.ReportDescription() == "Kind of problem: Crash\n\nIt froze\n  at the docks  ",
+        "the description: the kind, then the text exactly as typed");
+  Check(menu.GetReportPhase() == ReportPhase::kSaving && menu.GetReportItem() == ReportItem::kClose,
+        "saving: only Close");
+  const uint32_t serial = menu.ReportSerial();
+  menu.Handle(Command::kAccept);  // A again while saving: no second save
+  Check(menu.GetState() == State::kBrowse && menu.ReportSerial() == serial, "Close while saving, no second save");
+  // That save finishes after its dialog closed: dropped, even into a newer dialog.
+  OpenReport(menu);
+  ReportOutcome saved{true, false, "EatLead-problem-report-1.zip", "/home/x/Desktop", ""};
+  menu.OnReportDone(serial, saved);
+  Check(menu.GetReportPhase() == ReportPhase::kEdit, "a closed dialog's save does not land in the next");
+  menu.SetReportItem(ReportItem::kSave);
+  menu.Handle(Command::kAccept);
+  Check(menu.ReportSerial() == serial + 1, "each save has its own number");
+  menu.OnReportDone(serial, saved);
+  Check(menu.GetReportPhase() == ReportPhase::kSaving, "an older save's outcome is ignored");
+  menu.OnReportDone(serial + 1, saved);
+  Check(menu.GetReportPhase() == ReportPhase::kSaved && menu.GetReportItem() == ReportItem::kOpenFolder,
+        "saved: Open folder first");
+  Check(menu.Handle(Command::kAccept).kind == Effect::kOpenFolder, "A: open the folder");
+  Check(menu.GetState() == State::kReport, "opening the folder keeps the dialog");
+  menu.Handle(Command::kRight);
+  Check(menu.GetReportItem() == ReportItem::kClose, "right: Close");
+  menu.Handle(Command::kAccept);
+  Check(menu.GetState() == State::kBrowse && menu.IsOpen(), "Close: back to the menu");
+
+  // Nothing chosen, nothing typed: an empty description (no file); the text alone stays as is.
+  Check(ReportDescription(0, "").empty(), "no kind, no text: empty");
+  Check(ReportDescription(0, " raw\r\n") == " raw\r\n", "text alone, as typed");
+  Check(ReportDescription(2, "") == "Kind of problem: Freeze or hang\n", "kind alone");
+  Check(ReportDescription(99, "x") == "x", "an unknown kind is left out");
+
+  // The messages.
+  std::string text = ReportResultText(saved, Lang::kEnglish);
+  Check(text.find("EatLead-problem-report-1.zip") != std::string::npos &&
+            text.find("/home/x/Desktop") != std::string::npos,
+        "saved: names the file and the folder");
+  Check(text.find("whoever invited you") != std::string::npos && text.find("GitHub") != std::string::npos,
+        "saved: who to send it to");
+  Check(text.find("Desktop couldn't") == std::string::npos, "saved on the Desktop: no fallback line");
+  saved.fallback = true;
+  Check(ReportResultText(saved, Lang::kEnglish).find("Desktop couldn't be used") != std::string::npos,
+        "fallback: says so");
+  const ReportOutcome failed{false, false, "", "/x/logs", "Couldn't write the report in /x (is the disk full?)"};
+  text = ReportResultText(failed, Lang::kEnglish);
+  Check(text.find("couldn't be saved") != std::string::npos && text.find("disk full") != std::string::npos &&
+            text.find("/x/logs") != std::string::npos,
+        "failed: why, and where the logs are");
+  Check(ReportResultText(failed, Lang::kGerman).find("/x/logs") != std::string::npos, "failed, German: the folder");
+  // A failure lands like a save, with Open folder for the logs.
+  OpenReport(menu);
+  menu.SetReportItem(ReportItem::kSave);
+  menu.Handle(Command::kAccept);
+  menu.OnReportDone(menu.ReportSerial(), failed);
+  Check(menu.GetReportPhase() == ReportPhase::kFailed && menu.GetReportItem() == ReportItem::kOpenFolder,
+        "failed: Open folder (the logs) first");
+  menu.OnReportDone(menu.ReportSerial(), ReportOutcome{});
+  Check(menu.GetReportPhase() == ReportPhase::kFailed, "an outcome lands once");
+  menu.Handle(Command::kBack);
+  Check(menu.GetState() == State::kBrowse, "B after a failure: back to the menu");
+  // A failure with no folder offers Close only.
+  OpenReport(menu);
+  menu.SetReportItem(ReportItem::kSave);
+  menu.Handle(Command::kAccept);
+  menu.OnReportDone(menu.ReportSerial(), ReportOutcome{false, false, "", "", "no writer"});
+  Check(menu.ReportItems() == std::vector<ReportItem>{ReportItem::kClose} &&
+            menu.GetReportItem() == ReportItem::kClose,
+        "failed, no folder: Close only");
+  menu.Handle(Command::kBack);
+  Check(backend.writes == writes, "the dialog changes no setting");
+  // Closing the whole menu from the dialog's state (the panel closing) leaves nothing behind.
+  OpenReport(menu);
+  menu.Close();
+  menu.Open();
+  Check(menu.GetState() == State::kBrowse, "the menu reopens browsing, not in the dialog");
+}
+
 }  // namespace
 
 int main() {
@@ -524,6 +670,7 @@ int main() {
   TestRestart();
   TestSwitchSave();
   TestPadNav();
+  TestReport();
   if (g_failures == 0) {
     std::printf("settings_menu_logic_test: all passed\n");
   }

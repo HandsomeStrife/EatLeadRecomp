@@ -33,7 +33,7 @@ enum class Applies : uint8_t {
   kNextStart,  // read at the next start (the updater), not counted in the banner
 };
 
-enum class Action : uint8_t { kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard, kChooseSave };
+enum class Action : uint8_t { kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard, kChooseSave, kReport };
 
 // How a slider's value is shown.
 enum class Number : uint8_t { kInt, kPercent, kDegrees, kTimes, kSensitivity };
@@ -126,7 +126,37 @@ enum class State : uint8_t {
   kConfirmResetPage,
   kConfirmResetAll,
   kConfirmRollback,
+  kReport,  // the "Report a problem" dialog: see ReportPhase
 };
+
+// The "Report a problem" dialog. kEdit: the player picks a kind and types; kSaving: the report is
+// being written on another thread; then kSaved or kFailed. B / Esc leave it in any phase (a write
+// still running finishes on its own; its result is dropped).
+enum class ReportPhase : uint8_t { kEdit, kSaving, kSaved, kFailed };
+// What the dialog's cursor can be on. kEdit: kKind, kText, kSave, kCancel; kSaved and kFailed:
+// kOpenFolder, kClose; kSaving: kClose.
+enum class ReportItem : uint8_t { kKind, kText, kSave, kCancel, kOpenFolder, kClose };
+
+// What the report writer did (the launcher, through settings_menu::SetReportHooks).
+struct ReportOutcome {
+  bool saved = false;
+  bool fallback = false;   // saved, but not on the Desktop
+  std::string file;        // the zip's name
+  std::string folder;      // where it is; when it failed, where the logs are
+  std::string error;       // English, from the writer
+};
+
+// The kinds of problem a player can pick without typing (a pad has no keyboard): string keys
+// report.kind.<id>, and the English name goes in the report. Index 0 is "not chosen".
+const std::vector<std::string>& ReportKinds();
+
+// The text of what-happened.txt: the kind (when chosen), then the typed text exactly as typed.
+// Empty when there is neither.
+std::string ReportDescription(size_t kind, std::string_view typed);
+
+// The dialog's message after a save, in the language: where the file is and who to send it to, or
+// why it failed and where the logs are.
+std::string ReportResultText(const ReportOutcome& outcome, Lang lang);
 
 struct Effect {
   enum Kind : uint8_t {
@@ -135,6 +165,9 @@ struct Effect {
     kStartCapture,  // begin a key capture for the current row
     kRestart,       // restart the app now
     kClosed,
+    kSaveReport,    // write the report (ReportDescription()) on another thread, then OnReportDone
+    kEditText,      // put the keyboard in the report's text box
+    kOpenFolder,    // show ReportResult().folder in the file manager
   } kind = kNone;
   std::string what;  // for the log: the setting and its new value, or the action
 };
@@ -161,6 +194,24 @@ class Menu {
   void SetCursor(size_t index);
   void SetPage(Page page);
 
+  // The report dialog (State::kReport).
+  ReportPhase GetReportPhase() const { return report_phase_; }
+  ReportItem GetReportItem() const { return report_item_; }
+  // The items the cursor can be on in this phase, top to bottom.
+  std::vector<ReportItem> ReportItems() const;
+  // Mouse: point at an item of this phase.
+  void SetReportItem(ReportItem item);
+  size_t GetReportKind() const { return report_kind_; }
+  // The typed text, kept here so a save made by the pad sends what the keyboard typed.
+  const std::string& GetReportText() const { return report_text_; }
+  void SetReportText(std::string text) { report_text_ = std::move(text); }
+  std::string ReportDescription() const;
+  // Each save has a number; OnReportDone takes the outcome of the latest one only, while it is
+  // still awaited (a dialog closed and opened again ignores the earlier save).
+  uint32_t ReportSerial() const { return report_serial_; }
+  Effect OnReportDone(uint32_t serial, const ReportOutcome& outcome);
+  const ReportOutcome& ReportResult() const { return report_outcome_; }
+
   // The rows of the current page that are shown, in order.
   std::vector<const Row*> Visible() const;
   bool IsShown(const Row& row) const;
@@ -179,6 +230,7 @@ class Menu {
   Effect ResetRow(const Row& row);
   Effect ResetRows(bool all_pages);
   Effect DoAction(const Row& row);
+  Effect HandleReport(Command command);
   Effect Set(std::string_view name, std::string_view value);
   std::optional<size_t> CurrentChoice(const Row& row) const;
   double SliderValue(const Row& row) const;
@@ -191,6 +243,12 @@ class Menu {
   bool in_level_ = false;
   bool rollback_available_ = true;
   bool show_advanced_[static_cast<size_t>(Page::kCount)] = {};
+  ReportPhase report_phase_ = ReportPhase::kEdit;
+  ReportItem report_item_ = ReportItem::kKind;
+  size_t report_kind_ = 0;
+  std::string report_text_;
+  uint32_t report_serial_ = 0;
+  ReportOutcome report_outcome_;
 };
 
 // Pad buttons (XINPUT_GAMEPAD bits) to menu commands: presses on their edge, directions (D-pad or

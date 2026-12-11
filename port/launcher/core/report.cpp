@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <format>
 
 #include "miniz.h"
@@ -131,9 +132,22 @@ fs::path ReportFolder() {
 #endif
 }
 
-std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& context,
-                                                        const SystemInfo& system,
-                                                        const fs::path& folder) {
+fs::path ReportFallbackFolder(const ReportContext& context) {
+  fs::path logs = context.LogFolder();
+  if (!logs.has_filename()) logs = logs.parent_path();  // "logs/"
+  const fs::path parent = logs.parent_path();
+  if (parent.empty()) {
+    std::error_code ec;
+    const fs::path temp = fs::temp_directory_path(ec);
+    return (ec ? fs::path(".") : temp) / "EatLead-reports";
+  }
+  return parent / "reports";
+}
+
+namespace {
+
+std::expected<fs::path, std::string> WriteReport(const ReportContext& context, const SystemInfo& system,
+                                                 const fs::path& folder) {
   const auto personal = PersonalStrings();
   const auto scrub = [&](std::string_view text) { return ScrubPersonal(text, personal); };
 
@@ -141,7 +155,8 @@ std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& con
   summary += std::format("EatLeadRecomp problem report\nVersion: {}\nCreated: {}\n\n", context.version,
                          std::format("{:%Y-%m-%d %H:%M:%S} UTC",
                                      std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now())));
-  if (!context.user_note.empty()) summary += "What happened (from the tester):\n" + context.user_note + "\n\n";
+  summary += context.description.empty() ? "What happened: nothing typed\n\n"
+                                          : std::format("What happened: see {}\n\n", kDescriptionFile);
   summary += std::format("System: {}\nProcessor: {}\nMemory: {}\n", system.os, system.cpu, Gib(system.memory));
   for (const GpuInfo& gpu : system.gpus) {
     summary += std::format("Graphics: {} (vendor {:04X}, driver {}, {} video memory{}{})\n", gpu.name,
@@ -160,6 +175,7 @@ std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& con
     std::string text;
   };
   std::vector<Entry> entries = {{"system.txt", scrub(summary)}};
+  if (!context.description.empty()) entries.push_back({std::string(kDescriptionFile), context.description});
   const auto add_file = [&](const fs::path& path, const std::string& name) {
     if (!fs::is_regular_file(path, ec)) return;
     entries.push_back({name, scrub(ReadTail(path, kMaxLogBytes))});
@@ -170,7 +186,7 @@ std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& con
   add_file(context.paths.exe_dir / ".update" / "check.toml", "updater-check.toml");
   // The newest logs.
   std::vector<fs::directory_entry> logs;
-  for (auto it = fs::directory_iterator(context.paths.LogRoot(), ec); !ec && it != fs::directory_iterator();
+  for (auto it = fs::directory_iterator(context.LogFolder(), ec); !ec && it != fs::directory_iterator();
        it.increment(ec)) {
     if (it->is_regular_file(ec) && it->path().extension() == ".log") logs.push_back(*it);
   }
@@ -185,10 +201,14 @@ std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& con
   const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
   const fs::path zip_path = folder / std::format("EatLead-problem-report-{:%Y%m%d-%H%M%S}.zip", now);
   fs::create_directories(folder, ec);
+  if (std::error_code dir_ec; !fs::is_directory(folder, dir_ec)) {
+    return std::unexpected(std::format("Couldn't use the folder {}", PathToUtf8(folder)));
+  }
   mz_zip_archive zip{};
   const std::string zip_utf8 = PathToUtf8(zip_path);
   if (!mz_zip_writer_init_file(&zip, zip_utf8.c_str(), 0)) {
-    return std::unexpected(std::format("Couldn't create {}", PathToUtf8(zip_path.filename())));
+    return std::unexpected(std::format("Couldn't create {} in {}", PathToUtf8(zip_path.filename()),
+                                       PathToUtf8(folder)));
   }
   bool ok = true;
   for (const Entry& entry : entries) {
@@ -199,9 +219,39 @@ std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& con
   mz_zip_writer_end(&zip);
   if (!ok) {
     fs::remove(zip_path, ec);
-    return std::unexpected(std::string("Couldn't write the report"));
+    return std::unexpected(std::format("Couldn't write the report in {} (is the disk full?)", PathToUtf8(folder)));
   }
   return zip_path;
+}
+
+}  // namespace
+
+std::expected<fs::path, std::string> WriteProblemReport(const ReportContext& context,
+                                                        const SystemInfo& system,
+                                                        const fs::path& folder) {
+  // A report is what a tester reaches for when something already went wrong: it must not be what
+  // takes the game down. Anything thrown (out of memory, a filesystem call without an error code)
+  // becomes an error.
+  try {
+    return WriteReport(context, system, folder);
+  } catch (const std::exception& e) {
+    return std::unexpected(std::format("Couldn't write the report in {}: {}", PathToUtf8(folder), e.what()));
+  } catch (...) {
+    return std::unexpected(std::format("Couldn't write the report in {}", PathToUtf8(folder)));
+  }
+}
+
+std::expected<fs::path, std::string> WriteProblemReportToFirst(const ReportContext& context,
+                                                               const SystemInfo& system,
+                                                               const std::vector<fs::path>& folders) {
+  std::string errors;
+  for (const fs::path& folder : folders) {
+    if (folder.empty()) continue;
+    auto written = WriteProblemReport(context, system, folder);
+    if (written) return written;
+    errors += (errors.empty() ? "" : "; ") + written.error();
+  }
+  return std::unexpected(errors.empty() ? std::string("No folder to write the report in") : errors);
 }
 
 }  // namespace eatlead::launcher
