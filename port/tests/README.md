@@ -146,7 +146,7 @@ after the change.
 |-|-|-|
 | F | the title and main menu | the pointer starts shown; a pad press hides it, a two-pixel bump doesn't show it, moving the mouse does, a key hides it, the mouse shows it again |
 | S | PC Settings open (`debug_open_after_s`) | the pad hides it over the menu, the mouse shows it, the pad hides it again |
-| G | level 1 gameplay (fov.txt's path) | the pad hid it; the mouse shows it and takes over (pointer locked); mouse look never shows it; Escape hides it, pauses, and once the SDK frees and shows the pointer it is hidden again |
+| G | level 1 gameplay (fov.txt's path) | the pad hid it; the mouse shows it and takes over (pointer locked); in mouse look a key hides it and the mouse never shows it (SDL keeps it hidden); Escape hides it, pauses, and once the SDK frees and shows the pointer it is hidden again |
 
 ```
 port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
