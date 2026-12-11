@@ -1,6 +1,7 @@
 // Tests for port/src/eatlead_game_options_logic.h (the game's own options in PC Settings): the
 // profile indices, the value checks, the one-time carry-over from the profile with the invert
-// migration, and the walk to the game's Controller Layout screen. Header only, no SDK.
+// migration, the walk to the game's Controller Layout screen and the guard on the way back (review
+// R1 and its second review: F1-F4). Header only, no SDK.
 // port/tests/run_unit_tests.sh builds and runs it.
 
 #include "eatlead_game_options_logic.h"
@@ -245,9 +246,9 @@ void TestLayoutWalk() {
 }
 
 // To the layout screen, as TestLayoutWalk: the guard is on.
-Walk ToLayout() {
+Walk ToLayout(bool from_pause = false) {
   Walk t;
-  t.w.Start(t.now);
+  t.w.Start(t.now, from_pause);
   t.Frames(1);
   t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now);
   t.Frames(200);
@@ -256,101 +257,186 @@ Walk ToLayout() {
   return t;
 }
 
+// B, and the game closes the screen it is on with an Initiator Hide.
+void CloseWithB(Walk& t) {
+  t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+  t.Frames(1);
+  t.w.OnHide(HideKind::kInitiator);
+}
+
+// To the game's Options on the way back: the guard's second screen.
+Walk ToOptions(bool from_pause = false) {
+  Walk t = ToLayout(from_pause);
+  CloseWithB(t);
+  t.w.TakeLog();
+  return t;
+}
+
 // Review R1: back from the layout screen, the game's live DG_Options must not be usable: a change
-// there, then YES, would make the game save its profile.
+// there, then YES, would make the game save its profile. Review 2: the guard fails safe.
 void TestLayoutGuard() {
   constexpr uint16_t kAll = 0xFFFF;
   constexpr uint16_t kLeft = 0x0004;
+  constexpr uint16_t kUp = 0x0001;
+  constexpr uint16_t kRightShoulder = 0x0200;
   {
     Walk t = ToLayout();
     const size_t presses = t.presses.size();
-    Check(t.w.Allowed() == (LayoutWalk::kButtonB | LayoutWalk::kButtonBack | LayoutWalk::kButtonStart),
-          "on the layout screen only B, BACK and START reach the game");
+    Check(t.w.Allowed() == LayoutWalk::kButtonB, "on the layout screen only B reaches the game");
     // The proxy shows first, then the real screen: no change.
     t.w.OnShow(LayoutWalk::Dialog::kLayout, t.now);
-    Check(t.w.Guarding() && t.w.TakeLog() == nullptr, "the real layout screen after its proxy: still on");
-    // A Hide op with no leave press before it (the proxy's): nothing moves on.
+    Check(t.w.GetStep() == LayoutStep::kOnLayout && t.w.TakeLog() == nullptr,
+          "the real layout screen after its proxy: still on");
+    // An Initiator Hide with no B before it: nothing moves on.
     t.Frames(10);
-    t.w.OnHide(t.now);
-    Check(t.w.GetStep() == LayoutStep::kOnLayout, "a Hide with no press before it: still on the layout");
-    // A press the guard takes away is no leave press.
-    t.w.OnPlayerInput(LayoutWalk::kButtonA, t.now);
-    t.w.OnHide(t.now);
-    Check(t.w.GetStep() == LayoutStep::kOnLayout, "A (taken away) then a Hide: still on the layout");
-    // B, and the game hides the layout screen: DG_Options is back, B alone reaches it.
-    t.Frames(30);
+    t.w.OnHide(HideKind::kInitiator);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "a Hide with no B before it: still on the layout");
+    // A press the guard takes away is no leave press: A, BACK, START, Left.
+    for (uint16_t taken : {LayoutWalk::kButtonA, LayoutWalk::kButtonBack, LayoutWalk::kButtonStart, kLeft}) {
+      t.w.OnPlayerInput(taken, t.now);
+      t.w.OnHide(HideKind::kInitiator);
+    }
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "A, BACK, START, Left (taken away), then Hides: still on the layout");
+    // B, then a Hide that is not a close (the proxy's TempObject Hide): nothing moves on.
     t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
-    t.Frames(2);
-    t.w.OnHide(t.now);
+    t.w.OnHide(HideKind::kOther);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "B, then a Hide that is no close: still on the layout");
+    // That B's own close: DG_Options is back, B alone reaches it.
+    t.w.OnHide(HideKind::kInitiator);
     Check(t.w.GetStep() == LayoutStep::kOnOptions && t.w.Allowed() == LayoutWalk::kButtonB,
-          "B, Hide: on the game's Options only B reaches the game");
-    Check(!(t.w.Allowed() & kLeft) && !(t.w.Allowed() & LayoutWalk::kButtonA) &&
-              !(t.w.Allowed() & LayoutWalk::kButtonStart),
-          "no slider or row there can be changed (Left, A, START taken away)");
+          "B, Initiator Hide: on the game's Options only B reaches the game");
+    Check(!(t.w.Allowed() & (kLeft | kUp | LayoutWalk::kButtonA | LayoutWalk::kButtonStart |
+                             LayoutWalk::kButtonBack | kRightShoulder)),
+          "no slider or row there can be changed (Up, Left, A, START, BACK, RB taken away)");
+    Check(t.w.TakeLog() != nullptr, "and says so");
     // The same B's Hide seen twice does not close two screens: the next needs its own press.
-    t.w.OnHide(t.now);
+    t.w.OnHide(HideKind::kInitiator);
     Check(t.w.GetStep() == LayoutStep::kOnOptions, "one press closes one screen");
     // Left, then a Hide: not a leave press.
     t.Frames(30);
     t.w.OnPlayerInput(kLeft, t.now);
-    t.w.OnHide(t.now);
+    t.w.OnHide(HideKind::kInitiator);
     Check(t.w.GetStep() == LayoutStep::kOnOptions, "Left then a Hide: still on the game's Options");
     // B again, the Options close: back on the menu, every button is the player's again.
     t.Frames(30);
-    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
-    t.Frames(1);
-    t.w.OnHide(t.now);
+    CloseWithB(t);
     Check(!t.w.Running() && t.w.Allowed() == kAll, "B, Hide: back on the menu, the guard is off");
     Check(t.w.TakeLog() != nullptr, "and says so");
     t.Frames(100);
     Check(t.presses.size() == presses, "nothing was ever pressed for the player");
   }
   {
-    // A Hide long after the press is not that press's.
+    // A late Hide still counts: there is no time window to miss (a hitch between B and its Hide).
     Walk t = ToLayout();
     t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
-    t.Frames(LayoutWalk::kHideAfterLeaveMs / 16 + 5);
-    t.w.OnHide(t.now);
-    Check(t.w.GetStep() == LayoutStep::kOnLayout, "a Hide over a second after B: still on the layout");
+    t.Frames(500);
+    t.w.OnHide(HideKind::kInitiator);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "a Hide 8 s after B: the layout closed");
   }
   {
-    // START and BACK leave the layout screen too (as the glyphs see it).
+    // F1: B, then B again 0.22 s later while DG_Options is not taking input yet (the game ignores
+    // it), then the proxy's TempObject Hide 0.5 s after the layout closed. The guard stays on.
     Walk t = ToLayout();
-    t.w.OnPlayerInput(LayoutWalk::kButtonStart, t.now);
-    t.w.OnHide(t.now);
-    Check(t.w.GetStep() == LayoutStep::kOnOptions, "START, Hide: the layout closed");
-    // On DG_Options only B: START is taken away, so its Hide moves nothing on.
-    t.Frames(30);
-    t.w.OnPlayerInput(LayoutWalk::kButtonStart, t.now);
-    t.w.OnHide(t.now);
-    Check(t.w.GetStep() == LayoutStep::kOnOptions, "START on the game's Options is no leave press");
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+    t.w.OnHide(HideKind::kInitiator);  // the layout closes
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "F1: the first B closes the layout");
+    t.Frames(14);  // 0.22 s
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);  // ignored by the game: no Hide of its own
+    t.Frames(18);  // 0.5 s after the layout closed
+    t.w.OnHide(HideKind::kOther);  // <TempObject1>.Hide(
+    Check(t.w.GetStep() == LayoutStep::kOnOptions && t.w.Allowed() == LayoutWalk::kButtonB,
+          "F1: B, B 0.22 s later, the proxy's Hide: still only B on the game's Options");
+    t.Frames(200);
+    t.w.OnPlayerInput(kLeft, t.now);
+    t.w.OnHide(HideKind::kOther);
+    Check(t.w.Guarding() && t.w.Allowed() == LayoutWalk::kButtonB, "F1: and stays so");
+    // The B that the game did take closes the Options; then the guard is off.
+    CloseWithB(t);
+    Check(!t.w.Running(), "F1: a B the game takes closes the Options: guard off");
   }
   {
-    // Another dialog shows (PC Settings again, a storage prompt): the guard is off at once.
+    // F2: no timeout. Ten minutes on the layout screen, then ten on the game's Options: only B,
+    // all along.
     Walk t = ToLayout();
+    for (int minute = 0; minute < 10; ++minute) t.Frames(60000 / 16);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout && t.w.Allowed() == LayoutWalk::kButtonB,
+          "F2: ten minutes on the layout screen: still only B");
+    CloseWithB(t);
+    for (int minute = 0; minute < 10; ++minute) t.Frames(60000 / 16);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions && t.w.Allowed() == LayoutWalk::kButtonB,
+          "F2: ten minutes on the game's Options: still only B");
+    Check(t.w.TakeLog() != nullptr, "F2: (the close was logged)");
+    Check(t.w.TakeLog() == nullptr, "F2: and nothing since (no timeout)");
+  }
+  {
+    // F3: another dialog over the guarded screen (a storage prompt). The guard stays on, with B
+    // alone; that dialog's own close is not the Options closing.
+    Walk t = ToOptions();
     t.w.OnShow(LayoutWalk::Dialog::kOther, t.now);
-    Check(!t.w.Running() && t.w.Allowed() == kAll, "another dialog: guard off");
+    Check(t.w.GetStep() == LayoutStep::kOnOptions && t.w.Allowed() == LayoutWalk::kButtonB && t.w.Others() == 1,
+          "F3: another dialog over the game's Options: still only B");
+    CloseWithB(t);  // closes the prompt
+    Check(t.w.GetStep() == LayoutStep::kOnOptions && t.w.Others() == 0,
+          "F3: its close: back on the game's Options, still only B");
+    CloseWithB(t);  // closes the Options
+    Check(!t.w.Running(), "F3: then B closes the Options: guard off");
+    // Over the layout screen too, and two deep.
     Walk u = ToLayout();
-    u.w.OnPlayerInput(LayoutWalk::kButtonB, u.now);
-    u.w.OnHide(u.now);
-    u.w.OnShow(LayoutWalk::Dialog::kOptions, u.now);
-    Check(!u.w.Running() && u.w.Allowed() == kAll, "Options shown again (PC Settings opens): guard off");
+    u.w.OnShow(LayoutWalk::Dialog::kOther, u.now);
+    u.w.OnShow(LayoutWalk::Dialog::kOther, u.now);
+    CloseWithB(u);
+    CloseWithB(u);
+    Check(u.w.GetStep() == LayoutStep::kOnLayout && u.w.Allowed() == LayoutWalk::kButtonB,
+          "F3: two dialogs over the layout screen closed: still on the layout");
+    CloseWithB(u);
+    Check(u.w.GetStep() == LayoutStep::kOnOptions, "F3: then B closes the layout");
+    // The B that closed the prompt is used up: a Hide with no new B does not close the Options.
+    Walk w = ToOptions();
+    w.w.OnShow(LayoutWalk::Dialog::kOther, w.now);
+    CloseWithB(w);
+    w.w.OnHide(HideKind::kInitiator);
+    Check(w.w.GetStep() == LayoutStep::kOnOptions, "F3: the prompt's B closes the prompt only");
+    // Many dialogs (more than it counts): still only B.
+    Walk v = ToOptions();
+    for (int i = 0; i < 20; ++i) v.w.OnShow(LayoutWalk::Dialog::kOther, v.now);
+    Check(v.w.Guarding() && v.w.Allowed() == LayoutWalk::kButtonB, "F3: twenty dialogs over it: still only B");
   }
   {
-    // A missed Hide never leaves the menus on B alone for long: one screen, at most a minute.
-    Walk t = ToLayout();
-    t.Frames(LayoutWalk::kGuardTimeoutMs / 16 - 10);
-    Check(t.w.Guarding(), "the layout screen can be looked at for a while");
-    t.Frames(20);
-    Check(!t.w.Running() && t.w.Allowed() == kAll, "then the guard times out");
-    Walk u = ToLayout();
-    u.Frames(LayoutWalk::kGuardTimeoutMs / 16 - 10);
-    u.w.OnPlayerInput(LayoutWalk::kButtonB, u.now);
-    u.w.OnHide(u.now);
-    u.Frames(20);
-    Check(u.w.GetStep() == LayoutStep::kOnOptions, "the timeout starts again on the game's Options");
-    u.Frames(LayoutWalk::kGuardTimeoutMs / 16 + 10);
-    Check(!u.w.Running(), "and ends there too");
+    // The guard ends on evidence that the Options are gone.
+    Walk t = ToOptions();
+    t.w.OnShow(LayoutWalk::Dialog::kTitle, t.now);
+    Check(!t.w.Running() && t.w.Allowed() == kAll, "the title screen shows (B on the main menu): guard off");
+    Walk u = ToOptions();
+    u.w.OnShow(LayoutWalk::Dialog::kOptions, u.now);
+    Check(!u.w.Running() && u.w.Allowed() == kAll, "DG_Options shown again (from a menu's Options row): guard off");
+    Walk v = ToLayout();
+    v.w.OnMapLoad();
+    Check(!v.w.Running() && v.w.Allowed() == kAll, "a map loads: guard off");
+    // From the pause menu: the game running again means the pause menu closed.
+    Walk p = ToOptions(true);
+    p.w.OnGameRunning();
+    Check(!p.w.Running() && p.w.Allowed() == kAll, "from the pause menu, the game runs again: guard off");
+    // From the main menu (the front end runs, not paused) that is no evidence.
+    Walk m = ToOptions(false);
+    m.w.OnGameRunning();
+    Check(m.w.GetStep() == LayoutStep::kOnOptions, "from the main menu, the game running: still on");
+    Walk l = ToLayout(true);
+    l.w.OnShow(LayoutWalk::Dialog::kOther, l.now);
+    l.w.OnGameRunning();
+    Check(!l.w.Running(), "from the pause menu, the game runs again over a prompt too: guard off");
+  }
+  {
+    // The layout screen shown again from the game's Options: back to the layout step, and a B
+    // pressed before it (that the game ignored) does not count for it.
+    Walk t = ToOptions();
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+    t.w.OnShow(LayoutWalk::Dialog::kLayout, t.now);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout && t.w.Allowed() == LayoutWalk::kButtonB,
+          "the layout screen again: on the layout, only B");
+    t.w.OnHide(HideKind::kInitiator);
+    Check(t.w.GetStep() == LayoutStep::kOnLayout, "a B from before it does not close it");
+    CloseWithB(t);
+    Check(t.w.GetStep() == LayoutStep::kOnOptions, "its own B does");
   }
   {
     // During the guard the player's presses never stop it (they are how it ends).
@@ -365,6 +451,103 @@ void TestLayoutGuard() {
   }
 }
 
+// F4: the walk's DG_Options is let through once, only while the walk waits for it; nothing is left
+// over once the walk has stopped, however it stopped.
+void TestLetThrough() {
+  {
+    Walk t;
+    Check(!t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now), "no walk: Options is not let through");
+    t.w.Start(t.now);
+    Check(!t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now), "waiting for the release: not yet");
+    t.Frames(1);
+    Check(t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now), "after the walk's A: let through");
+    Check(!t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now), "once only");
+  }
+  {
+    // The walk stops while it waits for DG_Options (another dialog shows): the next Options press
+    // of the player's gets PC Settings, not the game's live screen.
+    Walk t;
+    t.w.Start(t.now);
+    t.Frames(1);
+    t.w.OnShow(LayoutWalk::Dialog::kOther, t.now);
+    Check(!t.w.Running(), "F4: another dialog while waiting for Options: the walk stops");
+    Check(!t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now), "F4: and the next Options is not let through");
+  }
+  {
+    // The same after the walk's own timeout, a player press, and a map load.
+    Walk t;
+    t.w.Start(t.now);
+    t.Frames(1);
+    t.Frames(LayoutWalk::kStepTimeoutMs / 16 + 2);
+    Check(!t.w.Running() && !t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now),
+          "F4: after the walk timed out: not let through");
+    Walk u;
+    u.w.Start(u.now);
+    u.Frames(1);
+    u.w.OnMapLoad();
+    Check(!u.w.Running() && !u.w.OnShow(LayoutWalk::Dialog::kOptions, u.now), "F4: after a map load: not let through");
+  }
+  {
+    // On the way back, DG_Options shown is never let through (it is a new one, from the menu).
+    Walk t = ToOptions();
+    Check(!t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now), "the guard's Options shown again: not let through");
+  }
+}
+
+// What the Hide ops' text says (the game's own printer).
+void TestClassifyHide() {
+  Check(ClassifyHide("<Initiator>.Hide( ") == HideKind::kInitiator, "<Initiator>.Hide( is a close");
+  Check(ClassifyHide("<TempObject1>.Hide( ") == HideKind::kOther, "<TempObject1>.Hide( is not");
+  Check(ClassifyHide("") == HideKind::kOther, "no text is not");
+  Check(ClassifyHide("DG_Options.Hide( ") == HideKind::kOther, "a named dialog is not (never seen; fails safe)");
+}
+
+// The walk's timings at their edges, in milliseconds written out (not from the constants, so a
+// changed constant or comparison fails here).
+void TestWalkTimings() {
+  {
+    // Settle 400 ms after Options shows, then a Down every 200 ms.
+    LayoutWalk w;
+    w.Start(0);
+    w.Tick(10, true);  // A
+    w.OnShow(LayoutWalk::Dialog::kOptions, 1000);
+    Check(w.Tick(1399, true) == 0, "no Down 399 ms after Options shows");
+    Check(w.Tick(1400, true) == LayoutWalk::kButtonDown, "the first Down 400 ms after");
+    Check(w.Tick(1599, true) == 0, "no Down 199 ms after the last");
+    Check(w.Tick(1600, true) == LayoutWalk::kButtonDown, "the next 200 ms after");
+  }
+  {
+    // The walk's own steps give up after 5 s, not before (the guard never does).
+    LayoutWalk w;
+    w.Start(0);
+    w.Tick(100, true);  // A, waiting for Options since 100
+    w.Tick(5100, true);
+    Check(w.Running(), "waiting for Options exactly 5 s: still waiting");
+    w.Tick(5101, true);
+    Check(!w.Running(), "5 s and 1 ms: gives up");
+    LayoutWalk h;
+    h.Start(0);
+    h.Tick(5000, false);
+    Check(h.Running(), "a button held exactly 5 s: still waiting");
+    h.Tick(5001, false);
+    Check(!h.Running(), "5 s and 1 ms: gives up");
+  }
+  {
+    // Waiting for the layout screen: the step timeout, and the player's press (they take over).
+    Walk t;
+    t.w.Start(t.now);
+    t.Frames(1);
+    t.w.OnShow(LayoutWalk::Dialog::kOptions, t.now);
+    t.Frames(200);
+    Check(t.w.GetStep() == LayoutStep::kWaitLayout, "(waiting for the layout screen)");
+    Walk u = t;
+    t.w.OnPlayerInput(LayoutWalk::kButtonB, t.now);
+    Check(!t.w.Running() && t.w.Allowed() == 0xFFFF, "a press while waiting for the layout screen stops the walk");
+    u.Frames(5000 / 16 + 2);
+    Check(!u.w.Running(), "no layout screen in 5 s: gives up");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -375,6 +558,9 @@ int main() {
   TestChanged();
   TestLayoutWalk();
   TestLayoutGuard();
+  TestLetThrough();
+  TestClassifyHide();
+  TestWalkTimings();
   if (g_failures == 0) {
     std::printf("game_options_logic_test: all passed\n");
   }

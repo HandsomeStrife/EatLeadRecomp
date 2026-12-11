@@ -625,7 +625,7 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
 //   game's own screen.
 bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
   if (kind == dialog_ops::Kind::kHide) {
-    game_options::OnDialogHidden();  // the Controller Layout walk's guard follows the screens closing
+    game_options::OnDialogHidden(ctx, base, op);  // the Controller Layout walk's guard follows the screens closing
     return false;
   }
   if (op == 0) {
@@ -636,8 +636,8 @@ bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
     return true;
   }
   const game_options::DialogName name = game_options::ClassifyDialog(game_options::OpText(ctx, base, op));
-  game_options::OnDialogShown(name);
-  if (name != game_options::DialogName::kOptions || !game_options::ShouldReplaceOptions()) {
+  const bool for_the_walk = game_options::OnDialogShown(name);
+  if (name != game_options::DialogName::kOptions || for_the_walk || !game_options::ShouldReplaceOptions()) {
     return false;
   }
   Open(Origin::kGameOptions);

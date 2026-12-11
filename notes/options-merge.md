@@ -309,18 +309,35 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   player press, or 5 s without the expected screen. B, B then backs out through the game's own screens.
 - **The guard on the way back (review R1):** backing out passes the let-through `DG_Options` again, the game's live
   screen. A change there asks "accept these changes?", and YES makes the game save `Profile1` (op 14). So from the
-  layout screen until that `DG_Options` has closed, the player's pad reaches the game only with the buttons that leave:
-  B, BACK and START on the layout screen, B alone on `DG_Options` (sticks and triggers zeroed). Nothing is pressed for
-  the player. The game's Hide ops do not name their dialog, so a screen counts as closed on a Hide op within 1 s of a
-  leave press. The guard ends there, on any dialog shown (PC Settings again included), or after 60 s on one screen, so a
-  missed Hide cannot leave the menus behind on B alone for long. The help text says "Press Back twice to return to the
-  menu" (five languages).
+  layout screen until that `DG_Options` has closed, the player's pad reaches the game with B alone (every other
+  button, both sticks and both triggers taken away). Nothing is pressed for the player. **It fails safe (second
+  review):** no timeout, and it ends only on positive evidence that `DG_Options` is gone:
+  - **Which Hide closes what.** Hide ops do not name their dialog, but their text says whose: `<Initiator>.Hide(` is
+    a dialog closing itself on a press; the layout proxy's `<TempObject1>.Hide(`, which the game runs on its own
+    0.5 s after the layout closes, is not (both seen on Windows, below). A screen counts as closed on an Initiator Hide
+    after a B; one B closes one screen. A B the game ignores (the second of a quick double press, F1) has no Initiator
+    Hide, so it moves nothing on. There is no time window, so a slow frame between B and its Hide cannot lose it.
+  - **Another dialog over them** (a storage prompt, F3) is counted; the next Initiator Hide is its own, and the guard
+    stays on with B alone.
+  - **The menus left for good** end it too: the title screen shows (B on the main menu), `DG_Options` shows again (only
+    a menu's Options row does that), the game runs again (`game_state::Paused()` off, for a walk from the pause menu),
+    or a map loads.
+  - When a signal is missed the player is on a screen that takes B alone until one of those: B leads out either way
+    (main menu: to the title screen; pause menu: back into the game). A live `DG_Options` is never left behind.
+  - The walk's own `DG_Options` is let through by `OnDialogShown`'s answer for that show (F4): there is no flag left to
+    go stale when the walk stops.
+  - The help text says "Press B twice to return to the menu" (five languages; F5). B is the one button the guard lets
+    through on both screens, and the game's handling of BACK on `DG_Options` is not known, so BACK is not let through
+    rather than letting an unknown button reach the live screen.
   - **Why this and not pressing the second B for the player** (the review's option a): nothing tells us when the game's
     `DG_Options` takes input again after the layout closes (no show op), so a synthetic B is a timing guess. Too early,
     it is lost and the player is left on the live screen; and a player who presses B themselves as well (the reflex, or
     because ours seemed slow) sends that B on to the main menu (back to the title screen) or the pause menu (resumes the
-    game). The guard presses nothing: when a signal is missed, the worst case is one screen that takes only B, for at
-    most a minute.
+    game). The guard presses nothing: when a signal is missed, the worst case is a screen that takes only B.
+  - **Not done: naming the Hide's dialog.** `gcDoUIHideDialog::Execute` (0x82259258) resolves its target with
+    0x82250788(op + 0x48, 1), which can create objects (it calls 0x82245B20), so calling it from the listener a second
+    time is not safe without more work. The op text tells the press-closes apart from the proxy's Hide, which is the
+    case that broke.
 - **Fallback (`use_game_options_screen`):** turns off the routing, the read override and the gamma override together
   (one setting, so they cannot disagree), and hides the seven rows. Options shows the game's dialog with PC Settings at
   its bottom, as before. Switched while running, it reapplies gamma and the volumes from the profile.
@@ -334,16 +351,19 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 - **Unit:** `game_options_logic_test.cpp` (indices, clamping, the carry-over and invert migration in all four cases,
   which values are carried, the layout walk: order, spacing, every give-up path); `settings_menu_logic_test.cpp`
   (`TestGameOptionRows`: the rows, steps and ends, Controller layout's visibility and effect, the fallback hiding them).
-  `TestLayoutGuard` (R1): the buttons let through on each screen, a Hide needs a leave press within 1 s before it, one
-  press closes one screen, the proxy's show and Hide move nothing on, START is no leave press on `DG_Options`, any dialog
-  shown ends the guard, the 60 s timeout per screen, nothing pressed for the player.
+  `TestLayoutGuard` (R1, second review): B alone on both screens, an Initiator Hide after a B closes one screen, other
+  Hides and taken-away presses move nothing on, F1 (B, B 0.22 s later, the proxy's Hide), F2 (ten minutes on each
+  screen), F3 (dialogs over either screen, nested), the evidence that ends it (title, Options again, map load, the game
+  running from the pause menu only), nothing pressed for the player. `TestLetThrough` (F4), `TestClassifyHide`,
+  `TestWalkTimings` (the walk's own timings in written-out milliseconds, at their edges).
 - **Headless (`settings_menu_suite.sh`):** O and P (main menu and pause: Options opens PC Settings, the op is consumed,
   the game's dialog never shows, the held A/B stay in the panel, Options still focused); F (fallback: the game's dialog
   shows, reads the profile, PC Settings row works, nothing of ours applied); N (quit items off, on the fallback); G
   (every option takes effect and is read back by the game; config written); H (carry-over with migration and a kept
   player value; Profile1 hash unchanged over two boots); Y (Controller layout walk and back, the guard's two steps);
-  Z (R1, the reviewer's repro: layout, B, Up x4, Left x4, B, A: no `DG_YesNo`, no op 14, the A opens PC Settings on
-  the menu). A, W, V, K: page and row
+  Z (R1: Z0 the reviewer's repro with every input, sticks and triggers included; Z1 B, B 0.22 s apart; Z2 65 s on the
+  layout screen; each: the guard on until the last B, no `DG_YesNo`, no op 14, the A opens PC Settings on the menu).
+  A, W, V, K: page and row
   counts updated (Audio page, *Mute in the background* moved). `quit_suite.sh` C now runs on the fallback (it tests the
   glyphs on the game's own Controller Layout); `prompts_suite.sh` X checks that Esc closes PC Settings.
 
@@ -411,7 +431,7 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   the background** (moved from Game) | "No sound while another window is in front." | On.
 - *Controls* table: replace the **Invert mouse Y** row with **Invert vertical aim** | "Up looks down, with the controller
   and the mouse alike." | Off. Add **Controller aim speed** | "How fast the right stick turns the camera. The mouse has
-  its own sensitivity." | 0.75x. Add **Controller layout** | "Shows the game's picture of the controller. Press Back
+  its own sensitivity." | 0.75x. Add **Controller layout** | "Shows the game's picture of the controller. Press B
   twice to return to the menu." | (blank).
 - *Game* table: remove **Mute in the background**; add **Use the game's own Options screen** | "Options opens the game's
   original screen again, with PC Settings at its bottom. Volume, brightness, aim speed and invert then come from that
@@ -458,3 +478,25 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   (profile -1, mouse false), aim speed 0.85, effects 0.75, music 0.55, ...` 15 ms after save op 3, and the config got
   them. One run on a fast disk; item 5 (a real upgrade over the installed playtest build) stays.
 - R4 (listening) not done: needs ears.
+
+## Second review fixes (2026-12-11, notes/review-one-settings-menu-2.md)
+
+- **F1-F4:** the guard above (fails safe: B alone, no timeout, ends on evidence only; the walk's DG_Options let
+  through by the show's own answer, no flag). **F5:** "Press B twice" (why: above). **F6:** run Z is now Z0, Z1, Z2.
+- **Unit tests:** all 11 pass (VS clang). Mutation tests on the walk and guard logic: 28 changes, 28 caught, among them
+  `>` to `>=` on the step timeout, each timing constant (settle, press gap, step timeout, seven Downs: the tests now use
+  written-out milliseconds), the 60 s guard timeout put back (F2), any Hide counting (F1), another dialog ending the
+  guard or not being counted (F3), the let-through in any state or never used up (F4), a player press while waiting for
+  the layout screen, B or A or BACK let through, each piece of evidence missing or too broad. The old 1 s Hide window and
+  the 60 s timeout no longer exist, so their `>` / `>=` cannot matter.
+- **Checked on Windows** (Release build, autoplay pad input, own four roots and config, pc.lock; nothing sent to the
+  desktop). In every run: the guard on until the last B, that B's Initiator Hide closed the game's Options, no
+  `DG_YesNo`, no op 14 after the walk, the A meant for YES opened PC Settings from the menu.
+  - Z1 (the review's run b, F1): B, B 0.22 s later. `<TempObject1>.Hide(` 0.5 s after the layout closed: "not a close".
+    Then Up x4, Left x4, both sticks, both triggers, LB, RB, X, Y, BACK, START, Right, Down: nothing got through.
+  - Z2 (run d, F2): 65 s on the layout screen, no change to the guard, then the same inputs.
+  - E (run e): B the instant the layout screen showed.
+  - Z0: the reviewer's repro with every input.
+  - C (level 1's pause menu, flow_G's way in): no proxy and no TempObject Hide there; the game stayed paused the whole
+    time (no false "back in the game"); the same result.
+- F3 (a real storage or disconnect prompt) is covered by unit tests only.

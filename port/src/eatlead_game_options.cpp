@@ -40,6 +40,7 @@
 #include "eatlead_game_options_logic.h"
 #include "eatlead_game_state.h"
 #include "eatlead_kbm.h"
+#include "eatlead_kbm_logic.h"
 #include "eatlead_pad.h"
 #include "eatlead_settings_menu.h"
 
@@ -363,7 +364,6 @@ std::atomic<uint16_t> g_walk_allowed{0xFFFF};
 std::atomic<uint16_t> g_player_pressed{0};  // new presses since the walk last took them
 std::atomic<int64_t> g_player_pressed_ms{0};
 std::atomic<uint16_t> g_player_buttons{0};
-std::atomic<bool> g_let_options_through{false};
 uint16_t g_previous_buttons = 0;  // polling thread
 
 void LogWalk() {  // g_walk_mutex held
@@ -390,8 +390,10 @@ void WalkFrame() {
   {
     std::lock_guard lock(g_walk_mutex);
     TakePlayerInput();
+    if (!game_state::Paused()) {
+      g_walk.OnGameRunning();
+    }
     press = g_walk.Tick(NowMs(), g_player_buttons.load() == 0);
-    g_let_options_through = g_walk.WantsOptions();
     LogWalk();
   }
   if (press) {
@@ -423,6 +425,16 @@ void PadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
 
 void OnFrame() {
   WalkFrame();
+}
+
+// A map starts loading (on the thread that opens it): the menus the guard watches are gone.
+void OnMapOpened(const std::string& /*map*/) {
+  if (!g_walk_running.load()) {
+    return;
+  }
+  std::lock_guard lock(g_walk_mutex);
+  g_walk.OnMapLoad();
+  LogWalk();
 }
 
 }  // namespace
@@ -480,23 +492,17 @@ DialogName ClassifyDialog(const std::string& op_text) {
     return DialogName::kControllerLayout;
   }
   if (names("DG_Options")) return DialogName::kOptions;
+  if (kbm::ShowsTitleSplash(op_text)) return DialogName::kTitle;
   return DialogName::kOther;
 }
 
 bool ShouldReplaceOptions() {
-  if (!Active()) {
-    return false;
-  }
-  if (g_let_options_through.exchange(false)) {
-    REXLOG_INFO("eatlead_game: the game's Options shows once, for Controller Layout");
-    return false;
-  }
-  return true;
+  return Active();
 }
 
 void StartControllerLayout() {
   std::lock_guard lock(g_walk_mutex);
-  g_walk.Start(NowMs());
+  g_walk.Start(NowMs(), game_state::Paused());
   LogWalk();
 }
 
@@ -533,6 +539,7 @@ void OnTitleLaunch(rex::kernel::TitleRuntime& title) {
     added = true;
     pad::AddFilter(PadFilter);
     game_state::AddFrameCallback(OnFrame);
+    game_state::AddMapCallback(OnMapOpened);
   }
   REXLOG_INFO("eatlead_game: {}", Active() ? "the game options are PC Settings'"
                                            : "the game's own Options screen (use_game_options_screen)");
@@ -540,26 +547,35 @@ void OnTitleLaunch(rex::kernel::TitleRuntime& title) {
 
 // Called by the dialog-op listener in eatlead_settings_menu.cpp for every show op, to follow the
 // Controller Layout walk.
-void OnDialogShown(DialogName name) {
+bool OnDialogShown(DialogName name) {
   if (!g_walk_running.load()) {
-    return;
+    return false;  // no walk, no let-through: nothing is left over from an earlier one (F4)
   }
   std::lock_guard lock(g_walk_mutex);
   TakePlayerInput();
-  g_walk.OnShow(name == DialogName::kOptions          ? LayoutWalk::Dialog::kOptions
-                : name == DialogName::kControllerLayout ? LayoutWalk::Dialog::kLayout
-                                                        : LayoutWalk::Dialog::kOther,
-                NowMs());
+  const bool let_through =
+      g_walk.OnShow(name == DialogName::kOptions            ? LayoutWalk::Dialog::kOptions
+                    : name == DialogName::kControllerLayout ? LayoutWalk::Dialog::kLayout
+                    : name == DialogName::kTitle            ? LayoutWalk::Dialog::kTitle
+                                                            : LayoutWalk::Dialog::kOther,
+                    NowMs());
   LogWalk();
+  return let_through;
 }
 
-void OnDialogHidden() {
+void OnDialogHidden(PPCContext& ctx, u8* base, u32 op) {
   if (!g_walk_running.load()) {
     return;
   }
+  const std::string text = op ? OpText(ctx, base, op) : std::string();
   std::lock_guard lock(g_walk_mutex);
   TakePlayerInput();
-  g_walk.OnHide(NowMs());
+  const HideKind kind = ClassifyHide(text);
+  if (g_walk.Guarding()) {
+    REXLOG_INFO("eatlead_game: controller layout: hide op '{}' ({})", text,
+                kind == HideKind::kInitiator ? "a dialog closing on a press" : "not a close");
+  }
+  g_walk.OnHide(kind);
   LogWalk();
 }
 
