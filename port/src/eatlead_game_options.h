@@ -46,8 +46,7 @@ class GameOptionsSettings final : public rex::SettingOwner {
               "carry them over again at the next start)",
               rex::kDebugOnly);
   REX_SETTING(bool, debug_log, false,
-              "Debug: log the game's reads of these options, the gamma and volume applies, and "
-              "the Controller Layout walk",
+              "Debug: log the game's reads of these options and the gamma and volume applies",
               rex::kDebugOnly);
 };
 
@@ -65,22 +64,11 @@ bool InvertPitch(u8* base);
 
 // A ShowDialog op as text (its ToString), for telling dialogs apart. Game thread, from a hook.
 std::string OpText(PPCContext& ctx, u8* base, u32 op);
-enum class DialogName : u8 { kOther, kOptions, kControllerLayout, kTitle };
-DialogName ClassifyDialog(const std::string& op_text);
 
 // The dialog-op listener's question for the game's Options dialog (DG_Options) about to show:
 // true when PC Settings should open instead and the op be consumed, false with the game's own
-// screen. (The Controller Layout walk's own DG_Options is answered by OnDialogShown.) Game thread.
+// screen. Any thread.
 bool ShouldReplaceOptions();
-
-// The PC Settings row "Controller layout": the panel has closed; walk to the game's screen. Back
-// out, only B reaches the game until its Options has closed (LayoutWalk).
-void StartControllerLayout();
-// The dialog-op listener (eatlead_settings_menu.cpp) saw a dialog show, or a Hide op run, for that
-// walk. OnDialogShown returns true for the one DG_Options the walk asked for: it must be shown, not
-// replaced by PC Settings. Game thread.
-bool OnDialogShown(DialogName name);
-void OnDialogHidden(PPCContext& ctx, u8* base, u32 op);
 
 // From the save-op hook (eatlead_resume.cpp), after the game ran op `number`. Game thread.
 void AfterSaveOp(int number);

@@ -23,12 +23,6 @@
 #   H  the save's profile is never written: a profile with the player's own values (set on the
 #      game's screen) is carried over once (invert migrated, a value set by the player kept), and
 #      Profile1's hash is the same after two boots that change every option
-#   Y  the Controller layout row walks to the game's Controller Layout screen; B backs out to the
-#      menu, where Options opens PC Settings again
-#   Z  review R1: back from the layout screen, the game's own Options passed on the way cannot be
-#      changed: the reviewer's repro (B, Up x4 to Music, Left x4, sticks, triggers, B, A for YES)
-#      asks nothing, saves no profile, and its A lands on the menu, where Options opens PC Settings;
-#      the same with B pressed twice 0.22 s apart (F1) and after 65 s on the layout screen (F2)
 #   M  Invert vertical aim and the mouse in gameplay: Direct aim inverts, through the stick the game
 #      inverts (once, not twice)
 #   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
@@ -158,7 +152,7 @@ zip_file() { unzip -p "$1" "$2" 2>/dev/null; }
 # What-happened text: spaces at the ends, a blank line, and this machine's home folder, which the
 # rest of the report scrubs but the tester's own words keep.
 REPORT_TEXT="  It froze at the docks.  Saves in $HOME/x  "
-for t in ${*:-A I R L T C O P F N G H Y Z M W V K E D}; do case $t in
+for t in ${*:-A I R L T C O P F N G H M W V K E D}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -607,155 +601,6 @@ quit")
        pass H "Profile1's hash is unchanged by both boots ($hash0)"; else
        fail H "Profile1's hash is unchanged by both boots ($hash0 / $hash1 / $hash2)"; fi
      for r in H0 H1 H2; do check "$r: the script ran without failures" H has "autoplay: finished, 0 failure" "$out/$r/all.log"; done ;;
-  Y) # Controller layout: the panel closes, A on the menu's Options row (still focused), the game's
-     # Options shows this once, seven Downs and A open the layout screen; B, B back to the menu, where
-     # Options opens PC Settings again.
-     f=$(script Y "$TO_MENU
-wait 6
-press DOWN
-wait 1
-hold A
-wait 1
-release A
-wait_for settings_menu: opened 30
-wait 2
-$(press_n RB 3)
-$(press_n UP 5)
-press A
-wait_for controller layout: shown 20
-wait 3
-marker layout up
-press B
-wait 3
-press B
-wait 3
-marker back on the menu
-hold A
-wait 1
-release A
-wait_for settings_menu: opened 30
-wait 2
-press B
-wait 3
-quit")
-     run Y 220 "$f" --eatlead_resume.debug_log=true
-     check "the row closes the panel" Y has "settings_menu: closed for the controller layout"
-     check "the game's Options shows once" Y has "eatlead_game: the game's Options shows once, for Controller Layout"
-     check "the layout screen shows" Y has "Show\( DG_ControllerLayout "
-     check "and the walk ends there" Y has "eatlead_game: controller layout: shown"
-     check "it never gives up" Y lacks "controller layout: (gave up|stopped)"
-     check "the first B closes the layout screen (guard: only B on the game's Options)" Y \
-       has "eatlead_game: controller layout: closed; only B reaches the game's Options"
-     check "the second B closes the game's Options (guard off)" Y has "eatlead_game: controller layout: back on the menu"
-     check "the guard never ends but on the Options closing" Y lacks "controller layout: (guard ends|back on the title|back in the game)"
-     n=$(between "$out/Y/all.log" "MARKER back on the menu" "autoplay: finished" | grep -c "settings_menu: opened (the game's Options)")
-     if [ "$n" -eq 1 ]; then pass Y "B, B back to the menu: Options opens PC Settings again"; else
-       fail Y "B, B back to the menu: Options opens PC Settings again ($n)"; fi
-     check "the script ran without failures" Y has "autoplay: finished, 0 failure"
-     check "no crash" Y lacks "crash report|Unhandled" ;;
-  Z) # Review R1 and its second review (F1, F2, F6): back from the layout screen, the game's own
-     # DG_Options (let through for the walk) must take B alone, whatever the player does and however
-     # long they take. Before the fixes a change there asked "accept these changes?" (DG_YesNo), and A
-     # on YES made the game save Profile1 (op 14). Each run ends the same way: B, then the A meant
-     # for YES, which must land on the menu's Options row (PC Settings opens). Three runs:
-     # Z0 the reviewer's repro, with every input the game's Options could take: Up x4 to Music,
-     #    Left x4, both sticks, both triggers, the shoulders, X, Y, BACK, START.
-     # Z1 (F1) B, then B again 0.22 s later while DG_Options is not taking input yet, then the same.
-     # Z2 (F2) 65 s on the layout screen (past the old 60 s timeout), then the same.
-     z_inputs="marker on the game's options
-$(press_n UP 4)
-$(press_n LEFT 4)
-stick L -1 0 0.5
-wait 0.3
-stick L 0 1 0.5
-wait 0.3
-stick R -1 0 0.5
-wait 0.3
-stick R 0 -1 0.5
-wait 0.3
-press LT 0.3
-wait 0.3
-press RT 0.3
-wait 0.3
-$(press_n LB 1)
-$(press_n RB 1)
-$(press_n X 1)
-$(press_n Y 1)
-$(press_n BACK 1)
-$(press_n START 1)
-$(press_n RIGHT 2)
-$(press_n DOWN 2)
-wait 2
-marker last b
-press B
-wait 3
-marker yes
-press A
-wait 4
-marker end
-press B
-wait 3
-quit"
-     z_to_layout="$TO_MENU
-wait 6
-press DOWN
-wait 1
-hold A
-wait 1
-release A
-wait_for settings_menu: opened 30
-wait 2
-$(press_n RB 3)
-$(press_n UP 5)
-press A
-wait_for controller layout: shown 20
-wait 3
-marker layout up"
-     run Z0 220 "$(script Z0 "$z_to_layout
-press B
-wait 3
-$z_inputs")" --eatlead_resume.debug_log=true --eatlead_game.debug_log=true
-     # B down 0.1 s, up 0.06 s (the release gap) + 0.06 s: the second B 0.22 s after the first.
-     run Z1 220 "$(script Z1 "$z_to_layout
-press B 0.1
-wait 0.06
-press B 0.1
-wait 3
-$z_inputs")" --eatlead_resume.debug_log=true --eatlead_game.debug_log=true
-     run Z2 300 "$(script Z2 "$z_to_layout
-wait 65
-marker after the wait
-press B
-wait 3
-$z_inputs")" --eatlead_resume.debug_log=true --eatlead_game.debug_log=true
-     for r in Z0 Z1 Z2; do
-       log=$out/$r/all.log
-       check "$r: the walk reaches the layout screen" Z has "eatlead_game: controller layout: shown" "$log"
-       check "$r: B closes it; only B reaches the game's Options" Z has "controller layout: closed; only B reaches the game's Options" "$log"
-       # The guard ends only after the last B: nothing on the game's Options got through before it.
-       n=$(between "$log" "MARKER layout up" "MARKER last b" | grep -cE "controller layout: (back|guard ends)")
-       if [ "$n" -eq 0 ]; then pass Z "$r: the guard is still on before the last B"; else
-         fail Z "$r: the guard is still on before the last B ($n)"; fi
-       n=$(between "$log" "MARKER last b" "MARKER yes" | grep -c "controller layout: back on the menu (the game's Options closed)")
-       if [ "$n" -eq 1 ]; then pass Z "$r: the last B closes the game's Options"; else
-         fail Z "$r: the last B closes the game's Options ($n)"; fi
-       n=$(between "$log" "MARKER layout up" "autoplay: finished" | grep -c "DG_YesNo")
-       if [ "$n" -eq 0 ]; then pass Z "$r: no \"accept these changes?\" (no DG_YesNo)"; else
-         fail Z "$r: no \"accept these changes?\" ($n DG_YesNo lines)"; fi
-       n=$(between "$log" "MARKER layout up" "autoplay: finished" | grep -c "save op [0-9A-F]* op 14 ")
-       if [ "$n" -eq 0 ]; then pass Z "$r: no profile save (no op 14)"; else fail Z "$r: no profile save ($n op 14)"; fi
-       n=$(between "$log" "MARKER yes" "MARKER end" | grep -c "settings_menu: opened (the game's Options)")
-       if [ "$n" -eq 1 ]; then pass Z "$r: the A meant for YES lands on the menu: Options opens PC Settings"; else
-         fail Z "$r: the A meant for YES lands on the menu: Options opens PC Settings ($n)"; fi
-       check "$r: the script ran without failures" Z has "autoplay: finished, 0 failure" "$log"
-       check "$r: no crash" Z lacks "crash report|Unhandled" "$log"
-     done
-     # F1: the layout proxy's own Hide, 0.5 s after the layout closed, is seen and is no close.
-     check "Z1: the proxy's Hide moves nothing on" Z has "controller layout: hide op '<TempObject1>\.Hide\(.*not a close" "$out/Z1/all.log"
-     # F2: still the layout screen after 65 s; the guard has no timeout.
-     n=$(between "$out/Z2/all.log" "MARKER layout up" "MARKER after the wait" | grep -c "controller layout:")
-     if [ "$n" -eq 0 ]; then pass Z "Z2: 65 s on the layout screen: the guard does not change"; else
-       fail Z "Z2: 65 s on the layout screen: the guard does not change ($n)"; fi ;;
   M) # Invert vertical aim and the mouse, in gameplay (flow_G.txt's way in). Mouse down turns the
      # view down (negative) with Direct aim; with invert on, up. Through the stick, the mouse layer
      # never inverts (the game's camera script does, reading Invert Aim Pitch as -1 from us), so the

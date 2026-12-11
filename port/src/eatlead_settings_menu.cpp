@@ -5,6 +5,7 @@
 
 #include "eatlead_dialog_ops.h"
 #include "eatlead_game_options.h"
+#include "eatlead_game_options_logic.h"
 #include "eatlead_game_state.h"
 #include "eatlead_kbm.h"
 #include "eatlead_pad.h"
@@ -414,12 +415,6 @@ void Apply(const Effect& effect, const char* source) {
       g_draining = true;
       REXLOG_INFO("settings_menu: closed");
       break;
-    case Effect::kControllerLayout:
-      g_open = false;
-      g_draining = true;
-      REXLOG_INFO("settings_menu: closed for the controller layout");
-      game_options::StartControllerLayout();
-      break;
     case Effect::kSaveReport:
       StartReport();
       break;
@@ -623,25 +618,24 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
 // - the game's Options dialog itself (DG_Options, from the main menu's and the pause menu's Options
 //   rows): PC Settings holds its settings (eatlead_game_options.h), unless the player chose the
 //   game's own screen.
+// The decision is game_options::DecideShow (eatlead_game_options_logic.h, unit tested).
 bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
-  if (kind == dialog_ops::Kind::kHide) {
-    game_options::OnDialogHidden(ctx, base, op);  // the Controller Layout walk's guard follows the screens closing
+  if (kind != dialog_ops::Kind::kShow || op == 0) {
     return false;
   }
-  if (op == 0) {
-    return false;
+  const bool row = op == quit::PcSettingsOp();
+  switch (game_options::DecideShow(row, row ? std::string() : game_options::OpText(ctx, base, op),
+                                   game_options::ShouldReplaceOptions())) {
+    case game_options::ShowAction::kOpenFromRow:
+      Open(Origin::kOptionsRow);
+      return true;
+    case game_options::ShowAction::kOpenInstead:
+      Open(Origin::kGameOptions);
+      return true;
+    case game_options::ShowAction::kLetThrough:
+      break;
   }
-  if (op == quit::PcSettingsOp()) {
-    Open(Origin::kOptionsRow);
-    return true;
-  }
-  const game_options::DialogName name = game_options::ClassifyDialog(game_options::OpText(ctx, base, op));
-  const bool for_the_walk = game_options::OnDialogShown(name);
-  if (name != game_options::DialogName::kOptions || for_the_walk || !game_options::ShouldReplaceOptions()) {
-    return false;
-  }
-  Open(Origin::kGameOptions);
-  return true;
+  return false;
 }
 
 void OnMap(const std::string& map) {
@@ -1214,7 +1208,6 @@ void Open(Origin origin) {
     if (g_open.load()) {
       return;
     }
-    g_menu.SetLayoutAvailable(origin == Origin::kGameOptions);
     g_menu.Open();
     g_nav.Reset(g_last_buttons.load());
     g_open = true;

@@ -18,7 +18,7 @@
 #   U  the pause menu's own Quit, YES: back to the main menu, no quit
 #   C  pause > Options > Controller Layout (7 down from the top; PC Settings is the row after it), on
 #      the game's own Options screen (eatlead_game.use_game_options_screen; by default Options opens
-#      PC Settings, whose Controller layout row walks there: settings_menu_suite.sh Y)
+#      PC Settings, and the game's Controller Layout screen is not reachable from there)
 #      still reaches the glyphs' dialog listener
 #   H  the 7 served files match quit_outputs.sha256
 #   F  a second start reuses the written files (no reading or patching)

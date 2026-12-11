@@ -211,10 +211,10 @@ std::vector<Row> Build() {
   add(Modifier("ctrl", "eatlead_kbm.ctrl"));
   add(Modifier("alt", "eatlead_kbm.alt"));
   add(Toggle(Page::kControls, "prompt_icons", "eatlead_kbm.prompt_icons"));
-  // The controller: the game's Aim Speed, and its Controller Layout screen (the 360 pad picture).
+  // The controller: the game's Aim Speed. (The game's Controller Layout screen is reached only
+  // through its Options, which PC Settings replaces; a pad layout page of our own comes later.)
   add(GameOption(Slider(Page::kControls, "aim_speed", "eatlead_game.aim_speed", 0.25, 1.25, 0.05,
                         Number::kTimes)));
-  add(GameOption(Button(Page::kControls, "controller_layout", "", Action::kControllerLayout)));
   // The SDK's pad settings, read on every poll.
   add(Toggle(Page::kControls, "vibration", "hid.vibration"));
   for (const auto& [id, setting] : Values{{"deadzone_l", "hid.left_stick_deadzone"},

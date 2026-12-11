@@ -125,6 +125,10 @@ void TestStrings() {
   std::set<std::string_view> seen;
   for (std::string_view key : StringKeys()) {
     Check(seen.insert(key).second, "string key unique: " + std::string(key));
+    // No dead row text: every row's label and help belongs to a row.
+    if (key.rfind("row.", 0) == 0 || key.rfind("help.", 0) == 0) {
+      Check(needed.count(std::string(key)) > 0, "string used by a row: " + std::string(key));
+    }
   }
   Check(Tr(Lang::kGerman, "title") == "PC-Einstellungen", "German title");
   Check(Tr(Lang::kFrench, "no.such.key") == "no.such.key", "unknown key comes back as itself");
@@ -521,7 +525,7 @@ void TestPadNav() {
 
 
 // The game's own options (eatlead_game_options.h): their rows, the switch back to the game's
-// Options screen, and the Controller layout row.
+// Options screen.
 void TestGameOptionRows() {
   FakeBackend backend;
   backend.entries["eatlead_game.use_game_options_screen"] = {"false", "false", "false"};
@@ -540,7 +544,11 @@ void TestGameOptionRows() {
   }
   menu.SetPage(Page::kControls);
   Check(!GoTo(menu, "row.invert_y"), "the mouse's own invert row is gone (one row for both)");
-  Check(!GoTo(menu, "row.controller_layout"), "Controller layout hidden when not opened from Options");
+  bool layout_row = false;
+  for (const Row& row : Rows()) {
+    layout_row = layout_row || row.label == "row.controller_layout";
+  }
+  Check(!layout_row, "no Controller layout row on any page (a pad layout page of our own comes later)");
 
   // The volumes step by 5% and stay in 0-100%.
   menu.SetPage(Page::kAudio);
@@ -565,22 +573,12 @@ void TestGameOptionRows() {
   menu.Handle(Command::kLeft);
   Check(SameValue(backend.Get("eatlead_game.aim_speed"), "0.25"), "aim speed stops at 0.25");
 
-  // Opened in place of the game's Options: Controller layout is there and closes the panel.
-  menu.SetLayoutAvailable(true);
-  Check(GoTo(menu, "row.controller_layout"), "Controller layout shown when opened from Options");
-  e = menu.Handle(Command::kAccept);
-  Check(e.kind == Effect::kControllerLayout && !menu.IsOpen(),
-        "Controller layout closes the panel for the walk");
-  menu.Open();
-
   // The game's own Options screen: the rows leave PC Settings (the screen holds them).
   backend.entries["eatlead_game.use_game_options_screen"].value = "true";
   for (const auto& row : kRows) {
     menu.SetPage(row.page);
     Check(!GoTo(menu, row.label), std::string(row.label) + " hidden with the game's own screen");
   }
-  menu.SetPage(Page::kControls);
-  Check(!GoTo(menu, "row.controller_layout"), "Controller layout hidden with the game's own screen");
   menu.SetPage(Page::kGameplay);
   Check(GoTo(menu, "row.game_options_screen"), "the switch itself stays, to turn it back off");
   e = menu.Handle(Command::kAccept);

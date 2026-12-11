@@ -1,7 +1,7 @@
 // eatlead - the game's own options (Invert Aim Pitch, Aim Speed, the four volumes, Gamma) kept in
 // the port's config instead of the save's profile: which profile values they are, their ranges,
-// the one-time carry-over from the profile, and the presses that open the game's Controller Layout
-// screen. No SDK, so port/tests/game_options_logic_test.cpp runs it. The game side is
+// the one-time carry-over from the profile, and which dialog shows open PC Settings instead of the
+// game's Options. No SDK, so port/tests/game_options_logic_test.cpp runs it. The game side is
 // eatlead_game_options.cpp; see notes/options-merge.md.
 
 #pragma once
@@ -114,236 +114,48 @@ inline bool Changed(double a, double b) {
   return !(std::fabs(a - b) < 1e-6);
 }
 
-// --- Controller Layout -------------------------------------------------------------------------
+// --- The Options intercept ---------------------------------------------------------------------
 //
-// The game's Controller Layout screen (the 360 pad picture) is the eighth row of its Options
-// dialog, which the port no longer shows. The PC Settings row "Controller layout" closes the panel
-// and walks there with the game's own menus: the menu's Options row is still focused (opening PC
-// Settings consumed its ShowDialog), so A, then once DG_Options shows, seven Downs and A. Anything
-// unexpected ends the walk with nothing more pressed.
-//
-// Back out, the player passes the game's live DG_Options again (review R1): a change there would
-// ask "accept these changes?", and YES makes the game save its profile (Profile1). So from the
-// layout screen until that DG_Options has closed, a guard lets only B through the player's pad (no
-// other button, no stick, no trigger): B closes the layout screen, and with nothing changed it
-// closes DG_Options without asking. Nothing is ever pressed for the player.
-//
-// The guard fails safe (review 2): it has no timeout, and it ends only on positive evidence that
-// the game's Options has closed:
-// - The game's Hide ops do not name their dialog, but their text names whose: "<Initiator>.Hide("
-//   is a dialog closing itself on the player's press; the layout's proxy is hidden 0.5 s later by
-//   "<TempObject1>.Hide(", on its own. So a screen counts as closed on an Initiator Hide that
-//   follows a B. Any other Hide moves nothing on, nor does a B the game ignored (a second B while
-//   DG_Options is not taking input yet stays a press, but no Initiator Hide comes of it).
-// - One press closes one screen: layout, then DG_Options, then the guard is off.
-// - Another dialog shown over them (a storage prompt) is counted, and the next Initiator Hide is
-//   its own; the guard stays on, with B alone.
-// - The menus behind left for good: the title screen shows (B on the main menu), DG_Options shows
-//   again (only from a menu's Options row), the game runs again (a walk from the pause menu), or a
-//   map loads. Each means the game's Options is gone.
-// When a signal is missed the player is on a screen that takes B alone until one of these.
+// The main menu's and the pause menu's Options rows show the game's Options dialog (DG_Options)
+// with a ShowDialog op. The dialog-op listener (eatlead_settings_menu.cpp, OnOptionsRow) consumes
+// that op and opens PC Settings instead, so the game's live Options screen never shows, and nothing
+// on it can make the game save its profile. Only the player's own choice of the game's screen
+// (eatlead_game.use_game_options_screen) lets it through. The game's Controller Layout screen is
+// reached only from DG_Options, so it is not reachable either (a pad layout page of our own comes
+// later).
 
-enum class LayoutStep : uint8_t {
-  kOff,
-  kWaitRelease,  // the panel just closed: wait for the player's buttons to come up
-  kWaitOptions,  // A pressed on the menu's Options row: wait for DG_Options to show
-  kDowns,        // DG_Options is up: the Downs, one at a time
-  kWaitLayout,   // A pressed on Controller Layout: wait for it to show
-  kOnLayout,     // the layout screen is up: only B reaches the game
-  kOnOptions,    // it closed, the let-through DG_Options is back: only B reaches the game
-};
-
-// What a Hide op's text says it hides: a dialog closing itself on the player's press
-// ("<Initiator>.Hide("), or anything else (the layout proxy's "<TempObject1>.Hide(", run by the game
-// on its own 0.5 s after the layout screen closes).
-enum class HideKind : uint8_t { kInitiator, kOther };
-inline HideKind ClassifyHide(std::string_view op_text) {
-  return op_text.find("<Initiator>") != std::string_view::npos ? HideKind::kInitiator : HideKind::kOther;
-}
-
-class LayoutWalk {
- public:
-  static constexpr uint16_t kButtonDown = 0x0002;
-  static constexpr uint16_t kButtonStart = 0x0010;
-  static constexpr uint16_t kButtonBack = 0x0020;
-  static constexpr uint16_t kButtonA = 0x1000;
-  static constexpr uint16_t kButtonB = 0x2000;
-  static constexpr uint16_t kAll = 0xFFFF;
-  static constexpr int kDowns = 7;
-  static constexpr int64_t kSettleMs = 400;    // after a dialog shows, before the first press
-  static constexpr int64_t kPressGapMs = 200;  // between presses (each is held for two polls)
-  static constexpr int64_t kStepTimeoutMs = 5000;  // the walk's own steps only, never the guard
-
-  // `from_pause`: the walk starts from the pause menu (the game is paused), so the game running
-  // again means the pause menu, and the game's Options with it, has closed.
-  void Start(int64_t now_ms, bool from_pause = false) {
-    step_ = LayoutStep::kWaitRelease;
-    since_ms_ = now_ms;
-    downs_ = 0;
-    b_pending_ = false;
-    others_ = 0;
-    from_pause_ = from_pause;
-    log_ = "controller layout: walking there";
-  }
-  bool Running() const { return step_ != LayoutStep::kOff; }
-  LayoutStep GetStep() const { return step_; }
-
-  // The game showed a dialog. Returns true when it is the DG_Options the walk asked for, which must
-  // reach the game (shown, not replaced by PC Settings): only then, once.
-  enum class Dialog : uint8_t { kOptions, kLayout, kTitle, kOther };
-  bool OnShow(Dialog dialog, int64_t now_ms) {
-    if (step_ == LayoutStep::kWaitOptions && dialog == Dialog::kOptions) {
-      step_ = LayoutStep::kDowns;
-      since_ms_ = now_ms;
-      next_press_ms_ = now_ms + kSettleMs;
-      log_ = "the game's Options shows once, for Controller Layout";
+// Whether a ShowDialog op's text (its ToString) shows DG_Options, by that name and no longer one
+// (DG_OptionsSomething is another dialog).
+inline bool ShowsGameOptions(std::string_view op_text) {
+  constexpr std::string_view kName = "DG_Options";
+  for (size_t at = op_text.find(kName); at != std::string_view::npos; at = op_text.find(kName, at + 1)) {
+    const size_t end = at + kName.size();
+    const char next = end < op_text.size() ? op_text[end] : ' ';
+    const bool word = (next >= 'A' && next <= 'Z') || (next >= 'a' && next <= 'z') ||
+                      (next >= '0' && next <= '9') || next == '_';
+    if (!word) {
       return true;
     }
-    if (step_ == LayoutStep::kWaitLayout && dialog == Dialog::kLayout) {
-      Enter(LayoutStep::kOnLayout, "controller layout: shown (only B reaches it)");
-    } else if (Guarding()) {
-      switch (dialog) {
-        case Dialog::kLayout:
-          // The layout screen shows through a proxy: the real one follows. (Shown again from
-          // DG_Options cannot happen with B alone, and would be the layout screen again anyway.)
-          if (step_ == LayoutStep::kOnOptions) {
-            Enter(LayoutStep::kOnLayout, "controller layout: shown again (only B reaches it)");
-          }
-          break;
-        case Dialog::kOptions:
-          // DG_Options only shows from a menu's Options row: the player is back on the menu.
-          Stop("controller layout: back on the menu (Options chosen again)");
-          break;
-        case Dialog::kTitle:
-          Stop("controller layout: back on the title screen");
-          break;
-        case Dialog::kOther:
-          // Over the guarded screen (a storage prompt): its own close is the next Initiator Hide.
-          if (others_ < kMaxOthers) ++others_;
-          log_ = "controller layout: another dialog over it; still only B";
-          break;
-      }
-    } else if (step_ != LayoutStep::kOff && step_ != LayoutStep::kWaitRelease) {
-      Stop("controller layout: gave up (another dialog showed)");
-    }
-    return false;
   }
-  // The game ran a Hide op, of this kind (ClassifyHide).
-  void OnHide(HideKind kind) {
-    if (!Guarding() || kind != HideKind::kInitiator || !b_pending_) {
-      return;
-    }
-    b_pending_ = false;  // one press closes one screen
-    if (others_ > 0) {
-      --others_;
-      log_ = "controller layout: the dialog over it closed; still only B";
-    } else if (step_ == LayoutStep::kOnLayout) {
-      Enter(LayoutStep::kOnOptions, "controller layout: closed; only B reaches the game's Options");
-    } else {
-      Stop("controller layout: back on the menu (the game's Options closed)");
-    }
-  }
-  // The player pressed something of their own (buttons: the new presses). During the walk they
-  // take over; during the guard a B is noted for OnHide.
-  void OnPlayerInput(uint16_t pressed, int64_t /*now_ms*/) {
-    if (Guarding()) {
-      if (pressed & kButtonB) {
-        b_pending_ = true;
-      }
-    } else if (step_ != LayoutStep::kOff && step_ != LayoutStep::kWaitRelease) {
-      Stop("controller layout: stopped (the player pressed something)");
-    }
-  }
-  // The game is running (not paused) this frame.
-  void OnGameRunning() {
-    if (Guarding() && from_pause_) {
-      Stop("controller layout: back in the game (the pause menu closed)");
-    }
-  }
-  // A map starts loading: the menus are gone.
-  void OnMapLoad() {
-    if (Running()) {
-      Stop(Guarding() ? "controller layout: guard ends (a map loads)" : "controller layout: gave up (a map loads)");
-    }
-  }
-  // While the guard is on, only B of the player's buttons reaches the game (and no stick or
-  // trigger); otherwise all of them.
-  bool Guarding() const { return step_ == LayoutStep::kOnLayout || step_ == LayoutStep::kOnOptions; }
-  uint16_t Allowed() const { return Guarding() ? kButtonB : kAll; }
-  // Each game frame. The buttons to press now (0 for none). `released`: no player button held.
-  uint16_t Tick(int64_t now_ms, bool released) {
-    switch (step_) {
-      case LayoutStep::kOff:
-      case LayoutStep::kOnLayout:
-      case LayoutStep::kOnOptions:
-        return 0;  // the guard has no timeout (review 2, F2): it ends on evidence only
-      case LayoutStep::kWaitRelease:
-        if (!released) {
-          if (TimedOut(now_ms)) {
-            Stop("controller layout: gave up (a button stayed held)");
-          }
-          return 0;
-        }
-        step_ = LayoutStep::kWaitOptions;
-        since_ms_ = now_ms;
-        return kButtonA;
-      case LayoutStep::kWaitOptions:
-      case LayoutStep::kWaitLayout:
-        if (TimedOut(now_ms)) {
-          Stop(step_ == LayoutStep::kWaitOptions ? "controller layout: gave up (no Options)"
-                                                 : "controller layout: gave up (no layout screen)");
-        }
-        return 0;
-      case LayoutStep::kDowns:
-        if (now_ms < next_press_ms_) {
-          return 0;
-        }
-        next_press_ms_ = now_ms + kPressGapMs;
-        if (downs_ < kDowns) {
-          ++downs_;
-          return kButtonDown;
-        }
-        step_ = LayoutStep::kWaitLayout;
-        since_ms_ = now_ms;
-        return kButtonA;
-    }
-    return 0;
-  }
-  // The last change, once (nullptr when none).
-  const char* TakeLog() {
-    const char* log = log_;
-    log_ = nullptr;
-    return log;
-  }
-  // Whether the walk is waiting for DG_Options to show.
-  bool WantsOptions() const { return step_ == LayoutStep::kWaitOptions; }
-  // Dialogs shown over the guarded screen and not yet closed.
-  int Others() const { return others_; }
+  return false;
+}
 
- private:
-  static constexpr int kMaxOthers = 8;
-  bool TimedOut(int64_t now_ms) const { return now_ms - since_ms_ > kStepTimeoutMs; }
-  void Enter(LayoutStep step, const char* why) {
-    step_ = step;
-    b_pending_ = false;
-    others_ = 0;
-    log_ = why;
-  }
-  void Stop(const char* why) {
-    step_ = LayoutStep::kOff;
-    b_pending_ = false;
-    others_ = 0;
-    log_ = why;
-  }
-
-  LayoutStep step_ = LayoutStep::kOff;
-  int64_t since_ms_ = 0;
-  int64_t next_press_ms_ = 0;
-  int downs_ = 0;
-  bool b_pending_ = false;  // a B since the guard last moved on, not yet matched by a Hide
-  int others_ = 0;
-  bool from_pause_ = false;
-  const char* log_ = nullptr;
+// What the listener does with a ShowDialog op.
+enum class ShowAction : uint8_t {
+  kLetThrough,      // not ours: the game shows it
+  kOpenFromRow,     // the "PC Settings" row in the game's own Options: open the panel, consume the op
+  kOpenInstead,     // the game's Options: open PC Settings in its place, consume the op
 };
+// `pc_settings_row`: the op is the PC Settings row's own. `op_text`: the op's text.
+// `active`: the port's settings hold the game's options (use_game_options_screen is off).
+inline ShowAction DecideShow(bool pc_settings_row, std::string_view op_text, bool active) {
+  if (pc_settings_row) {
+    return ShowAction::kOpenFromRow;
+  }
+  if (active && ShowsGameOptions(op_text)) {
+    return ShowAction::kOpenInstead;
+  }
+  return ShowAction::kLetThrough;
+}
 
 }  // namespace eatlead::game_options

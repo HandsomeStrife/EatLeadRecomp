@@ -81,7 +81,7 @@ saves, updates and fixing problems.**
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
 | **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
-| **PC Settings menu** | Change every option here from inside the game, with no files to edit. One menu: the game's own options (volumes, brightness, aim speed, invert) are in it too, the same for every save slot | ✅ Done (**Options** opens it; the game's original Options screen is a setting away) |
+| **PC Settings menu** | Change every option here from inside the game, with no files to edit. One menu: the game's own options (volumes, brightness, aim speed, invert) are in it too, the same for every save slot. A page showing the controller's buttons comes later, as our own page | ✅ Done (**Options** opens it; the game's original Options screen is a setting away) |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Done (first playtest release out) |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |

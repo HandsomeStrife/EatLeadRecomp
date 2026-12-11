@@ -96,8 +96,9 @@ From now on, just use the **Eat Lead** shortcut on your desktop.
 
 **Settings:** **Options** (on the main menu or the pause menu) opens **PC Settings**, the one settings menu. The game's own
 options are in it too: the four volumes on the **Audio** page, **Brightness** on **Display**, and **Invert vertical aim**
-(controller and mouse together), **Controller aim speed** and **Controller layout** on **Controls**. They are the same in
-every save slot. The first time you play this version, your sound, brightness, aim speed and invert are copied over from
+(controller and mouse together) and **Controller aim speed** on **Controls**. They are the same in every save slot. The
+game's picture of the controller (its Controller Layout screen) isn't in PC Settings yet: a page of our own showing what
+each button does comes in a later version. The first time you play this version, your sound, brightness, aim speed and invert are copied over from
 your save, so nothing changes. If you would rather have the game's original Options screen back, it is a setting on the
 **Game** page.
 

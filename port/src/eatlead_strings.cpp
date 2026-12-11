@@ -434,13 +434,6 @@ constexpr Text kTexts[] = {
       "Wie schnell der rechte Stick die Kamera dreht. Die Maus hat ihre eigene Empfindlichkeit.",
       "Quanto velocemente lo stick destro gira la telecamera. Il mouse ha la sua sensibilità.",
       "La rapidez con que el stick derecho gira la cámara. El ratón tiene su propia sensibilidad."}},
-    {"row.controller_layout", {"Controller layout", "Disposition de la manette", "Controller-Belegung", "Schema del controller", "Esquema del mando"}},
-    {"help.controller_layout",
-     {"Shows the game's picture of the controller and what each button does. Press B twice to return to the menu.",
-      "Affiche l'image de la manette du jeu et le rôle de chaque bouton. Appuyez deux fois sur B pour revenir au menu.",
-      "Zeigt das Controller-Bild des Spiels und was jede Taste tut. Zweimal B drücken führt ins Menü.",
-      "Mostra l'immagine del controller del gioco e cosa fa ogni tasto. Premi B due volte per tornare al menu.",
-      "Muestra la imagen del mando del juego y qué hace cada botón. Pulsa B dos veces para volver al menú."}},
     {"row.game_options_screen", {"Use the game's own Options screen", "Utiliser l'écran Options du jeu", "Optionen-Bildschirm des Spiels verwenden", "Usa la schermata Opzioni del gioco", "Usar la pantalla Opciones del juego"}},
     {"help.game_options_screen",
      {"Options in the menus opens the game's original screen again, with PC Settings at its bottom. "

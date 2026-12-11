@@ -247,7 +247,9 @@ Extend `settings_menu_suite.sh`, with its own config and output folder per run a
 # Implementation (feat/one-settings-menu, 2026-12-11)
 
 Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a), and asked for a fallback setting
-"Use the game's own Options screen" (default off). Code: `port/src/eatlead_game_options.{h,cpp}` (the game side),
+"Use the game's own Options screen" (default off). **D3 changed after the third review:** the Controller layout row
+(D3 a) failed review three times and was removed from this PR (see "Controller layout: removed" below); a pad layout
+page of our own, which never touches the game's Options screen, comes in a later PR. Code: `port/src/eatlead_game_options.{h,cpp}` (the game side),
 `eatlead_game_options_logic.h` (no SDK; `port/tests/game_options_logic_test.cpp`), the rows in
 `eatlead_settings_menu_rows.cpp`, the routing in `eatlead_settings_menu.cpp` (`OnOptionsRow`).
 
@@ -302,73 +304,55 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 - **Routing:** `OnOptionsRow` (the dialog-op listener that already served the PC Settings row) classifies every
   ShowDialog by its text: `DG_Options` opens PC Settings and consumes the op, so the menu behind keeps Options focused.
   No menu data is patched for this (PatchOptions and its row are unchanged, for the fallback).
-- **Controller layout row (D3 a):** on the Controls page, only when the panel replaced the game's Options (the menu's
-  Options row is then focused). It closes the panel, waits for the player's buttons to come up, presses A (the next
-  `DG_Options` is let through once), waits for it to show, then seven Downs and A, 200 ms apart, after a 400 ms settle.
-  It stops at `DG_ControllerLayout` (or its `_Proxy`), and gives up, pressing nothing more, on any other dialog, a
-  player press, or 5 s without the expected screen. B, B then backs out through the game's own screens.
-- **The guard on the way back (review R1):** backing out passes the let-through `DG_Options` again, the game's live
-  screen. A change there asks "accept these changes?", and YES makes the game save `Profile1` (op 14). So from the
-  layout screen until that `DG_Options` has closed, the player's pad reaches the game with B alone (every other
-  button, both sticks and both triggers taken away). Nothing is pressed for the player. **It fails safe (second
-  review):** no timeout, and it ends only on positive evidence that `DG_Options` is gone:
-  - **Which Hide closes what.** Hide ops do not name their dialog, but their text says whose: `<Initiator>.Hide(` is
-    a dialog closing itself on a press; the layout proxy's `<TempObject1>.Hide(`, which the game runs on its own
-    0.5 s after the layout closes, is not (both seen on Windows, below). A screen counts as closed on an Initiator Hide
-    after a B; one B closes one screen. A B the game ignores (the second of a quick double press, F1) has no Initiator
-    Hide, so it moves nothing on. There is no time window, so a slow frame between B and its Hide cannot lose it.
-  - **Another dialog over them** (a storage prompt, F3) is counted; the next Initiator Hide is its own, and the guard
-    stays on with B alone.
-  - **The menus left for good** end it too: the title screen shows (B on the main menu), `DG_Options` shows again (only
-    a menu's Options row does that), the game runs again (`game_state::Paused()` off, for a walk from the pause menu),
-    or a map loads.
-  - When a signal is missed the player is on a screen that takes B alone until one of those: B leads out either way
-    (main menu: to the title screen; pause menu: back into the game). A live `DG_Options` is never left behind.
-  - The walk's own `DG_Options` is let through by `OnDialogShown`'s answer for that show (F4): there is no flag left to
-    go stale when the walk stops.
-  - The help text says "Press B twice to return to the menu" (five languages; F5). B is the one button the guard lets
-    through on both screens, and the game's handling of BACK on `DG_Options` is not known, so BACK is not let through
-    rather than letting an unknown button reach the live screen.
-  - **Why this and not pressing the second B for the player** (the review's option a): nothing tells us when the game's
-    `DG_Options` takes input again after the layout closes (no show op), so a synthetic B is a timing guess. Too early,
-    it is lost and the player is left on the live screen; and a player who presses B themselves as well (the reflex, or
-    because ours seemed slow) sends that B on to the main menu (back to the title screen) or the pause menu (resumes the
-    game). The guard presses nothing: when a signal is missed, the worst case is a screen that takes only B.
-  - **Not done: naming the Hide's dialog.** `gcDoUIHideDialog::Execute` (0x82259258) resolves its target with
-    0x82250788(op + 0x48, 1), which can create objects (it calls 0x82245B20), so calling it from the listener a second
-    time is not safe without more work. The op text tells the press-closes apart from the proxy's Hide, which is the
-    case that broke.
+- **The core promise:** the port never writes `Profile1`, and from PC Settings, the main menu or the pause menu the
+  player never reaches the game's live Options screen (on which a change asks "accept these changes?" and YES makes the
+  game save its profile). Only the player's own choice of the fallback below gives that screen back. The routing's
+  decision is `DecideShow` in `eatlead_game_options_logic.h`, unit tested and mutation tested (below).
+- **Where the game's Options could still show** (checked by reading the code; the intercept has no timeout and no
+  state):
+  - **The fallback** (`use_game_options_screen = true`): by design, the player's choice. Then the game's screen and its
+    profile save are the game's own, as on the 360.
+  - **A ShowDialog op whose text cannot be read:** `OpText` returns nothing when the op's printer function does not
+    resolve, and an op with no text is let through (fails open). Every `DG_Options` show in every run had its text; the
+    printer is the op class's own vtable entry, so a different result would mean a different op class.
+  - **A show that does not go through `gcDoUIShowDialog::Execute`** (`0x82259630`, the dialog-op hook): none is known.
+    The main menu's and the pause menu's Options rows, and the PC Settings row's clone, all use it (suites O, P, F).
+  - **The dialog-op listener not registered:** `settings_menu::OnTitleLaunch` adds it; `dialog_ops::AddListener` drops
+    listeners past 8 without a word, and there are 4 (quit, glyphs, resume, settings menu).
+- **Controller layout: removed (third review, notes/review-one-settings-menu-3.md).** The game's Controller Layout screen
+  (the 360 pad picture) is the eighth row of the game's Options, so with Options routed to PC Settings it is not
+  reachable. The row that walked there through the game's live `DG_Options`, its guard on the way back (B alone until
+  that screen closed) and their help text were removed: each review found another way past the guard (third review W1:
+  a press during the walk left the live Options unguarded and Profile1 was written; S1-S3: soft-locks). A pad layout
+  page of our own, drawn by the port and never opening the game's Options, comes in a later PR. The game's own
+  Controller Layout screen is still there on the fallback (and the glyphs' keyboard panel over it, `quit_suite.sh` C).
 - **Fallback (`use_game_options_screen`):** turns off the routing, the read override and the gamma override together
   (one setting, so they cannot disagree), and hides the seven rows. Options shows the game's dialog with PC Settings at
   its bottom, as before. Switched while running, it reapplies gamma and the volumes from the profile.
 - **Pages:** a new **Audio** page (between Graphics and Controls): the four volumes and *Mute in the background* (moved
   from Game). **Display:** Brightness. **Controls:** Invert vertical aim (replaces *Invert mouse Y*), Controller aim
-  speed, Controller layout. **Game:** Use the game's own Options screen. *Reset all* now includes the game's options
+  speed. **Game:** Use the game's own Options screen. *Reset all* now includes the game's options
   (its help text says so).
 
 ## Tests
 
 - **Unit:** `game_options_logic_test.cpp` (indices, clamping, the carry-over and invert migration in all four cases,
-  which values are carried, the layout walk: order, spacing, every give-up path); `settings_menu_logic_test.cpp`
-  (`TestGameOptionRows`: the rows, steps and ends, Controller layout's visibility and effect, the fallback hiding them).
-  `TestLayoutGuard` (R1, second review): B alone on both screens, an Initiator Hide after a B closes one screen, other
-  Hides and taken-away presses move nothing on, F1 (B, B 0.22 s later, the proxy's Hide), F2 (ten minutes on each
-  screen), F3 (dialogs over either screen, nested), the evidence that ends it (title, Options again, map load, the game
-  running from the pause menu only), nothing pressed for the player. `TestLetThrough` (F4), `TestClassifyHide`,
-  `TestWalkTimings` (the walk's own timings in written-out milliseconds, at their edges).
+  which values are carried; `TestIntercept`: `DG_Options` by its exact name, the routing decision for the game's
+  Options, the fallback, the PC Settings row and every other dialog); `settings_menu_logic_test.cpp`
+  (`TestGameOptionRows`: the rows, steps and ends, no Controller layout row, the fallback hiding them; `TestStrings`
+  now also fails on a row or help string no row uses).
 - **Headless (`settings_menu_suite.sh`):** O and P (main menu and pause: Options opens PC Settings, the op is consumed,
   the game's dialog never shows, the held A/B stay in the panel, Options still focused); F (fallback: the game's dialog
   shows, reads the profile, PC Settings row works, nothing of ours applied); N (quit items off, on the fallback); G
   (every option takes effect and is read back by the game; config written); H (carry-over with migration and a kept
-  player value; Profile1 hash unchanged over two boots); Y (Controller layout walk and back, the guard's two steps);
-  Z (R1: Z0 the reviewer's repro with every input, sticks and triggers included; Z1 B, B 0.22 s apart; Z2 65 s on the
-  layout screen; each: the guard on until the last B, no `DG_YesNo`, no op 14, the A opens PC Settings on the menu).
-  A, W, V, K: page and row
+  player value; Profile1 hash unchanged over two boots). (Runs Y and Z, the Controller layout walk and its guard, were
+  removed with the row.) A, W, V, K: page and row
   counts updated (Audio page, *Mute in the background* moved). `quit_suite.sh` C now runs on the fallback (it tests the
   glyphs on the game's own Controller Layout); `prompts_suite.sh` X checks that Esc closes PC Settings.
 
 ## Results (Linux, headless, 2026-12-11)
 
+(These results are from before the Controller layout row was removed; see "Third review" at the end for the run after.)
 - Unit tests: all pass (`run_unit_tests.sh`).
 - `settings_menu_suite.sh` A I R L T C O P F N G H Y M W V K: all pass (F, H and M needed test-side fixes on the first
   pass: a marker window, toml++ writing 0.6 as 0.59999999999999998, and M forcing keyboard and mouse on).
@@ -379,7 +363,6 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   |-|-|
   | Options never replaced (consume) | O |
   | Replaced even with the game's own screen | F |
-  | No let-through for the Controller Layout walk | Y |
   | Read override keeps the game's value | G |
   | Read override ignores the fallback | F |
   | Read override ignores the group | G (the game crashed: other groups' values were replaced) |
@@ -391,7 +374,7 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   | Raw mouse aim ignores invert | M |
   | Stick mouse aim inverts as well (twice) | M |
   | Gamma setter override removed | H (added after it first survived: the profile load sets the profile's gamma, and without the override brightness silently went back to it) |
-  | Logic: clamping, NaN, both halves of the invert migration, which values are carried, the index map, the walk's release wait, timeout, other-dialog and player-input give-ups, press spacing, seven Downs, let-through only while waiting, the layout row's visibility and effect | unit tests (15 of 15; "seven Downs" survived first, because the test compared with the constant it checks) |
+  | Logic: clamping, NaN, both halves of the invert migration, which values are carried, the index map, the routing decision (third review: 10 of 10, below) | unit tests |
 
   Not mutation-tested, by design fail-safe: the script-context check before our audio setup call (ours only ever runs
   inside the game's own `gcDoFunction`, where a context exists), and the 4096-handle cap on the function search.
@@ -404,10 +387,8 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 2. **Brightness:** step it from 0% to 100% on the main menu and in a level; the picture must get brighter at once (the
    autoplay screenshot is taken before the presenter, so it cannot show this). Check that it survives alt-tab,
    switching window mode, and a restart.
-3. **Controller layout row** with a real pad and with the keyboard: the screen opens, B twice returns to the menu, nothing
-   else gets pressed. Also from the pause menu. **R1:** after the first B, on the game's Options, try a slider (Left,
-   Right, A, the stick): nothing must move; B closes it without "accept these changes?". With the keyboard in a level's
-   pause menu, Esc (START) does nothing on the game's Options; E (B) works.
+3. **Options** with a real pad and with the keyboard, from the main menu and a level's pause menu: PC Settings opens,
+   the game's Options never shows, and closing PC Settings leaves the menu as it was.
 4. **Invert vertical aim** with mouse **Direct** aim, mouse **Through the stick** (must invert once, not twice) and the
    controller.
 5. **Upgrade (review R3):** over the current playtest build with a save whose game Options were changed (not the
@@ -431,8 +412,7 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   the background** (moved from Game) | "No sound while another window is in front." | On.
 - *Controls* table: replace the **Invert mouse Y** row with **Invert vertical aim** | "Up looks down, with the controller
   and the mouse alike." | Off. Add **Controller aim speed** | "How fast the right stick turns the camera. The mouse has
-  its own sensitivity." | 0.75x. Add **Controller layout** | "Shows the game's picture of the controller. Press B
-  twice to return to the menu." | (blank).
+  its own sensitivity." | 0.75x.
 - *Game* table: remove **Mute in the background**; add **Use the game's own Options screen** | "Options opens the game's
   original screen again, with PC Settings at its bottom. Volume, brightness, aim speed and invert then come from that
   screen and are kept in each save slot." | Off. Change **Reset all PC settings** to "Puts every setting in the menu back
@@ -445,8 +425,8 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 - *Mouse settings*: replace "invert mouse up and down" with "invert vertical aim (the controller and the mouse
   together)", and replace the paragraph "With **Direct** mouse aim ... Use **Invert mouse Y** in PC Settings instead."
   with "**Invert vertical aim** inverts the controller and the mouse together, with either mouse aim."
-- After "PC Settings has no page for changing the controller's buttons." add "To see what each button does, choose
-  **Controller layout** on the **Controls** page."
+- After "PC Settings has no page for changing the controller's buttons." add "A page showing what each controller
+  button does is coming in a later version."
 
 **Other pages** that go through Options to PC Settings (as of today): Troubleshooting.md line 92 ("Open **Options**,
 **PC Settings**, **Display** ..."), Updating.md line 48 and Reporting-a-problem.md line 27 ("open **Options**, then
@@ -454,6 +434,9 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
 **Updates** page").
 
 ## Review fixes (2026-12-11, notes/review-one-settings-menu.md)
+
+(History. The Controller layout row, its guard, runs Y and Z and their tests named in this section and the next were
+removed after the third review; see the end of this file.)
 
 - **R2:** merged origin/main (PRs #40 disc icon, #41 Report a problem) with a merge commit. Seven conflicts, all both
   sides added; kept both. `settings_menu_suite.sh`: both sides had added a run F; ours (the game's own screen) keeps F,
@@ -500,3 +483,39 @@ Dan approved the plan above with D1 = our config, D2 = one invert row, D3 = (a),
   - C (level 1's pause menu, flow_G's way in): no proxy and no TempObject Hide there; the game stayed paused the whole
     time (no false "back in the game"); the same result.
 - F3 (a real storage or disconnect prompt) is covered by unit tests only.
+
+## Third review: the Controller layout row removed (2026-12-11, notes/review-one-settings-menu-3.md)
+
+Dan's decision after the third review (W1: Profile1 written through a press during the walk; S1-S3: soft-locks): remove
+the row and everything that only existed for it, so the rest of the PR can merge; a button-map page of our own comes
+later.
+- **Removed:** the Controls row *Controller layout* (`Action::kControllerLayout`, `Effect::kControllerLayout`,
+  `SetLayoutAvailable`); the walk and its guard (`LayoutWalk`, `LayoutStep`, `ClassifyHide`, the pad filter, the frame
+  and map callbacks, `StartControllerLayout`, `OnDialogShown`, `OnDialogHidden`, `ClassifyDialog`); the strings
+  `row.controller_layout` and `help.controller_layout` (five languages); their unit tests (`TestLayoutWalk`,
+  `TestLayoutGuard`, `TestLetThrough`, `TestClassifyHide`, `TestWalkTimings`, the row's checks in
+  `TestGameOptionRows`); suite runs Y and Z0/Z1/Z2.
+- **Kept:** the Options intercept, the Audio page and volumes, Brightness, the one invert row, the carry-over, the
+  fallback, and the #40/#41 merge.
+- **The routing now** is `game_options::DecideShow` (`eatlead_game_options_logic.h`), called by `OnOptionsRow`; the
+  Hide ops are no longer looked at.
+- **Suite row counts:** none changed. The row sat after *Controller aim speed*, below every row G and H1 count down to,
+  and every run that counts Up from the bottom of Controls (W, V, K) opens the panel with
+  `debug_open_after_s`, where the row was hidden anyway.
+- **Mutation tests of the intercept** (each mutant of `DecideShow` / `ShowsGameOptions` rebuilt with
+  `game_options_logic_test`): 10 of 10 caught. The intercept removed (`DG_Options` let through), the fallback
+  ignored, the fallback inverted, the name never matching, the name as a bare substring, an underscore ending the
+  name, only the first mention looked at, the PC Settings row not opened, the row checked after Options, every dialog
+  opening PC Settings. The call in `OnOptionsRow` itself removed: suites O and P ("Options opens PC Settings", "the
+  ShowDialog is consumed", "the game's Options dialog never shows"), and the Windows check below.
+
+- **Checked on Windows** (Release build of this change, clang, SDK step skipped; own four roots and config file,
+  pc.lock, autoplay pad presses only, nothing sent to the desktop; `pause_on_focus_loss` off, because the window was
+  not in the foreground and the level would pause itself):
+  - Unit tests: all 11 C++ tests pass (`toml_config_test.sh` still cannot build on Windows: `-fPIC`).
+  - A new player, Options from the main menu twice and from level 1's pause menu twice: each time "opened (the game's
+    Options)" and the ShowDialog consumed; no read of the game's Options rows, no gamma set by it, no `DG_YesNo`, no
+    `DG_ControllerLayout`; the only op 14 was the new player's own profile creation, before the first Options. Script:
+    0 failures.
+  - The intercept removed at its call (`OnOptionsRow` lets `DG_Options` through): the game's Options showed (its OnShow
+    read options 0, 1 and 9 and set gamma), PC Settings never opened, and the script failed twice. Red, as it should be.
