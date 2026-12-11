@@ -136,9 +136,15 @@ TEST(report_zip_contents) {
   }
   // Only logs: not an icon made from the disc, or anything else that lands in the logs folder, even
   // when it is newer than every log.
-  test::WriteBytes(paths.LogRoot() / "title.ico", {'I', 'C', 'O'});
-  test::WriteBytes(paths.LogRoot() / "notes.txt", {'t', 'x', 't'});
-  test::WriteBytes(paths.LogRoot() / "eatlead.log.bak", {'b', 'a', 'k'});
+  // Their times are set: files written in one go can share a timestamp, and a tie would hide them.
+  const auto newest = fs::file_time_type::clock::now();
+  for (int i = 0; i < 5; ++i) {
+    fs::last_write_time(paths.LogRoot() / std::format("eatlead_00{}.log", i), newest - std::chrono::hours(10 - i));
+  }
+  for (const char* name : {"title.ico", "notes.txt", "eatlead.log.bak"}) {
+    test::WriteBytes(paths.LogRoot() / name, {'I', 'C', 'O'});
+    fs::last_write_time(paths.LogRoot() / name, newest);
+  }
   ReportContext context{paths, "0.1.0-playtest.1", "copy, health 0", "It crashed on level 2"};
   SystemInfo system;
   system.os = "TestOS";
@@ -152,7 +158,7 @@ TEST(report_zip_contents) {
   CHECK(files.contains("install.toml"));
   CHECK(std::ranges::count_if(files, [](const auto& f) { return f.first.starts_with("logs/"); }) == 3);
   CHECK(std::ranges::all_of(files, [](const auto& f) { return !f.first.starts_with("logs/") || f.first.ends_with(".log"); }));
-  CHECK(everything.find("ICO") == std::string::npos && everything.find("bak") == std::string::npos);
+  CHECK(everything.find("ICO") == std::string::npos);
   CHECK(files.contains("what-happened.txt"));
   CHECK(everything.find("It crashed on level 2") != std::string::npos);
   CHECK(everything.find(home_text) == std::string::npos);  // The home folder never appears.

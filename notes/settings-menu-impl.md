@@ -249,7 +249,11 @@ Small edits outside the new files:
 - **Typing:** the box takes the keyboard only while it is active (a click, A on it, or at once when the dialog opens
   with the keyboard in use). Then the panel stops forcing `SetNextFrameWantCaptureKeyboard(false)`, the SDK holds
   key downs from the keyboard and mouse layer (`IsOverlayCapturingInput`), and `KeyboardNav` is skipped, so typed
-  keys never press buttons. Esc cancels the dialog, Tab ends typing. A pad can pick a kind and leave the box empty;
+  keys never press buttons. Esc or Tab ends typing and keeps the text (a second Esc, now the menu's own back, leaves
+  the dialog). The box is `eatlead_report_box`, handled before ImGui's box sees the key: ImGui takes Esc as "revert",
+  which erased the description (review finding 1). Focus from code puts the cursor after the text instead of selecting
+  it all. Leaving the dialog keeps the kind and the text for its next open; only a saved report clears them.
+  `report_box_test` drives the box with real ImGui, headless. A pad can pick a kind and leave the box empty;
   A on the box starts text input (`SDL_StartTextInput` through the SDK), which shows an on-screen keyboard where the
   system offers one (Steam Deck; unchecked).
 - **Writing:** the model returns `kSaveReport`; the SDK side starts a detached thread that owns its job jointly with
@@ -265,7 +269,12 @@ Small edits outside the new files:
   so a short user name ("dan") would also rewrite ordinary words ("dangerous"). The dialog says the user name, PC
   name and home folder are removed from everything but what they type. The typed text is never logged (its length
   is) and never sent anywhere: the report is a file.
-- **Tests:** `settings_menu_logic_test` (the dialog's states, focus, serials, texts, strings); launcher
+- **After the review** (notes/review-report-in-game.md): only `*.log` files come from the logs folder (now tested,
+  with times set so a tie can't hide an icon); two reports in one second get their own names (the name is taken by an
+  exclusive create, `-2`, `-3` after it); COM is initialised for Open folder; the setup screens' report flushes the
+  log too. Left as noted: a closed and reopened dialog can start another save while an earlier one is still blocked
+  (finding 4), and the setup screens still write on the UI thread.
+- **Tests:** `report_box_test` (Esc and Tab keep the text, focus appends); `settings_menu_logic_test` (the dialog's states, focus, serials, texts, strings); launcher
   `test_playtest` (`what-happened.txt` as typed, no file without a description, the given log folder, the fallback,
   both folders failing); `settings_menu_suite.sh` E (pad through the dialog, the zip's description, this run's log
   flushed into it, the rest scrubbed, B twice) and F (a Desktop blocked by a file: saved in the fallback folder).
