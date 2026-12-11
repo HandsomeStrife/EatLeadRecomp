@@ -3,11 +3,12 @@
 // Every reference to UPDATES_PER_SEC in the game's data (25 in Games/0000000100000001.gam, one
 // MGR_MusicFade in each level map), with the owner path and expression the hook sees at runtime,
 // copied from the census log (eatlead_debug.script_rate_census, Windows, 2026-12-11), and what the
-// reference does (notes/review-qte-speed.md). The seconds-to-updates ones must get the real rate,
+// reference does, decoded from the script data (notes/review-qte-speed.md, review-qte-speed-2.md). The seconds-to-updates ones must get the real rate,
 // the frames-to-seconds ones must keep 30.
 
 #include "eatlead_script_rate_logic.h"
 
+#include <array>
 #include <cstdio>
 #include <string>
 
@@ -42,8 +43,6 @@ constexpr Reference kCountsUpdates[] = {
     {"MGR_GameTime.EaseIn", "x * UPS", "0x24831C0 slow motion"},
     {"MGR_GameTime.Running", "x * UPS", "0x2484B34 slow motion"},
     {"MGR_GameTime.EaseOut", "x * UPS", "0x2485D08 slow motion"},
-    {"MGR_Camera.Reorient", "x * UPS", "0x2504220 camera"},
-    {"MGR_Camera.Reorient", "x / UPS", "0x25048B8 camera"},
     {"MGR_Camera.UpdateAimAssist", "x / UPS", "0x2524984 aim assist"},
     {"MGR_Camera.UpdateAimAssist", "(*) / UPS", "0x2524C5C aim assist"},
     {"DG_BossMelee.Main.Group_FPrompt", "x * UPS", "0x25C3644 boss button-prompt meter"},
@@ -51,6 +50,10 @@ constexpr Reference kCountsUpdates[] = {
 };
 
 // Frames to seconds (an authored 30 Hz frame count / UPS, for a timer on game time): keep 30.
+// MGR_Camera.Reorient's three are here too: L1_1 = int(remap(|angle|) * UPS) is a function-local
+// frame count nothing counts down; turnRate = angle / (L1_1 / UPS) and stateTimer = (L1_1 + 3) / UPS
+// turn it back into seconds. With 30 in all three it is the console's timing at any frame rate; the
+// real rate in the first two only would make the state last 2t + 0.1 s at 60 fps (review-qte-speed-2 F1).
 constexpr Reference kFramesToSeconds[] = {
     {"CHAR_Biped.CoverIdle", "4 / UPS", "0x1D4227C"},
     {"CHAR_Biped.CoverLeanStart", "6 / UPS", "0x1D5009C"},
@@ -60,7 +63,9 @@ constexpr Reference kFramesToSeconds[] = {
     {"CHAR_Biped.CoverAtEdge", "Cover_EdgeArriveLeanDelay_frames / UPS", "0x1D695F8"},
     {"CHAR_Biped.CoverMove2m", "6 / UPS", "0x1DB8144"},
     {"CHAR_Biped.CoverMove2m", "19 / UPS", "0x1DBA8A8"},
-    {"MGR_Camera.Reorient", "(+) / UPS", "0x2504D1C camera pad"},
+    {"MGR_Camera.Reorient", "x * UPS", "0x2504220 camera: frames = int(t * UPS)"},
+    {"MGR_Camera.Reorient", "x / UPS", "0x25048B8 camera: turn rate = angle / (frames / UPS)"},
+    {"MGR_Camera.Reorient", "(+) / UPS", "0x2504D1C camera: state timer = (frames + 3) / UPS"},
     {"MGR_Camera.UpdateAimAssist", "6 / UPS", "0x2527E00 aim assist deadstick check"},
 };
 
@@ -112,6 +117,58 @@ void TestRates() {
   Check(FindAllowed("?", "?") == nullptr, "an unreadable reference");
 }
 
+// References whose values feed each other within one function must all get the same rate, or the
+// conversions stop cancelling out. Derived from the owner alone, not from the lists above, so a new
+// allow-list entry for one of them is caught even if the lists are edited to match it.
+void TestSameFunctionAgrees() {
+  struct Function {
+    const char* owner;
+    std::array<const char*, 3> shapes;
+  };
+  constexpr Function kFunctions[] = {
+      {"MGR_Camera.Reorient", {"x * UPS", "x / UPS", "(+) / UPS"}},
+  };
+  for (const Function& function : kFunctions) {
+    const bool first = FindAllowed(function.owner, function.shapes[0]) != nullptr;
+    for (const char* shape : function.shapes) {
+      Check((FindAllowed(function.owner, shape) != nullptr) == first,
+            std::string("same answer for all of ") + function.owner + ": [" + shape + "]");
+    }
+  }
+  // And Reorient's answer is the console's: 30 at 60 fps for all three.
+  for (const char* shape : {"x * UPS", "x / UPS", "(+) / UPS"}) {
+    Check(ScriptRate(FindAllowed("MGR_Camera.Reorient", shape) != nullptr, true, 10, 30.0) == 30.0,
+          std::string("Reorient [") + shape + "] keeps 30 at 60 fps");
+  }
+}
+
+// Names are read from a 0x24-byte field; only a clean, zero-filled identifier is a name (review F2).
+void TestCleanName() {
+  const auto field = [](std::string_view text, char fill = '\0') {
+    std::string f(0x24, fill);
+    f.replace(0, text.size(), text);
+    return f;
+  };
+  Check(CleanName(field("MGR_MusicFade")) == "MGR_MusicFade", "a name");
+  Check(CleanName(field("01_JapaneseRestaurant1")) == "01_JapaneseRestaurant1", "a level's name");
+  Check(CleanName(field("A$b_9")) == "A$b_9", "every identifier character");
+  Check(CleanName(field(std::string(0x23, 'a'))) == std::string(0x23, 'a'), "the longest name");
+  Check(CleanName(field(std::string(0x24, 'a'))).empty(), "no NUL inside the field");
+  Check(CleanName(field("")).empty(), "an empty field");
+  Check(CleanName(field("XQ(")).empty(), "a pointer's bytes that look printable (the Windows miss)");
+  Check(CleanName(field("XQ(\x10")).empty(), "printable then not");
+  std::string junk = field("Ready");
+  junk[0x10] = '\x7A';
+  Check(CleanName(junk).empty(), "junk bytes after the NUL");
+  junk = field("Ready");
+  junk[0x23] = '\x01';
+  Check(CleanName(junk).empty(), "junk in the field's last byte");
+  Check(CleanName(field("Ready Set")).empty(), "a space");
+  Check(CleanName(field("Ready.Set")).empty(), "a dot (it is the path separator)");
+  Check(CleanName(field("\xC3\xA9t\xC3\xA9")).empty(), "non-ASCII");
+  Check(CleanName(field("Ready", 'Q')).empty(), "not zero-filled");
+}
+
 void TestOwnerMatch() {
   Check(OwnerMatches("MGR_GameTime.Running", "MGR_GameTime.Running"), "whole path");
   Check(OwnerMatches("01_Level.MGR_MusicFade.Ready", "MGR_MusicFade.Ready"), "a level's prefix");
@@ -136,6 +193,8 @@ void TestShape() {
 int main() {
   TestAllowList();
   TestRates();
+  TestSameFunctionAgrees();
+  TestCleanName();
   TestOwnerMatch();
   TestShape();
   std::printf("script_rate_logic_test: %s (%d failures)\n", g_failures ? "FAILED" : "ok", g_failures);

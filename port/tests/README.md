@@ -144,12 +144,13 @@ port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both o
 ```
 port/tests/headless/script_rate_suite.sh    # all runs, or pass some of: T S O
 ```
-The game's scripts use `UPDATES_PER_SEC` (30 on the disc; notes/60fps.md section 9) two ways: 16 references count seconds in
-updates and get the real rate, 10 turn a 30 Hz frame count into seconds and keep 30. The hook decides per reference from an
+The game's scripts use `UPDATES_PER_SEC` (30 on the disc; notes/60fps.md section 9) two ways: 14 references count seconds in
+updates and get the real rate, 12 turn a 30 Hz frame count into seconds and keep 30. The hook decides per reference from an
 allow-list (owner path and expression). All three runs drive `autoplay/script_rate.txt` into level 1's opening cutscene with
 `eatlead_debug.script_rate_census`, which logs every reference in memory with the value it gets: the suite checks the split
-(15 of the .gam's 25 allow-listed, 16 of 26 in level 1), that `CHAR_Biped.CoverLeanStart` `6 / UPS`, the aim assist's
-deadstick check and the camera's 3-frame pad keep 30, and what the boss meter and slow motion get. It then checks the value a
+(13 of the .gam's 25 allow-listed, 14 of 26 in level 1), that `CHAR_Biped.CoverLeanStart` `6 / UPS`, the aim assist's
+deadstick check and all three of the camera's `Reorient` references keep 30, and what the boss meter, slow motion and
+level 1's music fade get. It then checks the value a
 material fade at the cutscene's start reads, and reports its updates / `UPDATES_PER_SEC` per second of game time. That ratio
 is fps / the value given (1.0 when the script gets the frame rate): a wiring check, not a timing of any countdown. It does not
 depend on the machine's load.

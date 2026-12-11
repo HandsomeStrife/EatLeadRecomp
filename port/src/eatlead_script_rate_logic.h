@@ -49,10 +49,13 @@ struct AllowedReference {
   std::string_view what;
 };
 
-// The seconds-to-updates references: 16 of the 26 in the game's data (25 in
+// The seconds-to-updates references: 14 of the 26 in the game's data (25 in
 // Games/0000000100000001.gam, and MGR_MusicFade in each level map), classified from the script data
-// (notes/review-qte-speed.md). Owners and shapes are as the runtime census logs them
-// (eatlead_debug.script_rate_census); "CalcHeartbeatOpacity" covers two references.
+// (notes/review-qte-speed.md, notes/review-qte-speed-2.md). Owners and shapes are as the runtime
+// census logs them (eatlead_debug.script_rate_census); "CalcHeartbeatOpacity" covers two references.
+// MGR_Camera.Reorient is not here on purpose: its "x * UPS" and "x / UPS" make a function-local
+// frame count that only goes back into seconds (turn rate, and the state timer's "(+) / UPS"), so
+// all three of its references keep 30, as on the console (review F1).
 inline constexpr AllowedReference kAllowList[] = {
     {"CalcHeartbeatOpacity", "60 * UPS", "HUD hit arc and heartbeat: step = n / (60 * UPS)"},
     {"FX_CodeOrb.Moving", "20 / UPS", "code orb: max speed per update"},
@@ -63,13 +66,35 @@ inline constexpr AllowedReference kAllowList[] = {
     {"MGR_GameTime.EaseIn", "x * UPS", "slow motion: ease-in steps"},
     {"MGR_GameTime.Running", "x * UPS", "slow motion: length in updates"},
     {"MGR_GameTime.EaseOut", "x * UPS", "slow motion: ease-out steps"},
-    {"MGR_Camera.Reorient", "x * UPS", "camera reorient: frames = int(t * UPS)"},
-    {"MGR_Camera.Reorient", "x / UPS", "camera reorient: turn rate = angle / (frames / UPS)"},
     {"MGR_Camera.UpdateAimAssist", "x / UPS", "aim assist: rate per update"},
     {"MGR_Camera.UpdateAimAssist", "(*) / UPS", "aim assist: rate per update"},
     {"DG_BossMelee.Main.Group_FPrompt", "x * UPS", "boss button-prompt meter: step per update"},
     {"MGR_MusicFade.Ready", "x * UPS", "music fade: step per update (each level map's copy)"},
 };
+
+// A script object's name from its 0x24-byte inline field, or "" when the field does not hold one:
+// a name is 1+ identifier characters [A-Za-z0-9_$], NUL-terminated inside the field, and the rest of
+// the field is zero, as the game's data writes it. Anything else (a pointer whose bytes happen to be
+// printable, say) is not a name, so the owner path is the same whatever the memory layout (review F2).
+inline bool IsNameChar(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+         c == '$';
+}
+inline std::string_view CleanName(std::string_view field) {
+  size_t length = 0;
+  while (length < field.size() && IsNameChar(field[length])) {
+    ++length;
+  }
+  if (length == 0 || length >= field.size()) {
+    return {};
+  }
+  for (size_t i = length; i < field.size(); ++i) {
+    if (field[i] != '\0') {
+      return {};
+    }
+  }
+  return field.substr(0, length);
+}
 
 // path ends with owner at a component boundary: "A.B.C" matches "C", "B.C" and "A.B.C".
 inline bool OwnerMatches(std::string_view path, std::string_view owner) {

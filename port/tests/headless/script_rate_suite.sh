@@ -7,9 +7,10 @@
 # What it measures, and what it does not:
 # 1. The census (eatlead_debug.script_rate_census) logs every reference to the constant in memory
 #    with its owner, expression and the value the hook would give it: at boot (the 25 in the .gam)
-#    and in level 1 (plus that level's MGR_MusicFade). It checks the allow-list's split: 15 (16 in a
-#    level) get the real rate and the 10 frames-to-seconds uses keep 30, among them CoverLeanStart's
-#    "6 / UPS" and the aim assist's deadstick check, which no headless route reaches.
+#    and in level 1 (plus that level's MGR_MusicFade). It checks the allow-list's split: 13 (14 in a
+#    level) get the real rate and the 12 frames-to-seconds uses keep 30, among them CoverLeanStart's
+#    "6 / UPS", the aim assist's deadstick check and all three of the camera's Reorient references,
+#    which no headless route reaches.
 # 2. The wiring: level 1's opening cutscene starts with a material fade (FX_ModMaterialVar) that
 #    reads the constant every update; eatlead_debug.log_script_rate logs each read with the value and
 #    the game time. The suite checks the value the fade gets, and reports updates / UPDATES_PER_SEC
@@ -69,6 +70,11 @@ census() {
   check "the aim assist's deadstick check (6 / UPS) gets 30" $1 has \
     "census: MGR_Camera\.UpdateAimAssist \[6 / UPS\] gets 30 "
   check "the camera's 3-frame pad gets 30" $1 has "census: MGR_Camera\.Reorient \[\(\+\) / UPS\] gets 30 "
+  check "and the camera's Reorient frame count and turn rate get 30 too" $1 has \
+    "census: MGR_Camera\.Reorient \[x \* UPS\] gets 30 "
+  check "no Reorient reference gets anything else" $1 lacks "census: MGR_Camera\.Reorient .* gets [^3]"
+  check "level 1's music fade gets $real (its owner path reads cleanly)" $1 has \
+    "census: 01_JapaneseRestaurant1\.MGR_MusicFade\.Ready \[x \* UPS\] gets $real "
   check "the boss button-prompt meter gets $real" $1 has \
     "census: DG_BossMelee\.Main\.Group_FPrompt \[x \* UPS\] gets $real "
   check "slow motion gets $real" $1 has "census: MGR_GameTime\.Running \[x \* UPS\] gets $real "
@@ -85,9 +91,9 @@ for run in ${*:-T S O}; do
   esac
   check "the script reached every step" $run "has" "autoplay: finished, 0 failure\(s\)"
   case $run in
-    T) census T 30 15 ;;
-    S) census S 60 15 ;;
-    O) census O 30 15 ;;
+    T) census T 30 13 ;;
+    S) census S 60 13 ;;
+    O) census O 30 13 ;;
   esac
   read -r value updates ratio game_ms wall_ms <<<"$(measure $run)"
   echo "     $run: UPDATES_PER_SEC $value; $updates updates took $game_ms ms of game time ($wall_ms ms wall)"

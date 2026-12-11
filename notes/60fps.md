@@ -297,7 +297,7 @@ Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
   level map (`Maps/*.map`, the level's copy of `MGR_MusicFade`; no other data file has one). They use the constant
   two opposite ways (notes/review-qte-speed.md has the decoded expressions; owner paths below are the runtime ones,
   from the census):
-  - **Seconds to updates (16): need the real rate.** "N seconds" = `N * UPS` updates, or a step per update =
+  - **Seconds to updates (14): need the real rate.** "N seconds" = `N * UPS` updates, or a step per update =
     `amount / UPS`. At 60 fps with the disc's 30 they run out in half the time.
     - **Boss fights:** `DG_BossMelee.Main.Group_FPrompt` `x * UPS` (0x25C3643), the boss melee UI's hit tracker meter.
     - **Slow motion:** `MGR_GameTime.EaseIn`, `.Running`, `.EaseOut` `x * UPS` (0x24831BF, 0x2484B33, 0x2485D07), the
@@ -308,10 +308,9 @@ Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
       (`CHAR__Base.CalcHealthRegenPerTick` `(/) / UPS`, 0xFB819F), the upgrade meter (`CHAR__Base`
       `UpgradeTimeLimit * UPS`, 0xFC3CC3), an explosive's fuse (`OBJ__Base.CountdownToFading`, `int(UPS)`,
       0x1F4CAE7), material fades (`FX_ModMaterialVar` `x / UPS`, 0xEC10A3), the code orb (`FX_CodeOrb.Moving`
-      `20 / UPS`, 0xEAB103), music fades (`MGR_MusicFade.Ready` `x * UPS`, each level map), camera reorient
-      (`MGR_Camera.Reorient` `x * UPS` and `x / UPS`, 0x250421F, 0x25048B7; the second cancels out) and aim assist
+      `20 / UPS`, 0xEAB103), music fades (`MGR_MusicFade.Ready` `x * UPS`, each level map) and aim assist
       rates (`MGR_Camera.UpdateAimAssist` `x / UPS` and `(x * y) / UPS`, 0x2524983, 0x2524C5B).
-  - **Frames to seconds (10): must keep 30.** An authored 30 Hz frame count `/ UPS` gives seconds, for a state
+  - **Frames to seconds (12): must keep 30.** An authored 30 Hz frame count `/ UPS` gives seconds, for a state
     timer or time-in-state that already runs on game time, so they were right at 60 fps without any fix and
     halve with the real rate:
     - Cover (`CHAR_Biped`): `CoverIdle` `4 / UPS`, `CoverLeanStart` `6 / UPS` ("TODO: this should be a key event on
@@ -321,7 +320,12 @@ Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
     - Aim assist: `MGR_Camera.UpdateAimAssist` `timeInState == 6 / UPS` ("don't do aim assist if player has been
       deadstick longer than the run / walk -> idle blend time", 0x2527DFF). With 60 this would also compare a float
       the console never compared (review R2).
-    - Camera: `MGR_Camera.Reorient` `stateTimer = (frames + 3) / UPS` (0x2504D1B): the 3-frame pad.
+    - Camera: all three of `MGR_Camera.Reorient`'s (0x250421F, 0x25048B7, 0x2504D1B). Decoded:
+      `L1_1 = int(remap(|angle|) * UPS)`, `turnRate = int(angle) / (L1_1 / UPS)`, `stateTimer = (L1_1 + 3) / UPS`.
+      `L1_1` is a function-local frame count that nothing counts down; it only goes back into seconds, so with 30 in
+      all three the function is the console's at any frame rate. The first fix round gave the first two 60, which at
+      60 fps made the state last 2t + 0.1 s instead of t + 0.1 s (notes/review-qte-speed-2.md F1). They must agree,
+      and the unit test checks that they do.
 - **How it is read.** gcConstant (class id 0x9E, vtable 0x8200C478) holds a handle at +8. Its Evaluate (slot 13,
   0x82190F68, no `.pdata` entry) looks the handle up in the object table 0x82420300 (checks the object's +0x44)
   and returns the definition's f32 at +0x58. The definition is a named object: name inline at +0x08, a 64-bit name
@@ -338,11 +342,18 @@ Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
   reference: its **owner path** (the named script objects above it, e.g. `MGR_GameTime.Running`) and its
   **expression** (the binary op it is an operand of, with the other operand: a literal's value, a constant's name,
   `(op)` for a nested op, `x` otherwise: `6 / UPS`, `x * UPS`, `(+) / UPS`; `f(UPS)` under anything else). Only a
-  reference on the allow-list (`kAllowList`: owner = the last components of its path, and its expression; 15
-  entries for the 16 seconds-to-updates references) gets 600 / ticks-per-frame: 60 at 60 fps, 30 at 30 fps (retail
-  unchanged). **Anything else keeps the disc's value**: the 10 frames-to-seconds uses, and any reference the list
+  reference on the allow-list (`kAllowList`: owner = the last components of its path, and its expression; 13
+  entries for the 14 seconds-to-updates references) gets 600 / ticks-per-frame: 60 at 60 fps, 30 at 30 fps (retail
+  unchanged). **Anything else keeps the disc's value**: the 12 frames-to-seconds uses, and any reference the list
   doesn't know (fail-safe). The game data is not touched. The identity is cached per reference object, dropped at
   each map load and whenever the object's owner or handle changes.
+- **Names in the owner path** are read from the object's 0x24-byte name field (+0x08) and taken only when the field
+  holds a clean identifier (`[A-Za-z0-9_$]`, NUL-terminated inside the field, the rest zero, as the data has it;
+  `CleanName`). The first version took any printable run, and on Windows a node in the level map's owner chain had a
+  pointer at +0x08 whose bytes read `XQ(`, so the path became `...MGR_MusicFade.Ready.XQ(` and missed the allow-list
+  (it failed safe, at 30). Map objects sit in the lower heap, where pointer bytes are often printable; the `.gam`'s
+  at 0xF9xxxxxx were not (review-qte-speed-2.md F2). The objects' classes are not checked (no single named-object
+  vtable is known).
 - `eatlead_debug.script_rate_fix` (default on, debug only) turns it off for A/B and for the test's control run.
 - `eatlead_debug.log_script_rate` logs the value each reference gets and why (`<path> [<expression>] reads
   UPDATES_PER_SEC = 60 (disc 30; real rate: ...)` or `keeps the disc's value: not on the allow-list`), its first 240
@@ -350,7 +361,7 @@ Playtest report: the boss button-prompt fights (QTEs) run a bit fast at 60 fps.
   **Run a boss fight with it on** to see what the QTE reads and which slow-motion scales it sets.
 - `eatlead_debug.script_rate_census` (debug only) scans guest memory at the first read and the first after each map
   change, and logs every reference with its path, expression and the value it gets, then a count (`census in
-  <map>: 25 references, 15 on the allow-list, 10 keep 30`; 26 and 16 in a level). It takes about 0.1 s.
+  <map>: 25 references, 13 on the allow-list, 12 keep 30`; 26 and 14 in a level). It takes about 0.1 s.
   This is how the allow-list's paths were taken, and how the headless suite checks references no route reaches.
 
 ### Measured (Linux headless, `script_rate_suite.sh`, 2026-12-11, first version: every reference got the rate)
@@ -381,8 +392,9 @@ countdown, and cannot see the frames-to-seconds uses (the suite's census checks 
 Runs with `log_script_rate` and `script_rate_census` on, driven by an autoplay route: new game, level 1's cutscene
 skipped, both tutorials closed, then walking and pressing A until the player is in cover (the third try worked in
 every run: the crates on the left of the first alley), LT twice (lean out), stick left/right.
-- **Census** (fixed build, 60 and 30 fps): at boot `25 references, 15 on the allow-list, 10 keep 30`, in level 1
-  `26 references, 16 on the allow-list, 10 keep 30`, each one where the table in "Cause" puts it, every expression
+- **Census** (first fix round, 60 and 30 fps): at boot `25 references, 15 on the allow-list, 10 keep 30`, in level 1
+  `26 references, 16 on the allow-list, 10 keep 30` (on the review's Windows run, 15 and 11: the `XQ(` miss, see
+  "Fix"; the second round's counts are 13/12 and 14/12, below), each one where the table in "Cause" puts it, every expression
   read (no `?`). The allow-list's owner paths were copied from this census: the first build had guessed some from the
   data (`Group_Damage`, `UpgradeTimeLimit`, `Reorient`) and kept those references at 30, which the census shows and
   the suite's count check catches.
@@ -396,6 +408,18 @@ every run: the crates on the left of the first alley), LT twice (lean out), stic
   0.35 s in all three: the halved delays (0.2 to 0.1 s for `CoverLeanStart`) gate something this route doesn't
   time, such as how soon a lean may stop ("blend must complete before allowing a lean stop") or a quick tap. Not
   seen by eye: nobody watched these runs. A controller test of quick lean taps and edge arrivals is still worth doing.
+
+### Second fix round, measured on Windows (2026-12-11, 60 fps, D3D12)
+After review-qte-speed-2 (Reorient off the allow-list, clean names only, a `Readable` check in the census's
+`ConstantDefinition`): one run on `autoplay/script_rate.txt` with the census and `log_script_rate` on, own roots and
+config file, `--eatlead.pause_on_focus_loss=false`, no input from outside the game; exit 0.
+- Census at boot (front end) `25 references, 13 on the allow-list, 12 keep 30` (91 ms), in level 1
+  `26 references, 14 on the allow-list, 12 keep 30` (36 ms). Every reference has the path and expression of the table
+  in "Cause"; no `?`, no stray component. `01_JapaneseRestaurant1.MGR_MusicFade.Ready [x * UPS]` gets 60 (the first
+  round's `...Ready.XQ(` miss is gone), and all three `MGR_Camera.Reorient` references get 30.
+- Live reads: `MGR_GameTime.Running` 60, `FX_ModMaterialVar` 60, `01_JapaneseRestaurant1.MGR_MusicFade.Ready` 60.
+- The script's last step (`wait_for skippable_gate`) timed out on Windows, as in the review's run; the census and
+  reads above come before it. On Windows the suite's "reached every step" check would fail on that step alone.
 
 ### Not fixed (reported)
 1. **Slow-motion rounding.** `SetTimeScale` does `scaled = round(ticks/frame * s)`. At 60 fps a scale is rounded to

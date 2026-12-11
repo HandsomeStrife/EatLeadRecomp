@@ -5,12 +5,12 @@
 // seconds into "updates" with a script constant, UPDATES_PER_SEC, which the disc sets to 30. At
 // 60 fps each such countdown runs out in half the time: the boss fights' button-prompt meter, the
 // slow-motion manager (MGR_GameTime), health regen, the HUD hit arc and heartbeat, a fuse, material
-// and music fades, the aim assist and camera ramps. Other uses go the other way (an authored 30 Hz
-// frame count / UPDATES_PER_SEC = seconds, for a timer that already runs on game time: the cover
-// lean, idle, edge and move delays, an aim-assist check, a camera pad); those were right before and
-// must keep 30. So the real rate (600 / ticks-per-frame: 30 at 30 fps, retail unchanged) is given
-// only to the references on the allow-list in eatlead_script_rate_logic.h, each identified by its
-// owner path and expression; any other reference keeps the disc's 30.
+// and music fades, the aim-assist rates. Other uses go the other way (an authored 30 Hz frame count
+// / UPDATES_PER_SEC = seconds, for a timer that already runs on game time: the cover lean, idle,
+// edge and move delays, an aim-assist check, the camera reorient); those were right before and must
+// keep 30. So the real rate (600 / ticks-per-frame: 30 at 30 fps, retail unchanged) is given only
+// to the references on the allow-list in eatlead_script_rate_logic.h, each identified by its owner
+// path and expression; any other reference keeps the disc's 30.
 
 #include "eatlead_script_rate.h"
 
@@ -80,31 +80,33 @@ double NowMs() {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
-// The definition a gcConstant (self) points at, looked up as Evaluate does; 0 when stale.
-u32 ConstantDefinition(u8* base, u32 self) {
+// The definition a gcConstant (self) points at, looked up as Evaluate does; 0 when stale. checked:
+// also check the object is readable first, for a gcConstant the census found by scanning memory
+// (stray data can match the vtable); the hook's self is a live node Evaluate just used.
+u32 ConstantDefinition(u8* base, u32 self, bool checked = false) {
   const u32 handle = Load32(base, self + 8);
   if (handle == 0) {
     return 0;
   }
   const u32 object = Load32(base, kHandleTable + (handle & 0xFFFF) * 4);
-  return object != 0 && Load32(base, object + kHandleCheck) == handle ? object : 0;
+  if (object == 0 || (checked && !game_state::Readable(object + kHandleCheck, 4))) {
+    return 0;
+  }
+  return Load32(base, object + kHandleCheck) == handle ? object : 0;
 }
 
 bool IsUpdatesPerSec(u8* base, u32 definition) {
   return std::memcmp(GuestPtr(base, definition + kName), kUpdatesPerSec, sizeof(kUpdatesPerSec)) == 0;
 }
 
-// A named object's printable name ("" when it has none).
+// A named object's name ("" when it has none): see CleanName.
 std::string NameOf(u8* base, u32 object) {
   if (object == 0 || !game_state::Readable(object + kName, kNameMax)) {
     return {};
   }
-  const char* text = reinterpret_cast<const char*>(GuestPtr(base, object + kName));
-  std::string name;
-  for (u32 i = 0; i < kNameMax && text[i] >= 0x20 && text[i] < 0x7F; ++i) {
-    name += text[i];
-  }
-  return name;
+  char field[kNameMax];
+  std::memcpy(field, GuestPtr(base, object + kName), kNameMax);
+  return std::string(CleanName(std::string_view(field, kNameMax)));
 }
 
 // The named script objects above a reference, innermost last ("MGR_GameTime.Running").
@@ -140,7 +142,7 @@ std::string Operand(u8* base, u32 node) {
     return std::format("{:g}", LoadF32(base, node + kFloatLiteralValue));
   }
   if (vtable == kConstantVtable) {
-    const u32 definition = ConstantDefinition(base, node);
+    const u32 definition = ConstantDefinition(base, node, true);
     const std::string name = definition != 0 ? NameOf(base, definition) : std::string();
     return name.empty() ? "?" : name;
   }
@@ -242,7 +244,7 @@ void Census(u8* base, f64 disc_value, const std::string& map) {
             (offset > 0x1000 - 12 && !game_state::Readable(self, 12))) {
           continue;
         }
-        const u32 definition = ConstantDefinition(base, self);
+        const u32 definition = ConstantDefinition(base, self, true);
         if (definition == 0 || !game_state::Readable(definition + kName, sizeof(kUpdatesPerSec)) ||
             !IsUpdatesPerSec(base, definition)) {
           continue;
