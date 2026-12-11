@@ -96,7 +96,7 @@ set(EATLEAD_HOST_SOURCES src/eatlead_hooks.cpp src/eatlead_quit.cpp src/eatlead_
                          src/eatlead_autoplay.cpp src/eatlead_autoplay_script.cpp
                          src/eatlead_frame_capture.cpp src/eatlead_pad.cpp
                          src/eatlead_glyph_sheet.cpp src/eatlead_glyphs.cpp src/eatlead_kbm.cpp
-                         src/eatlead_resume.cpp
+                         src/eatlead_resume.cpp src/eatlead_cursor.cpp
                          src/eatlead_fov.cpp)
 
 # OBJECT and never STATIC, an archive drops the REX_EXPORT symbols.
@@ -108,6 +108,8 @@ target_include_directories(eatlead_common SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_
 # launcher's TOML_EXCEPTIONS 0 corrupted warm.toml writes and aborted the game, notes/bugs.md I1).
 target_compile_definitions(eatlead_common PRIVATE TOML_EXCEPTIONS=0)
 rexglue_setup_host_library(eatlead_common)
+# The mouse pointer (src/eatlead_cursor.cpp) through the same shared SDL3 the SDK's UI driver uses.
+target_link_libraries(eatlead_common PRIVATE SDL3::SDL3)
 
 if (WIN32)
   add_executable(eatlead WIN32 src/main.cpp)

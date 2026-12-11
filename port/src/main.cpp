@@ -14,6 +14,7 @@
 #include <rex/settings_registry.h>
 
 #include "eatlead_autoplay.h"
+#include "eatlead_cursor.h"
 #include "eatlead_cutscenes.h"
 #include "eatlead_focus.h"
 #include "eatlead_game_state.h"
@@ -110,6 +111,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::resume::Init(GetInput());
     eatlead::glyphs::InitUi(GetUI());
     eatlead::settings_menu::InitUi(GetUI(), GetInput());
+    eatlead::cursor::Init(GetUI(), GetInput());
     return eatlead::kbm::Init(GetInput(), GetUI());
   }
 
@@ -148,6 +150,7 @@ class EatleadApp : public rex::app::TitleApp {
   void OnShutdown() override {
     eatlead::autoplay::Stop();
     eatlead::kbm::Shutdown();
+    eatlead::cursor::Shutdown();
     eatlead::launcher::DiscIconShutdown();
     TitleApp::OnShutdown();
   }

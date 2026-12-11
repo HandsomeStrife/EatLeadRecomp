@@ -20,6 +20,8 @@
 #include <rex/ui/ui_system.h>
 
 #include "core/precompile_model.h"
+#include "eatlead_cursor.h"
+#include "eatlead_cursor_logic.h"
 #include "latched_dialog.h"
 #include "launcher_settings.h"
 
@@ -224,6 +226,7 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
     bool debug_skipped = false;
     bool done = false;
     PadSkipDetector pad;
+    eatlead::cursor::PadUse pad_use;  // the pointer: a newly pressed button
     while (!stop.stop_requested()) {
       const PrecompileProgress progress = ToModel(gpu.GetPipelinePrecompileProgress());
       if (reason.load(std::memory_order_relaxed) == kReasonUnknown) {
@@ -255,6 +258,7 @@ PrecompileRuntime::PrecompileRuntime(rex::app::TitleApp& app) : state_(std::make
           if (auto reading = input.GetState(user)) buttons |= reading->state.buttons;
         }
       }
+      if (pad_use.Update(buttons, 0, 0, 0, 0, 0, 0)) eatlead::cursor::NotePad();
       if (pad.Update(screen, buttons)) {
         // The A that skipped is still down; a UI block's end consumes held buttons, so the title
         // doesn't start with it pressed.
