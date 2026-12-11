@@ -93,5 +93,5 @@ I did not run game-level mutation tests. That a build without the stick zeroing 
 
 ## Cleanup
 - Lock released and scheduled task deleted.
-- Worktree `D:\matt-hazard\wt-rv-onemenu2` removed. It had no changes: no commits or pushes. Its `game` junction was removed first, and `D:\matt-hazard\game` is intact.
-- Run folder `D:\matt-hazard\run-rv-onemenu2` deleted.
+- Worktree `<work>\wt-rv-onemenu2` removed. It had no changes: no commits or pushes. Its `game` junction was removed first, and `<work>\game` is intact.
+- Run folder `<work>\run-rv-onemenu2` deleted.
