@@ -659,6 +659,8 @@ int ConfiguredSaveSlot() {
   return g_slot_start.slot;
 }
 
+bool PreviousVersionKept() { return PreviousVersionKept(CurrentPaths()); }
+
 std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note) {
   ReportContext context;
   context.paths = paths;

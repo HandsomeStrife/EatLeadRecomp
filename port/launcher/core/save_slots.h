@@ -96,7 +96,10 @@ uint64_t SaveMapId(const uint8_t* id);
  */
 bool LooksLikeGameSave(const std::vector<uint8_t>& bytes);
 
-/** What a slot holds. Only reads. */
+/**
+ * What a slot holds. Only reads. A save with no level yet (map id 0: the game's storage check on the
+ * main menu writes one) is kStarted, not kSaved: there is nothing to continue.
+ */
 SlotProgress ReadProgress(const fs::path& root);
 
 /**
@@ -147,6 +150,14 @@ std::vector<fs::path> SlotDataToDelete(const SlotLayout& layout, int slot);
 using TrashFunction =
     std::function<std::expected<void, std::string>(const std::vector<fs::path>& paths, const fs::path& deleted_folder)>;
 std::expected<void, std::string> MoveToTrash(const std::vector<fs::path>& paths, const fs::path& deleted_folder);
+
+/** A TrashFunction's error when the player said No to Windows' "delete permanently?": their choice, not a failure. */
+inline constexpr std::string_view kTrashCancelled = "cancelled";
+/**
+ * SHFileOperation's result as a TrashFunction's. ERROR_CANCELLED (0x4C7, the No to "delete
+ * permanently?"), DE_OPCANCELLED (0x75) and an aborted operation are kTrashCancelled.
+ */
+std::expected<void, std::string> ShellDeleteResult(int code, bool aborted);
 
 /**
  * Deletes a slot after the player said yes: refuses a slot another copy is playing, and any path

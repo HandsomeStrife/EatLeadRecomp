@@ -91,6 +91,8 @@ fs::path ExePath() {
 
 }  // namespace
 
+bool PreviousVersionKept(const LauncherPaths& paths) { return CanRollback(MakeContext(paths, nullptr)); }
+
 bool RestartWithSameArgs(const rex::CLIArgList& args) {
   std::vector<std::string> list;
   for (const std::string& arg : args.GetAll()) {

@@ -38,6 +38,8 @@ constexpr std::array<uint64_t, kChapterCount> kChapterMaps = {
     0x92D9B0CFF2E94C1Cull, 0xB52335D45509C50Eull, 0x855873637D516443ull,
 };
 constexpr uint64_t kIntroMap = 0x3E7ADF58B645E78Eull;
+/** Every save the game wrote starts with these bytes (seen in every one, new game or level). */
+constexpr uint8_t kSaveHeader[] = {0x00, 0x01, 0xBD, 0x17};
 
 /** A real folder: not a file, a symbolic link or a junction pointing somewhere else. */
 bool IsPlainFolder(const fs::path& path) {
@@ -190,11 +192,7 @@ std::expected<void, std::string> RecycleWindows(const std::vector<fs::path>& pat
     // too big), FOF_WANTNUKEWARNING asks the player before anything is deleted for good.
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING;
     const int code = SHFileOperationW(&op);
-    if (code != 0) {
-      result = std::unexpected(std::format("Windows couldn't move it to the Recycle Bin (error {:#x})", code));
-    } else if (op.fAnyOperationsAborted) {
-      result = std::unexpected(std::string("cancelled"));
-    }
+    result = ShellDeleteResult(code, op.fAnyOperationsAborted);
     if (com) CoUninitialize();
   }).join();
   return result;
@@ -202,6 +200,16 @@ std::expected<void, std::string> RecycleWindows(const std::vector<fs::path>& pat
 #endif
 
 }  // namespace
+
+std::expected<void, std::string> ShellDeleteResult(int code, bool aborted) {
+  constexpr int kErrorCancelled = 0x4C7;  // ERROR_CANCELLED
+  constexpr int kOpCancelled = 0x75;      // DE_OPCANCELLED
+  if (code == kErrorCancelled || code == kOpCancelled || (code == 0 && aborted)) {
+    return std::unexpected(std::string(kTrashCancelled));
+  }
+  if (code != 0) return std::unexpected(std::format("Windows couldn't move it to the Recycle Bin (error {:#x})", code));
+  return {};
+}
 
 fs::path SlotLayout::Root(int slot) const {
   if (slot <= 1) return config_root / "user";
@@ -331,9 +339,7 @@ uint64_t SaveMapId(const uint8_t* id) {
 }
 
 bool LooksLikeGameSave(const std::vector<uint8_t>& bytes) {
-  // Every save the game wrote starts with these bytes (seen in every one, new game or level).
-  constexpr uint8_t kHeader[] = {0x00, 0x01, 0xBD, 0x17};
-  if (bytes.size() != kSaveFileSize || !std::equal(std::begin(kHeader), std::end(kHeader), bytes.begin())) {
+  if (bytes.size() != kSaveFileSize || !std::equal(std::begin(kSaveHeader), std::end(kSaveHeader), bytes.begin())) {
     return false;
   }
   const uint64_t map = SaveMapId(bytes.data() + 8);
@@ -379,9 +385,14 @@ SlotProgress ReadProgress(const fs::path& root) {
     std::error_code ec;
     progress.damaged = fs::file_size(save, ec) != kSaveFileSize;
     FileReader reader;
-    uint8_t id[8];
-    if (!progress.damaged && reader.Open(save) && reader.ReadAt(8, id, sizeof(id))) {
-      progress.chapter = ChapterOfMap(SaveMapId(id));
+    uint8_t start[16];
+    if (!progress.damaged && reader.Open(save) && reader.ReadAt(0, start, sizeof(start))) {
+      const uint64_t map = SaveMapId(start + 8);
+      progress.chapter = ChapterOfMap(map);
+      // The game's header and no level yet: what the storage check on the main menu writes.
+      if (map == 0 && std::equal(std::begin(kSaveHeader), std::end(kSaveHeader), start)) {
+        progress.state = SlotState::kStarted;
+      }
     }
   } else if (!profile.empty()) {
     progress.state = SlotState::kStarted;

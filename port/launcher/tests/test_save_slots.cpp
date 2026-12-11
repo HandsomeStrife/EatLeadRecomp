@@ -162,6 +162,30 @@ TEST(slots_progress_reads_the_save) {
   // An empty save file is no save (the profile still is a started game).
   test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", {});
   CHECK(ReadProgress(layout.Root(1)).state == SlotState::kStarted);
+  // The game's header and no level yet (map id 0: the storage check on the main menu writes it):
+  // started, nothing to continue (wincheck 2026-12-11). Its time is still shown.
+  test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", FakeSave(0));
+  progress = ReadProgress(layout.Root(1));
+  CHECK(progress.state == SlotState::kStarted && !progress.chapter && !progress.damaged);
+  CHECK(progress.last_played.has_value());
+  // Zeros without the header aren't that: still a save, as before.
+  test::WriteBytes(layout.Root(1) / kProfileFolder / "Save1.sav", std::vector<uint8_t>(kSaveFileSize, 0));
+  CHECK(ReadProgress(layout.Root(1)).state == SlotState::kSaved);
+}
+
+TEST(slots_windows_delete_result) {
+  CHECK(ShellDeleteResult(0, false).has_value());
+  // The player's No to "delete permanently?": a choice, not a failure.
+  const auto cancelled = [](int code, bool aborted) {
+    const auto result = ShellDeleteResult(code, aborted);
+    return !result && result.error() == kTrashCancelled;
+  };
+  CHECK(cancelled(0x4C7, false));
+  CHECK(cancelled(0x75, false));
+  CHECK(cancelled(0, true));
+  // Anything else is still an error, with its code.
+  const auto failed = ShellDeleteResult(0x7C, false);
+  CHECK(!failed && failed.error() != kTrashCancelled && failed.error().find("0x7c") != std::string::npos);
 }
 
 TEST(slots_chapter_table) {

@@ -140,6 +140,10 @@ bool Menu::IsShown(const Row& row) const {
       return false;
     }
   }
+  if (row.action == Action::kRollback && !rollback_available_ &&
+      !ParseBool(backend_.Get(row.setting)).value_or(false)) {
+    return false;
+  }
   if (!row.visible_setting.empty()) {
     if (!backend_.Has(row.visible_setting)) {
       return false;

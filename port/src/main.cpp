@@ -119,6 +119,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::kbm::OnTitleLaunch(title);
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
     eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
+    eatlead::settings_menu::SetRollbackAvailable(eatlead::launcher::PreviousVersionKept());
     REX_TRY_VOID(eatlead::settings_menu::OnTitleLaunch(title));
     return eatlead::quit::OnTitleLaunch(title);
   }

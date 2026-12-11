@@ -125,6 +125,8 @@ std::string SlotPickerDialog::MessageText() const {
     case PickerMessage::kDeleteFailed: return Fill(Tr(lang_, "slots.msg_delete_failed"), "detail", detail);
     case PickerMessage::kRenameFailed: return Fill(Tr(lang_, "slots.msg_rename_failed"), "detail", detail);
     case PickerMessage::kDeleted: return T("slots.msg_deleted");
+    case PickerMessage::kDeleteCancelled: return T("slots.msg_delete_cancelled");
+    case PickerMessage::kDeleteStopped: return T("slots.msg_delete_stopped");
   }
   return {};
 }
@@ -176,7 +178,9 @@ void SlotPickerDialog::DrawList(float width) {
   Wrapped(T("slots.intro"));
   ImGui::Spacing();
   if (const std::string message = MessageText(); !message.empty()) {
-    picker_.Message() == PickerMessage::kDeleted ? Wrapped(message) : Warning(message);
+    // The player's own choices read calmly; only failures are warnings.
+    const PickerMessage kind = picker_.Message();
+    kind == PickerMessage::kDeleted || kind == PickerMessage::kDeleteCancelled ? Wrapped(message) : Warning(message);
     ImGui::Spacing();
   }
   const float line = ImGui::GetTextLineHeightWithSpacing();
@@ -187,6 +191,8 @@ void SlotPickerDialog::DrawList(float width) {
   const float list_height = slots.size() * (row_height + ImGui::GetStyle().ItemSpacing.y) + new_height +
                             ImGui::GetStyle().ItemSpacing.y;
   ImGui::BeginChild("##slots", ImVec2(width, std::min(list_height, ImGui::GetIO().DisplaySize.y * 0.5f)));
+  // A child window starts at font scale 1: the dialog's own scale, or the rows' text is small.
+  ImGui::SetWindowFontScale(BaseFontScale());
   for (size_t i = 0; i < slots.size(); ++i) {
     const PickerSlot& slot = slots[i];
     const bool selected = picker_.Cursor() == i;
@@ -239,12 +245,21 @@ void SlotPickerDialog::DrawList(float width) {
   if (Button(T("slots.quit").c_str())) picker_.Handle(PickerInput::kQuit);
 
   ImGui::Spacing();
-  const std::string accept = on_new ? T("slots.create") : T("slots.play");
-  ImGui::TextDisabled("%s", std::format("{}:  A {}  ·  Y {}  ·  X {}  ·  BACK {}", T("slots.controller"), accept,
-                                        T("slots.rename"), T("slots.delete"), T("slots.quit"))
+  // "New save slot" can't be renamed or deleted, so its hints don't offer it.
+  if (on_new) {
+    ImGui::TextDisabled("%s", std::format("{}:  A {}  ·  BACK {}", T("slots.controller"), T("slots.create"),
+                                          T("slots.quit"))
+                                  .c_str());
+    ImGui::TextDisabled("%s", std::format("{}:  {} {}  ·  {} {}", T("slots.keyboard"), Tr(lang_, "key.Return"),
+                                          T("slots.create"), Tr(lang_, "key.Escape"), T("slots.quit"))
+                                  .c_str());
+    return;
+  }
+  ImGui::TextDisabled("%s", std::format("{}:  A {}  ·  Y {}  ·  X {}  ·  BACK {}", T("slots.controller"),
+                                        T("slots.play"), T("slots.rename"), T("slots.delete"), T("slots.quit"))
                                 .c_str());
   ImGui::TextDisabled("%s", std::format("{}:  {} {}  ·  F2 {}  ·  {} {}  ·  {} {}", T("slots.keyboard"),
-                                        Tr(lang_, "key.Return"), accept, T("slots.rename"),
+                                        Tr(lang_, "key.Return"), T("slots.play"), T("slots.rename"),
                                         Tr(lang_, "key.Delete"), T("slots.delete"), Tr(lang_, "key.Escape"),
                                         T("slots.quit"))
                                 .c_str());
@@ -327,6 +342,9 @@ void SlotPickerDialog::DrawConfirm() {
   ImGui::Spacing();
   ImGui::TextDisabled("%s", std::format("{}:  A {}  ·  B {}", T("slots.controller"), Tr(lang_, "prompt.select"),
                                         Tr(lang_, "prompt.no"))
+                                .c_str());
+  ImGui::TextDisabled("%s", std::format("{}:  {} {}  ·  {} {}", T("slots.keyboard"), Tr(lang_, "key.Return"),
+                                        Tr(lang_, "prompt.select"), Tr(lang_, "key.Escape"), Tr(lang_, "prompt.no"))
                                 .c_str());
 }
 

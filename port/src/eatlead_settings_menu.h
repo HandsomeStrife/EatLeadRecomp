@@ -52,6 +52,10 @@ SettingsMenuSettings& Settings();
 // versions have no slots and play Save 1.
 void SetSaveSlot(int slot);
 
+// Whether the launcher found a previous version kept to roll back to (launcher::PreviousVersionKept).
+// Without one, the Rollback row is hidden.
+void SetRollbackAvailable(bool available);
+
 // TitleApp::OnInit (UI thread): the panel's font, and the input system for key capture.
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 

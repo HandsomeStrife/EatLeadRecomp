@@ -150,6 +150,9 @@ class Menu {
   Page GetPage() const { return page_; }
   size_t GetCursor() const { return cursor_; }
   void SetInLevel(bool in_level) { in_level_ = in_level; }
+  // False when the launcher knows no previous version is kept: the Rollback row is hidden (unless a
+  // rollback is already scheduled, so it can still be taken back). Unknown stays true.
+  void SetRollbackAvailable(bool available) { rollback_available_ = available; }
 
   Effect Handle(Command command);
   // The end of a key capture: the key's binding text, or empty when it was canceled.
@@ -186,6 +189,7 @@ class Menu {
   Page page_ = Page::kDisplay;
   size_t cursor_ = 0;
   bool in_level_ = false;
+  bool rollback_available_ = true;
   bool show_advanced_[static_cast<size_t>(Page::kCount)] = {};
 };
 
