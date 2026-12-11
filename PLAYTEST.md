@@ -101,6 +101,11 @@ every save slot. The first time you play this version, your sound, brightness, a
 your save, so nothing changes. If you would rather have the game's original Options screen back, it is a setting on the
 **Game** page.
 
+**The icon:** once the game has started, your shortcuts and the game window change to the icon on
+your Eat Lead disc. The taskbar button follows from the next start, not straight away. To keep the
+port's own icon, turn off **PC Settings › Display › Game icon from your disc**; the taskbar button
+changes back at the next start there too.
+
 ## 6. If something goes wrong
 
 The setup explains what's wrong in plain words. Here are the common ones:

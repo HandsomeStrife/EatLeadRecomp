@@ -130,6 +130,8 @@ std::vector<Row> Build() {
                         Number::kPercent)));
   add(Pick(Page::kDisplay, "cursor", "ui.cursor_timeout",
            {{"val.off", "0"}, {"=3 s", "3"}, {"=10 s", "10"}}));
+  // Windows only (registered there): the shortcuts' and the window's icon.
+  add(Toggle(Page::kDisplay, "disc_icon", "eatlead_icon.from_disc"));
   add(Button(Page::kDisplay, "reset_page", "", Action::kResetPage));
 
   // Graphics
@@ -271,6 +273,8 @@ std::vector<Row> Build() {
   add(Button(Page::kUpdates, "rollback", "updater.rollback_on_next_start", Action::kRollback));
   add(Button(Page::kUpdates, "verify", "installer.verify_on_next_start", Action::kVerify));
   add(Button(Page::kUpdates, "wizard", "installer.run_wizard", Action::kWizard));
+  // Opens its own dialog: no setting.
+  add(Button(Page::kUpdates, "report", "", Action::kReport));
   add(Button(Page::kUpdates, "reset_page", "", Action::kResetPage));
   return rows;
 }

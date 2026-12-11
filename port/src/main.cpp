@@ -28,6 +28,8 @@
 #include "eatlead_settings_menu.h"
 #include "eatlead_title_defaults.h"
 #include "generated/default/eatlead_init.h"
+#include "core/open_url.h"
+#include "ui/disc_icon.h"
 #include "ui/launcher.h"
 
 namespace {
@@ -123,7 +125,24 @@ class EatleadApp : public rex::app::TitleApp {
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
     eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
     eatlead::settings_menu::SetRollbackAvailable(eatlead::launcher::PreviousVersionKept());
+    // "Report a problem" in PC Settings writes the launcher's report (port/launcher/core/report).
+    eatlead::settings_menu::SetReportHooks({
+        [this](const std::string& description, const std::string& folder) {
+          const auto report = eatlead::launcher::WriteProblemReportFromGame(
+              description, eatlead::launcher::PathFromUtf8(folder), log_root.Get());
+          eatlead::settings_menu::ReportOutcome outcome;
+          outcome.saved = report.saved;
+          outcome.fallback = report.fallback;
+          outcome.file = eatlead::launcher::PathToUtf8(report.zip.filename());
+          outcome.folder = eatlead::launcher::PathToUtf8(report.saved ? report.folder : report.log_folder);
+          outcome.error = report.error;
+          return outcome;
+        },
+        [](const std::string& folder) {
+          return eatlead::launcher::OpenFolder(eatlead::launcher::PathFromUtf8(folder));
+        }});
     REX_TRY_VOID(eatlead::settings_menu::OnTitleLaunch(title));
+    eatlead::launcher::DiscIconOnTitleLaunch(title, GetUI());
     return eatlead::quit::OnTitleLaunch(title);
   }
 
@@ -132,6 +151,7 @@ class EatleadApp : public rex::app::TitleApp {
   void OnShutdown() override {
     eatlead::autoplay::Stop();
     eatlead::kbm::Shutdown();
+    eatlead::launcher::DiscIconShutdown();
     TitleApp::OnShutdown();
   }
 

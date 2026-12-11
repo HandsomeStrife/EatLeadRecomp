@@ -6,11 +6,13 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 
 #include <rex/result.h>
 #include <rex/setting.h>
 
+#include "eatlead_settings_menu_logic.h"
 #include "eatlead_strings.h"
 
 namespace rex::hid {
@@ -44,12 +46,30 @@ class SettingsMenuSettings final : public rex::SettingOwner {
               "of keyboard input does (up, down, left, right, accept, back, default, alt, "
               "prev_page, next_page). Once per open. Empty = off",
               rex::kDebugOnly);
+  REX_SETTING(std::string, debug_report_text, "",
+              "Debug: the text the Report a problem dialog's box holds when it opens (headless "
+              "runs cannot type)",
+              rex::kDebugOnly);
+  REX_SETTING(std::string, debug_report_folder, "",
+              "Debug: the folder Report a problem saves to instead of the Desktop. Empty = the "
+              "Desktop",
+              rex::kDebugOnly);
 };
 
 SettingsMenuSettings& Settings();
 
 // Saves the config file as the menu does (with the values kept for the next start). Any thread.
 void SaveSettings();
+// "Report a problem" (a row on the Updates page) asks these to do the work. main.cpp connects them
+// to the launcher's report code before the title launches; unset, the dialog says it failed.
+struct ReportHooks {
+  // Writes the report with this what-happened text into folder (empty: the Desktop), with the
+  // fallback folder behind it. Runs on a thread of its own: it can be slow and is never waited for.
+  std::function<ReportOutcome(const std::string& description, const std::string& folder)> write;
+  // Shows a folder in the file manager. On a thread of its own too.
+  std::function<bool(const std::string& folder)> open_folder;
+};
+void SetReportHooks(ReportHooks hooks);
 
 // The save slot being played (launcher::ConfiguredSaveSlot), for the rollback question: older
 // versions have no slots and play Save 1.

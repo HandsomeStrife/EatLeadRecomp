@@ -151,6 +151,10 @@ begin
   if CurUninstallStep <> usPostUninstall then Exit;
   // The shader cache is disposable (the next install prepares it again), so it always goes.
   DelTree(ExpandConstant('{localappdata}\EatLeadRecomp\cache'), True, True, True);
+  // The game's icon, made from the player's disc for the shortcuts this uninstall just removed
+  // (notes/app-icon.md), goes whatever they answer below.
+  DeleteFile(ExpandConstant('{localappdata}\EatLeadRecomp\title.ico'));
+  DeleteFile(ExpandConstant('{localappdata}\EatLeadRecomp\title.ico.tmp'));
   if not UninstallSilent then begin
     if MsgBox('Also delete your saves (every save slot) and settings?' + #13#10#13#10 +
               'Choose No to keep them for next time.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
