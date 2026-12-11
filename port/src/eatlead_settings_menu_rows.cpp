@@ -224,6 +224,10 @@ std::vector<Row> Build() {
   add(Toggle(Page::kGameplay, "pad_focus", "hid.sdl.background_events"));
   // Read at start-up only; a restart now would resume at once, so it waits for the next start.
   add(WithApplies(Toggle(Page::kGameplay, "resume", "eatlead.resume_on_launch"), Applies::kNextStart));
+  // The save picker shows before the title starts, so switching needs a restart; the menu offers
+  // it, with the checkpoint warning in a level. The slot itself can never change while playing.
+  add(WithApplies(Button(Page::kGameplay, "switch_save", "save_slots.choose_on_next_start", Action::kChooseSave),
+                  Applies::kRestart));
   add(Toggle(Page::kGameplay, "quit_items", "eatlead_quit.menu_items"));
   add(Button(Page::kGameplay, "reset_page", "", Action::kResetPage));
   add(Button(Page::kGameplay, "reset_all", "", Action::kResetAll));

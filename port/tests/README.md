@@ -88,6 +88,26 @@ with a level 1 save (the `user` folder of a `flow_suite.sh G` run has one). The 
 | Y | a stick push on the load prompt | the walk is cancelled and never answers the prompt (no op 6), no level loads |
 
 ```
+port/tests/headless/slots_suite.sh          # all runs, or pass some of: K N B D L
+```
+Save slots (notes/save-slots.md). Unlike the other suites it runs the game the way a player's install does: no
+`--app.user_root`, with `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` pointing at one test player's folders, so the launcher settles
+the slot. The save picker is answered by `--save_slots.debug_pick` (a slot number, or `new`), and the program restarts itself
+into another slot, so the suite runs its own Xvfb and waits for the restarted copy too. Needs `EATLEAD_RESUME_SEED` (as
+resume_suite.sh), standing in for the player's existing save. K, N and B build on each other.
+| Run | What it boots | Checks |
+|-|-|-|
+| K | the seed as `user\`, one slot, resume on | no picker; resume reads `user\` in place and continues it; backup 1 equals the seed byte for byte; nothing moved, no other slot made |
+| N | "Switch save" asked, the picker makes a new slot | slot 2 is made empty, the program restarts into it and keeps it without asking; resume finds no save; the main menu's first item reads New (save op 14); slot 1's save untouched |
+| B | "Switch save" asked on slot 2, the picker takes slot 1 | restarts into slot 1; Continue (resume's load prompt) and slot 1's level loads, never a new profile; slot 2 untouched |
+| D | `--app.user_root` on the command line, "Switch save" asked | no picker, no restart; resume reads the given folder; the player's folders unchanged |
+| L | a second copy on the slot a first copy is playing | the slot is in use, the picker refuses to play it, the second copy never loads the game |
+
+The slot logic itself (folders, names, the lock, delete, the backups, the picker's pad, keyboard and mouse handling) is in
+the launcher's unit tests, `port/launcher/tests/test_save_slots.cpp` and `test_slot_picker.cpp` (`ctest` in a standalone
+build of `port/launcher`, see its CMakeLists.txt).
+
+```
 port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O P E M X
 ```
 K, R and O drive `port/tests/autoplay/prompts.txt` (Enter on the title; main menu: a pad press, a key, a pad press and a key

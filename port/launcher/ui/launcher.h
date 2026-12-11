@@ -23,6 +23,12 @@ rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& sett
  */
 std::string WriteProblemReportForPlayer(const LauncherPaths& paths, const std::string& note = {});
 
+/**
+ * The save slot this copy plays (fixed before the title starts; picking another restarts the
+ * program), or 0 when --app.user_root set the folder and there are no slots.
+ */
+int ConfiguredSaveSlot();
+
 /** Init, the wizard if the game isn't installed, then LaunchTitle, Run and Shutdown. */
 int Main(rex::app::TitleApp& app, const rex::CLIArgList& args);
 

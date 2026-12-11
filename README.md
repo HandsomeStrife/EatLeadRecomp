@@ -66,6 +66,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | ✅ Done (switch it on in PC Settings) |
+| **Save slots** | Keep several playthroughs side by side, so you can start a new game without losing your current one | ✅ Done, waiting for a Windows check (**Switch save** in PC Settings; see PLAYTEST.md) |
 | **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | ✅ Done (the shader lists ship with the release) |
 | **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (in PC Settings) |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |

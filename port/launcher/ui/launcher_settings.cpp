@@ -14,6 +14,11 @@ PrecompileDebugSettings& GetPrecompileDebugSettings() {
   return settings;
 }
 
+SaveSlotSettings& GetSaveSlotSettings() {
+  static SaveSlotSettings settings;
+  return settings;
+}
+
 UpdaterSettings& GetUpdaterSettings() {
   static UpdaterSettings settings;
   return settings;

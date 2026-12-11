@@ -1,0 +1,17 @@
+# Save slots (slots_suite.sh): on the slot the launcher settled on, START on the title, then A on the
+# main menu's first item. The game checks its storage: save op 13, then op 14 when the slot has no
+# profile (the item read New) or op 3 when it has one (it read Continue). Resume is on, so a slot
+# with a save never gets here: the walk takes it first, and this only waits for it to end.
+# Needs --eatlead_resume.debug_log=true and --eatlead_debug.log_game_state=true.
+wait_for eatlead_resume: (no save file|resumed|gave up|off|bypassed|cancelled) 150
+wait_for FullscreenUI.Show\( DG_Splash 60
+wait 4
+marker title
+press START
+wait_for CurrentUI.Show\( DG_MainMenu 15
+wait 3
+marker first item
+press A
+wait_for eatlead_resume: save op [0-9A-F]+ op 1[34] 15
+wait 5
+quit

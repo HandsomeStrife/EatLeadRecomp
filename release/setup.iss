@@ -73,7 +73,8 @@ Type: files; Name: "{app}\eatlead.exe"
 
 [Code]
 // After uninstalling, offer to remove the game files the install wizard copied and, separately,
-// the player's saves and settings (default: keep them).
+// the player's saves and settings (default: keep them). Every save slot is under {userappdata}:
+// user\ and user-slots\ (port/launcher/core/save_slots.h), so No keeps them all.
 
 function ReadInstallValue(const Key: String): String;
 var
@@ -148,7 +149,7 @@ begin
   // The shader cache is disposable (the next install prepares it again), so it always goes.
   DelTree(ExpandConstant('{localappdata}\EatLeadRecomp\cache'), True, True, True);
   if not UninstallSilent then begin
-    if MsgBox('Also delete your saves and settings?' + #13#10#13#10 +
+    if MsgBox('Also delete your saves (every save slot) and settings?' + #13#10#13#10 +
               'Choose No to keep them for next time.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then begin
       DelTree(ExpandConstant('{userappdata}\EatLeadRecomp'), True, True, True);
       DelTree(ExpandConstant('{localappdata}\EatLeadRecomp'), True, True, True);

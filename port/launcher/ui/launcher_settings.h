@@ -60,7 +60,22 @@ class PrecompileDebugSettings final : public rex::SettingOwner {
               rex::Range{0, 600000}, rex::kDebugOnly);
 };
 
+/** Save slots (core/save_slots.h). The slot itself is chosen in the launcher's save picker. */
+class SaveSlotSettings final : public rex::SettingOwner {
+ public:
+  SaveSlotSettings() : SettingOwner("save_slots") {}
+
+  REX_SETTING(bool, choose_on_next_start, false,
+              "Show the save picker at the next start, to switch to another save slot or make a new one",
+              rex::kRequiresRestart);
+  REX_SETTING(std::string, debug_pick, "",
+              "Debug: answer the save picker as soon as it shows: a slot number to play, or new for a new "
+              "slot (headless tests)",
+              rex::kDebugOnly);
+};
+
 InstallerSettings& GetInstallerSettings();
+SaveSlotSettings& GetSaveSlotSettings();
 PrecompileDebugSettings& GetPrecompileDebugSettings();
 UpdaterSettings& GetUpdaterSettings();
 

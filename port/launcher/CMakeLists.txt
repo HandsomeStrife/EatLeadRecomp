@@ -77,6 +77,8 @@ add_library(eatlead_launcher_core STATIC
   core/game_finder.cpp
   core/pick_wait.cpp
   core/safe_path.cpp
+  core/save_slots.cpp
+  core/slot_picker.cpp
   core/shader_cache.cpp
   core/shader_prep_job.cpp
   core/shader_state.cpp
@@ -141,7 +143,9 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_shader_lists.cpp
     tests/test_window.cpp
     tests/test_optical_disc.cpp
-    tests/test_progress.cpp)
+    tests/test_progress.cpp
+    tests/test_save_slots.cpp
+    tests/test_slot_picker.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
@@ -162,9 +166,13 @@ else ()
     ui/update_dialog.cpp
     ui/update_flow.cpp
     ui/shader_prep_dialog.cpp
+    ui/slot_picker_dialog.cpp
     ui/precompile_screen.cpp
     ui/launcher_window.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+  # The save picker's text comes from the port's string table (src/eatlead_strings), in the game's
+  # five languages; the game's executable links both.
+  target_include_directories(eatlead_launcher_ui PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
   rexglue_setup_host_library(eatlead_launcher_ui)
   target_link_libraries(eatlead_launcher_ui PUBLIC eatlead_launcher_core)
   # The launcher's screens put the game's window in an ordinary window (ui/launcher_window.cpp),

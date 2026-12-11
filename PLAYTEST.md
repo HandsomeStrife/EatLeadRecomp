@@ -139,13 +139,57 @@ If your PC loses power in the middle of an update and the game won't start at al
 again (download it from the Releases page if you need to). It repairs the program; your saves, settings and game files
 stay as they are.
 
-## 9. Uninstalling
+## 9. Save slots (more than one playthrough)
+
+The original game keeps one save. On PC you can keep several, each one a separate playthrough with its own progress and
+achievements. Your existing save is **Save 1**, and it stays exactly where it always was.
+
+**To start a new game without losing your current one:**
+1. In the game, open **Options**, then **PC Settings**, go to the **Game** page, choose **Switch save** and press **A**. It
+   now says *Scheduled*.
+2. Press **X** to restart now, or just play on: it happens the next time you start the game. In a level, restarting loses
+   what you did since your last checkpoint, so the game asks first.
+3. The game opens on **Choose a save**. Pick **+ New save slot**, press **A** to make it, then **A** again to play it. A new
+   slot is empty, so the main menu says **New** instead of **Continue**.
+
+**Once you have more than one slot**, *Choose a save* shows every time the game starts, with the one you played last already
+selected: press **A** (or **Enter**, or click **Play**) to carry on. Each slot shows its chapter and when you last played it.
+
+| | Controller | Keyboard | Mouse |
+|-|-|-|-|
+| Play the selected save | **A** | **Enter** | **Play**, or double-click |
+| Rename it | **Y** | **F2** | **Rename** |
+| Delete it | **X** | **Delete** | **Delete** |
+| Quit | **BACK** | **Esc** | **Quit** |
+
+- **Renaming with a controller:** up and down change a letter, left and right move along the name, **X** removes a letter,
+  **A** saves it and **B** cancels. On a keyboard, just type.
+- **Deleting always asks first, with No selected.** A deleted slot goes to the **Recycle Bin**, so you can still get it back.
+  Deleting **Save 1** empties it instead: it stays in the list, ready for a new game.
+- You can't switch slots while you're playing: switching always restarts the game. And if the game is somehow running
+  twice, the second copy can't use the slot the first one is playing.
+- If you play with **Resume where you left off** switched on, it continues the slot you picked.
+
+**Backups.** Each time the game starts, it keeps a copy of that slot's save, if it changed since the last copy. It keeps the
+last three, in the slot's `save-backups` folder (`1` is the newest): for Save 1 that is
+`%APPDATA%\EatLeadRecomp\user\save-backups`, for the others `%APPDATA%\EatLeadRecomp\user-slots\<number>\save-backups`. To go
+back to one, quit the game and copy the `B13EBABEBABEBABE` folder from inside a numbered backup over the one next to
+`save-backups`. If the save looks damaged (the wrong size, or not laid out the way the game writes saves, as a crash
+while saving can leave it), the game doesn't copy it at that start, so it doesn't push out a good copy. But the copies only last
+three changes: once the game saves again (say you start over), the next starts copy that, and after three of them the
+copies from before the damage are gone. So if a save goes wrong, copy its `save-backups` folder somewhere safe first.
+
+**Going back to the previous version** (PC Settings, or when the game offers it after a bad update) plays the **first save slot**:
+older versions don't have save slots. If you are on another slot, the game says so before going back. Your other slots are kept
+and come back when you update again.
+
+## 10. Uninstalling
 
 Open **Settings → Apps → Installed apps**, find **Eat Lead PC port**, and choose **Uninstall**. It asks:
 - whether to delete the installed game files (about 6 GB). Only the files the game installed are removed: anything else
   you keep in that folder stays. If some can't be deleted (another program is using them, say), it tells you which
   folder they are still in;
-- whether to delete your saves and settings. The answer is **No** unless you say otherwise.
+- whether to delete your saves (every save slot) and settings. The answer is **No** unless you say otherwise.
 
 If you uninstall quietly (for example from a script, with `/SILENT` or `/VERYSILENT`), it can't ask, so it keeps the game
 files (about 6 GB, normally in `%LOCALAPPDATA%\Programs\EatLeadRecomp\game`) and your saves and settings

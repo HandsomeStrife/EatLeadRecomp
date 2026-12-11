@@ -105,7 +105,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::load_waits::Install();
     eatlead::focus::Install(GetUI());
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
-    eatlead::resume::Init(GetInput(), REX_PATHS().user_root.Get());
+    eatlead::resume::Init(GetInput());
     eatlead::glyphs::InitUi(GetUI());
     eatlead::settings_menu::InitUi(GetUI(), GetInput());
     return eatlead::kbm::Init(GetInput(), GetUI());
@@ -114,10 +114,11 @@ class EatleadApp : public rex::app::TitleApp {
   rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title) override {
     REX_TRY_VOID(TitleApp::OnTitleLaunch(title));
     REX_TRY_VOID(eatlead::autoplay::OnTitleLaunch(title));
-    eatlead::resume::OnTitleLaunch();
+    eatlead::resume::OnTitleLaunch(REX_PATHS().user_root.Get());
     REX_TRY_VOID(eatlead::glyphs::OnTitleLaunch(title));
     eatlead::kbm::OnTitleLaunch(title);
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
+    eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
     REX_TRY_VOID(eatlead::settings_menu::OnTitleLaunch(title));
     return eatlead::quit::OnTitleLaunch(title);
   }

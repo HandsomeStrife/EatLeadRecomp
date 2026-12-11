@@ -20,6 +20,12 @@ namespace eatlead::launcher {
 bool RunStartupUpdates(rex::app::TitleApp& app, LauncherWindow& window, const LauncherPaths& paths,
                        const rex::CLIArgList& args);
 
+/**
+ * Starts this program again with the same arguments, less the one-shot requests this copy handled.
+ * The caller then shuts this copy down.
+ */
+bool RestartWithSameArgs(const rex::CLIArgList& args);
+
 /** Starts the background update check for the next start, when it's due and allowed. */
 void StartBackgroundCheck(const LauncherPaths& paths);
 
