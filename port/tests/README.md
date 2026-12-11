@@ -7,7 +7,8 @@ port/tests/run_unit_tests.sh
 Builds every `port/tests/*_test.cpp` against the header-only logic in `port/src` with `c++ -std=c++20` and runs it.
 Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers the cutscene skip state machine
 (`eatlead_cutscenes_logic.h`): START alone never forces the skip, Y in the pause menu does, and the timeouts,
-setting changes, hitches and hint rules from the feature/skips review. `autoplay_script_test.cpp` covers the autoplay
+setting changes, hitches and hint rules from the feature/skips review; and the second playtest's rules: what counts as a
+cutscene (`Classify`: QTEs and background dialogue never do), chains, auto-skip, and START where the game opens no pause menu. `autoplay_script_test.cpp` covers the autoplay
 script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
 (notes/autoplay.md). `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
 gameplay-camera gate, the zoom carry) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
@@ -38,7 +39,7 @@ isn't needed. Building one target alone (`--target eatlead`) skips it.
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
 disc at `<repo>/game/disc` (or `EATLEAD_GAME_ROOT`). Logs go to `${EATLEAD_TEST_OUT:-/tmp/eatlead-tests}/<run>/all.log`.
 ```
-port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E K
+port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E K H Q U V G
 ```
 | Run | What it boots | Checks |
 |-|-|-|
@@ -48,6 +49,11 @@ port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D
 | D | new game into level 1 (`autoplay/skips_D.txt`: START, A x3, Intro skipped with A, each step waiting for the game), then START and Y in the opening cutscene | START pauses without skipping, CinematicSkip's gate stays shut until Y, Y closes the menu and skips with the game's own skip (windows bounded by the script's markers) |
 | E | same (`autoplay/skips_E.txt`), Y without pausing | the cutscene is reached, nothing happens |
 | K | run D on the keyboard only (`autoplay/skips_K.txt`: Return, Space, Escape, Q) | the skip prompts name the bound keys ("Space / Esc  Skip", "Q  Skip cutscene"), none names a pad button, and Q skips; D checks the pad prompt says Y |
+| H | level 1 plays Lvl1_Close_cine_00, 01, 02 back to back where it plays its opening (`eatlead_cutscenes.debug_play_instead`), START and Y once in the first | the first skips with Y, the other two by themselves (chain), no second Y and no prompt after it, the chain ends when the player has control |
+| Q | Lvl1_mid1_Cine_00, 01 and the QTE 02 back to back, Y once, then START, Y, B and START twice in the QTE | 01 skips by the chain, 02 is classified a QTE and ends the chain, nothing skips it and no prompt shows in it |
+| U | `auto_skip_cutscenes=true`, new game into level 1 | the opening skips with no input and no prompt, the chain ends at the tutorial popup, which still shows |
+| V | auto-skip on, the QTE played as the opening | not skipped, no prompt |
+| G | VO_levelIntro with its skip byte off (a cinematic the game's own skip cannot run in) as the opening, START, Y, B, START twice | not taken for a cutscene, no prompt, nothing skips it |
 
 ```
 port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P T G

@@ -225,6 +225,10 @@ REX_MIDASM_HOOK(EatleadStateFileOpen, (u32 path_addr)) {
     path.push_back(p[i]);
   }
   path = Lower(path);
+  if (const size_t cin = path.find("cinematics\\"); cin != std::string::npos) {
+    Log("cinematic file " + path.substr(cin));
+    return;
+  }
   const size_t maps = path.find("maps\\");
   if (maps == std::string::npos || path.size() < 4 || path.compare(path.size() - 4, 4, ".map")) {
     return;

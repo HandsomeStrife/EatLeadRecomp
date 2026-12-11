@@ -99,6 +99,22 @@ your Eat Lead disc. The taskbar button follows from the next start, not straight
 port's own icon, turn off **PC Settings › Display › Game icon from your disc**; the taskbar button
 changes back at the next start there too.
 
+### Skipping cutscenes
+
+- In a cutscene, press **START**, then **Y** (on keyboard and mouse: **Esc**, then **Q**). The game's pause menu opens on
+  START, and a small prompt under it says which button skips.
+- **One skip covers the whole scene.** When several cutscenes play one after another, they are all skipped, up to the
+  moment you can move again.
+- Where the game doesn't open its pause menu on START, the prompt changes to **START  Skip cutscene**: press START again
+  to skip.
+- Fights with button prompts (the boss "press the button" sections) are part of the game: there is no skip prompt in them,
+  and they can't be skipped.
+- To skip every cutscene without pressing anything, turn on **PC Settings › Game › Skip cutscenes automatically**. The
+  intro logos follow **Skip intro movies**, and story movies still skip with A or START.
+
+If a cutscene can't be skipped, or the prompt shows up while you are playing, please report it (section 7) and say which
+level you were in and what was happening.
+
 ## 6. If something goes wrong
 
 The setup explains what's wrong in plain words. Here are the common ones:

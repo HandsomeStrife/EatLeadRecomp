@@ -1,0 +1,18 @@
+# Run V (skips_suite.sh, auto-skip on): a QTE (Lvl1_mid1_Cine_02, played where level 1 plays its
+# opening) is not skipped.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+# The title screen pauses the front end; START there lets the menus run. Each press is repeated
+# until the game shows it took it, so a slow machine only makes the run slower.
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+# New game: A through the menu until the new-game map loads.
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+wait_for eatlead: cutscenes: cinematic 9635A88BAF3F8323 is a QTE 120
+marker V in the QTE
+wait 15
+marker V end
+quit
