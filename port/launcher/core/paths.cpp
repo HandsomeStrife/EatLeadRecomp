@@ -51,7 +51,7 @@ bool CanWriteTo(const fs::path& dir) {
 }
 
 fs::path LauncherPaths::DefaultGameDir() const {
-  // The launcher replaces its install folder's files on every update: the copy lives with the data.
+  // The launcher asks for one data folder for everything a game writes: the copy goes there too.
   if (launcher_data) return config_root / "game";
   if (CanWriteTo(exe_dir)) return exe_dir / "game";
   return local_root / "game";

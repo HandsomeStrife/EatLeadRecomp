@@ -32,6 +32,13 @@ today gets `RECOMPLAUNCHER=1` alone.
   cache), `logs\` and the problem reports' fallback `reports\` all go there, and the wizard's
   suggested game copy is `{data}\game`. It wins over `portable.txt` and over an `eatlead.toml`
   beside the exe, as the guide asks. Problem reports say "Recomp Launcher: yes/no" in system.txt.
+- `RECOMPLAUNCHER` without `RECOMPLAUNCHER_DATA` (what a launcher player gets until we ship a
+  manifest): the folders are chosen as before. The launcher installs the portable zip, which has
+  `portable.txt`, so everything goes into the install folder; the guide allows writing there and
+  the launcher keeps files the game made across updates. Without `portable.txt`, the usual
+  `%APPDATA%`/`%LOCALAPPDATA%`.
+- The variables are read once per run and a data folder is checked once (its write test makes a
+  file), so a passing virus scanner can't refuse it halfway through a session.
 - Nothing is migrated, copied or deleted from `%APPDATA%`/`%LOCALAPPDATA%`. A player who had a
   direct install keeps those folders untouched; the launcher copy starts with its own.
 

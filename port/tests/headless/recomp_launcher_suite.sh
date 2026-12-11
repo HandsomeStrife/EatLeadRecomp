@@ -6,12 +6,14 @@
 # does, with a copy of the build as the program folder (the updater keeps its state beside the exe)
 # and an update feed on disk that a check would read.
 # Needs the Linux Release build, the disc and Xvfb (port/tests/README.md).
-# Usage: recomp_launcher_suite.sh [N L B R M F]. Exit code = failures.
+# Usage: recomp_launcher_suite.sh [N L B P R M F]. Exit code = failures.
 #   N  no variables: our updater checks the feed, data in the usual (XDG) folders
 #   L  RECOMPLAUNCHER=1 and RECOMPLAUNCHER_DATA (with portable.txt next to the exe, which it beats), a
 #      pending update and a failed-boot rollback planted: no prompt, no check, .update untouched,
 #      everything written under the data folder and nothing anywhere else
 #   B  RECOMPLAUNCHER=1 alone (no recomplauncher.json): the usual folders, updater still off
+#   P  the same with portable.txt beside the exe, as the release zip ships it (what the launcher
+#      installs today): portable mode, everything in the program folder, updater off, no .update
 #   R  RECOMPLAUNCHER_DATA relative: refused with exit 78 and a message, nothing written
 #   M  RECOMPLAUNCHER_DATA missing: the same, and the folder isn't made
 #   F  RECOMPLAUNCHER_DATA an existing file: the same
@@ -22,7 +24,7 @@ game_root=${EATLEAD_GAME_ROOT:-$port/../game/disc}
 game_root=$(cd "$game_root" && pwd)
 exe_dir=${EATLEAD_EXE_DIR:-$port/out/build/linux-amd64/Release}
 out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}/recomp-launcher
-runs=${*:-N L B R M F}
+runs=${*:-N L B P R M F}
 fails=0
 pass() { echo "PASS $1: $2"; }
 fail() { echo "FAIL $1: $2"; fails=$((fails + 1)); }
@@ -80,7 +82,8 @@ boot() {
      timeout -s INT -k 30 "$secs" ./eatlead --gpu.driver=null --kernel.headless=true \
      --updater.feed_url="file://$feed/" "--eatlead.autoplay=$script" "$@" > "$dir/stdout.txt" 2>&1
    echo $? > "$dir/exit_code")
-  cat "$dir"/home/cache/EatLeadRecomp/logs/*.log "$dir"/program/recompdata/logs/*.log > "$dir/all.log" 2>/dev/null
+  cat "$dir"/home/cache/EatLeadRecomp/logs/*.log "$dir"/program/recompdata/logs/*.log "$dir"/program/logs/*.log \
+    > "$dir/all.log" 2>/dev/null
 }
 prepare() {  # prepare <run>: the program folder and an empty run folder
   local dir=$out/$1
@@ -156,6 +159,19 @@ for run in $runs; do
       ok B "nothing in the program folder changed" cmp -s "$dir/program-before.txt" "$dir/program-after.txt"
       ok B "logs in the usual cache folder" compgen -G "$dir/home/cache/EatLeadRecomp/logs/*.log" > /dev/null
       check "the save slot in the usual config folder" B has "$TITLE$dir/home/config/EatLeadRecomp/user"
+      ;;
+    P)
+      prepare P
+      install_record "$dir/program"
+      touch "$dir/program/portable.txt"
+      boot P 90 RECOMPLAUNCHER=1
+      check "the title started" P has "$TITLE$dir/program/user"
+      check "our updater is off" P has "updater: off"
+      check "no background check" P lacks "updater: check"
+      ok P "no .update made" test ! -e "$dir/program/.update"
+      ok P "no usual folders made" test ! -e "$dir/home"
+      ok P "logs in the program folder" compgen -G "$dir/program/logs/*.log" > /dev/null
+      ok P "exit code 0" test "$(cat "$dir/exit_code")" = 0
       ;;
     R | M | F)
       prepare $run

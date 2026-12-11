@@ -121,7 +121,7 @@ the launcher's unit tests, `port/launcher/tests/test_save_slots.cpp` and `test_s
 build of `port/launcher`, see its CMakeLists.txt).
 
 ```
-port/tests/headless/recomp_launcher_suite.sh   # all runs, or pass some of: N L B R M F
+port/tests/headless/recomp_launcher_suite.sh   # all runs, or pass some of: N L B P R M F
 ```
 Running under Recomp Launcher (notes/recomp-launcher.md). Like slots_suite.sh it runs an installed copy the way a player's
 does (an `install.toml`, no `--title.game_root`), so the launcher's startup and updater run; each run gets a fresh copy of
@@ -132,6 +132,7 @@ L reads the version from it.
 | N | no variables | our updater runs at startup and its background check reads the feed (`.update/check.toml` written); logs and saves in the usual folders; no Recomp Launcher line |
 | L | `RECOMPLAUNCHER=1`, `RECOMPLAUNCHER_DATA=<program>/recompdata`, `portable.txt` beside the exe, a failed-boot rollback and a cached update planted in `.update` | the title starts (no dialog holds it), "updater: off", no startup updater, rollback or background check; nothing in the program folder changes; no usual folders made; logs, saves and cache in the data folder |
 | B | `RECOMPLAUNCHER=1` alone | the usual folders; updater off; the program folder unchanged |
+| P | `RECOMPLAUNCHER=1` with `portable.txt`, as the release zip ships it | portable mode: saves and logs in the program folder; updater off, no `.update` made, no usual folders |
 | R / M / F | `RECOMPLAUNCHER_DATA` relative / missing / a file | exit code 78 and the reason on stderr; nothing written in the program folder, no usual folders, no data folder made |
 
 ```

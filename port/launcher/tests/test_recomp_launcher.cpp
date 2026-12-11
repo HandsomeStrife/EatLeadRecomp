@@ -25,12 +25,6 @@ RecompLauncherEnv Launcher(std::optional<fs::path> data) {
   return env;
 }
 
-bool SamePaths(const LauncherPaths& a, const LauncherPaths& b) {
-  return a.exe_dir == b.exe_dir && a.portable == b.portable && a.recomp_launcher == b.recomp_launcher &&
-         a.launcher_data == b.launcher_data && a.data_error == b.data_error && a.config_root == b.config_root &&
-         a.local_root == b.local_root;
-}
-
 /** Counts every fetch and download: the updater under the launcher must make none. */
 class CountingTransport final : public Transport {
  public:

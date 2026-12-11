@@ -81,7 +81,12 @@ void ShowDataFolderRefusal(const std::string& error, bool headless) {
 
 LauncherPaths CurrentPaths() {
   const fs::path exe_dir = rex::platform::GetExecutableFolder();
-  LauncherPaths paths = ResolvePaths(exe_dir);
+  // The launcher's variables are read once, and a data folder is checked once per run: its check
+  // writes a test file, and a moment's refusal (a virus scanner) mid-run mustn't empty the paths.
+  static const RecompLauncherEnv launcher = RecompLauncherEnv::FromProcess();
+  static const bool has_data = launcher.data && !launcher.data->empty();
+  static const LauncherPaths with_data = has_data ? ResolvePaths(exe_dir, launcher) : LauncherPaths{};
+  LauncherPaths paths = has_data ? with_data : ResolvePaths(exe_dir, launcher);
   // Main refuses to start; nothing may fall back to the exe folder meanwhile.
   if (!paths.data_error.empty()) return paths;
   std::error_code ec;
