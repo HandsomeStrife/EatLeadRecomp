@@ -562,7 +562,9 @@ script, whose letterbox comment reads "unless in boss melee"); one runs a melee 
 - Looked at and **not** QTEs: `Cin_Lvl6_Mid_04_B/C/D` (`Dyn_altos_press_button` is Altos's own animation; the UI is his boss
   card `DG_Altos_Cin_Intro`), `LVL8_WallyMelee` (a UI border and text, no input script; skipped normally headless),
   `Lvl4_End_0x` ("hits" are sounds).
-- Unlisted QTEs are still caught by the `DG_BossMelee` dialog once their first prompt shows.
+- The `DG_BossMelee` dialog only protects an unlisted QTE from a manual skip pressed after its first prompt shows. A
+  chained or automatic skip fires about 0.1 s in, long before that, so for chains and auto-skip the list above is the
+  only protection (review: notes/review-skip-chain.md, finding 1). The list matches all 183 cinematics on the disc.
 
 ### Background dialogue (item 5)
 `VO_*` cinematics (`VO_Wally_Taunt_01`..`03`, `VO_WallySpice_*`, `VO_Sniper_Briefing`, `VO_Objectives`, `VO_levelIntro`,
