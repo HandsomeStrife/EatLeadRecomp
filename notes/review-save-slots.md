@@ -124,3 +124,81 @@ meanwhile"), the program closes with only a log line. That needs a message, but 
 ## Not covered
 The chapter table order beyond level 1 (the author flags it as inferred). Drawing and input of the picker on Linux:
 headless can't drive it, and its logic is unit-tested.
+
+# Re-review after the fixes (f7318a5), 2026-12-11
+
+## Verdict: merge
+Findings 1, 3, 4 and 5 are fixed, each with tests that fail when the fix is undone. Every real save on this machine
+passes the new rule, and garbage doesn't. No new data-loss path. Finding 2 (keeping a copy from before the damage, and
+telling the player) waits on Dan; PLAYTEST.md now states the three-change limit plainly. One check remains for Dan's PC
+before release (R1).
+
+## What I ran
+- Fresh launcher test build: **214 tests, 0 failures**. `run_unit_tests.sh`: all pass. Fresh Release game build;
+  `slots_suite.sh`: **34/34**. Run K's log reads "save backed up", then "backup 1 is already this save".
+- **The rule against real saves.** I searched the whole server for every `Save*.sav` and `Profile1`: 132 saves (69
+  distinct) and 134 profiles, the same 132 the author counted. Run through the compiled `LooksLikeGameSave`: **132
+  accepted, 0 rejected**. Every profile is 4100 bytes. Every save starts `00 01 BD 17`. Map ids: 81 are level 1
+  (`342BE9DB...`) and 51 are 0. The disc has exactly ten maps (`Maps\*.map`): the eight levels, the intro and the front
+  end. So "a known level or 0" accepts every map a checkpoint can name. The level *order* doesn't matter to this rule,
+  only to the chapter shown in the picker.
+- **The rule against garbage** (probe with a real save of each kind as the base): all zeros, all 0xBE, a broken header,
+  one bit flipped in the map id, the front-end map id, a 0-byte or 4099-byte profile → **Damaged** (not backed up). A
+  real new-game save and a real level 1 save → **Rotated**.
+- **Rotation into a gap**, every combination of backups 1-3 present before a start (the new save tagged 99, the old ones
+  10/20/30):
+
+| Before | After (1, 2, 3) |
+|-|-|
+| none | 99, -, - |
+| 1 | 99, 10, - |
+| 2 | 99, 20, - |
+| 1 2 | 99, 10, 20 |
+| 3 | 99, -, 30 |
+| 1 3 | 99, 10, 30 |
+| 2 3 | 99, 20, 30 |
+| 1 2 3 | 99, 10, 20 (30 dropped, the only case that drops one) |
+
+  No backup 4 in any case. The gap from finding 3 (killed between renames) now loses nothing.
+- **Mutations of the new guards: all caught.**
+
+| # | Mutation | Caught by |
+|-|-|-|
+| N1 | header not checked | 6 failures |
+| N2 | map-0 saves rejected (the guard worse than the hole) | 2 |
+| N3 | any map id accepted | 5 |
+| N4 | profile size not checked | 8 |
+| N5 | the old rotation (gap ignored) | 3 tests |
+| N6 | nothing dropped when 1-3 are all full | 1 |
+| N7 | `Taken()` keeps the choice | 3 |
+| N8 | `Taken()` doesn't say "in use" | 1 |
+
+## Checks of the other fixes
+- **Rollback wording (finding 4):** `slots.rollback_note` exists in all five languages. Each says the older version
+  has no slots, will play the first slot rather than this one, and keeps the others. The terms match the picker's own
+  strings (emplacement, Speicherplatz, slot di salvataggio, ranura). It shows only when the slot is above 1, both in the
+  in-game rollback question (in the player's language) and in the start-up rollback offer (English, like the rest of
+  that dialog). Dev mode (`--app.user_root`) reports slot 0, so no note.
+- **"Taken meanwhile" (finding 5):** the picker now comes back instead of the program closing. The loop only goes round
+  again after the player chooses again, so it can't spin. A scripted `debug_pick` run stops on the second pass instead
+  of looping. Picking the same slot retries the lock; picking another slot goes down the restart path with that slot.
+  `slot` is only used after a successful `TryLock`, so it can't play a slot it didn't lock. `Taken()` only says "in use"
+  if the slot still is. A brief hold by another copy's picker just frees it. Not driven at game level: the window is a
+  race between `Play()`'s check and the lock, which headless can't produce. The logic is unit-tested (N7, N8).
+- **"In use" message:** now names Task Manager in all five languages.
+
+## Remaining (not blocking)
+- **R1, check on Windows before release:** the header `00 01 BD 17` has only been seen in new-game and level 1 saves.
+  It isn't a length field (save data runs to offset 294743), so it's most likely a format version, constant for every
+  level. If a later level's saves differed, the result would be no *new* backups while in that level. Existing backups
+  are kept, nothing is lost, and the only sign is the log line "NOT backed up, it looks damaged". Check: Dan's real save
+  (from wherever he got to) and one save from level 2 or later should log "save backed up". Optional hardening if
+  wanted: require the header only when the map id is 0, where it's the only thing telling a real save from zeros.
+- **R2, info:** a right-size file whose header block was written but whose map id and the rest are zeros passes as a
+  map-0 save. A power cut that kept only the first block could do that. It costs at most one generation, and a repeat
+  start gives "Same". Acceptable.
+- **R3, nit:** the rollback note says "the first save slot". The picker calls it "Save 1", or the player's own name for
+  it. Naming it would be clearer.
+- **Finding 2** is still open, pending Dan.
+
+The Windows list above still applies, plus R1.
