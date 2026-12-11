@@ -8,6 +8,20 @@
 
 namespace eatlead::launcher {
 
+size_t CharEnd(const std::string& text, size_t at) {
+  if (at >= text.size()) return text.size();
+  size_t end = at + 1;
+  while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) ++end;
+  return end;
+}
+
+size_t CharStartBefore(const std::string& text, size_t at) {
+  if (at == 0) return 0;
+  size_t start = at - 1;
+  while (start > 0 && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) --start;
+  return start;
+}
+
 SlotPicker::SlotPicker(SlotLayout layout, int current, SlotMetadata metadata, TrashFunction trash)
     : layout_(std::move(layout)), metadata_(std::move(metadata)), trash_(std::move(trash)) {
   Refresh();
@@ -67,18 +81,18 @@ void SlotPicker::Handle(PickerInput input) {
         case PickerInput::kUp: PadLetter(1); break;
         case PickerInput::kDown: PadLetter(-1); break;
         case PickerInput::kLeft:
-          rename_cursor_ = RenameCursor() > 0 ? RenameCursor() - 1 : 0;
+          rename_cursor_ = CharStartBefore(rename_text_, RenameCursor());
           break;
         case PickerInput::kRight:
           // One past the end is where a new letter goes.
-          if (RenameCursor() < rename_text_.size()) rename_cursor_ = RenameCursor() + 1;
+          if (RenameCursor() < rename_text_.size()) rename_cursor_ = CharEnd(rename_text_, RenameCursor());
           break;
         case PickerInput::kErase:
           if (RenameCursor() < rename_text_.size()) {
-            rename_text_.erase(RenameCursor(), 1);
+            rename_text_.erase(RenameCursor(), CharEnd(rename_text_, RenameCursor()) - RenameCursor());
           } else if (!rename_text_.empty()) {
-            rename_text_.pop_back();
-            rename_cursor_ = rename_text_.size();
+            rename_cursor_ = CharStartBefore(rename_text_, rename_text_.size());
+            rename_text_.erase(rename_cursor_);
           }
           break;
         case PickerInput::kAccept: CommitRename(); break;
@@ -149,11 +163,12 @@ void SlotPicker::PadLetter(int step) {
     rename_cursor_ = at;
     return;
   }
-  const size_t found = kPadLetters.find(rename_text_[at]);
+  const size_t end = CharEnd(rename_text_, at);
+  const size_t found = end == at + 1 ? kPadLetters.find(rename_text_[at]) : std::string_view::npos;
   const size_t count = kPadLetters.size();
-  // A letter the pad doesn't have (typed on a keyboard) starts the cycle again.
+  // A letter the pad doesn't have (typed on a keyboard, é say) starts the cycle again, as a whole.
   const size_t index = found == std::string_view::npos ? 0 : (found + count + (step > 0 ? 1 : count - 1)) % count;
-  rename_text_[at] = kPadLetters[index];
+  rename_text_.replace(at, end - at, 1, kPadLetters[index]);
 }
 
 bool SlotPicker::SaveMetadata() {
@@ -252,6 +267,34 @@ int Direction(uint16_t buttons, int16_t lx, int16_t ly) {
 std::vector<PickerInput> PickerPad::Update(PickerScreen screen, uint16_t presses, uint16_t held, int16_t lx,
                                            int16_t ly, double now_s) {
   std::vector<PickerInput> inputs;
+  constexpr PickerInput kDirections[] = {PickerInput::kUp, PickerInput::kDown, PickerInput::kLeft, PickerInput::kRight};
+  const int pressed = Direction(presses, 0, 0);
+  const int direction = Direction(held, lx, ly);
+  if (screen != screen_) {
+    // A direction still held from the last screen (scrolling the list when X opened the delete
+    // question) must not repeat into this one and flip its answer: it waits to be let go.
+    screen_ = screen;
+    held_direction_ = direction;
+    repeat_blocked_ = direction >= 0;
+  }
+  // Directions before buttons: a tap and X in one poll move, then ask, never answer the question.
+  if (pressed >= 0) {
+    // A D-pad tap, even one already released.
+    inputs.push_back(kDirections[pressed]);
+    held_direction_ = pressed;
+    repeat_blocked_ = false;
+    next_repeat_ = now_s + kRepeatDelay;
+  } else if (direction != held_direction_) {
+    held_direction_ = direction;
+    repeat_blocked_ = false;
+    if (direction >= 0) {
+      inputs.push_back(kDirections[direction]);
+      next_repeat_ = now_s + kRepeatDelay;
+    }
+  } else if (direction >= 0 && !repeat_blocked_ && now_s >= next_repeat_) {
+    inputs.push_back(kDirections[direction]);
+    next_repeat_ = now_s + kRepeatInterval;
+  }
   const bool list = screen == PickerScreen::kList;
   if (presses & kA) inputs.push_back(PickerInput::kAccept);
   if (presses & kB) inputs.push_back(PickerInput::kBack);
@@ -261,25 +304,6 @@ std::vector<PickerInput> PickerPad::Update(PickerScreen screen, uint16_t presses
   }
   if ((presses & kY) && list) inputs.push_back(PickerInput::kRename);
   if (presses & kBack) inputs.push_back(list ? PickerInput::kQuit : PickerInput::kBack);
-
-  constexpr PickerInput kDirections[] = {PickerInput::kUp, PickerInput::kDown, PickerInput::kLeft, PickerInput::kRight};
-  const int pressed = Direction(presses, 0, 0);
-  const int direction = Direction(held, lx, ly);
-  if (pressed >= 0) {
-    // A D-pad tap, even one already released.
-    inputs.push_back(kDirections[pressed]);
-    held_direction_ = pressed;
-    next_repeat_ = now_s + kRepeatDelay;
-  } else if (direction != held_direction_) {
-    held_direction_ = direction;
-    if (direction >= 0) {
-      inputs.push_back(kDirections[direction]);
-      next_repeat_ = now_s + kRepeatDelay;
-    }
-  } else if (direction >= 0 && now_s >= next_repeat_) {
-    inputs.push_back(kDirections[direction]);
-    next_repeat_ = now_s + kRepeatInterval;
-  }
   return inputs;
 }
 

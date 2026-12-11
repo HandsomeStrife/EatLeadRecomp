@@ -53,7 +53,7 @@ std::optional<std::chrono::system_clock::time_point> ModifiedTime(const fs::path
   std::error_code ec;
   const fs::file_time_type time = fs::last_write_time(file, ec);
   if (ec) return std::nullopt;
-  return std::chrono::time_point_cast<std::chrono::system_clock::duration>(fs::file_time_type::clock::to_sys(time));
+  return std::chrono::time_point_cast<std::chrono::system_clock::duration>(std::chrono::clock_cast<std::chrono::system_clock>(time));
 }
 
 bool IsSaveFile(const std::string& name) { return name.starts_with("Save") && name.ends_with(".sav"); }
@@ -199,10 +199,25 @@ bool SlotExists(const SlotLayout& layout, int slot) {
 
 std::string CleanSlotName(std::string_view name) {
   std::string out;
-  for (char c : name) {
-    const auto byte = static_cast<unsigned char>(c);
-    if (byte < 0x20 || byte == 0x7F) continue;
-    out.push_back(c);
+  for (size_t i = 0; i < name.size();) {
+    const auto byte = static_cast<unsigned char>(name[i]);
+    // Whole UTF-8 characters only: a broken one would make slots.toml unreadable.
+    const size_t length = byte < 0x80 ? 1 : byte >= 0xC2 && byte <= 0xDF ? 2 : byte >= 0xE0 && byte <= 0xEF ? 3
+                          : byte >= 0xF0 && byte <= 0xF4 ? 4 : 0;
+    bool whole = length > 0 && i + length <= name.size();
+    for (size_t k = 1; whole && k < length; ++k) whole = (static_cast<unsigned char>(name[i + k]) & 0xC0) == 0x80;
+    if (whole && length > 2) {
+      // No overlong forms, surrogates or values past U+10FFFF: a strict TOML reader refuses them.
+      const auto next = static_cast<unsigned char>(name[i + 1]);
+      whole = !(byte == 0xE0 && next < 0xA0) && !(byte == 0xED && next > 0x9F) && !(byte == 0xF0 && next < 0x90) &&
+              !(byte == 0xF4 && next > 0x8F);
+    }
+    if (!whole) {
+      ++i;
+      continue;
+    }
+    if (length > 1 || (byte >= 0x20 && byte != 0x7F)) out.append(name.substr(i, length));
+    i += length;
   }
   const size_t first = out.find_first_not_of(' ');
   if (first == std::string::npos) return {};

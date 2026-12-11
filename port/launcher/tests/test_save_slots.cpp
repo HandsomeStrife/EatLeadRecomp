@@ -91,6 +91,14 @@ TEST(slots_clean_names) {
   // Cut on a character boundary: 31 x then a two-byte é must not leave half of it.
   const std::string name = CleanSlotName(std::string(31, 'x') + "\xC3\xA9" + "y");
   CHECK(name == std::string(31, 'x'));
+  // Broken UTF-8 (half a character) is dropped, so slots.toml always stays readable.
+  CHECK(CleanSlotName("ab\xC3") == "ab");
+  CHECK(CleanSlotName("a\xA9" "b\xC3\xA9") == "ab\xC3\xA9");
+  // Overlong, surrogate and past-U+10FFFF forms go; the real characters either side of them stay.
+  CHECK(CleanSlotName("a\xE0\x80\xAF" "b") == "ab");
+  CHECK(CleanSlotName("a\xED\xA0\x80" "b") == "ab");
+  CHECK(CleanSlotName("a\xF4\x90\x80\x80" "b") == "ab");
+  CHECK(CleanSlotName("\xE2\x82\xAC\xED\x9F\xBF\xF0\x9F\x8E\xAE") == "\xE2\x82\xAC\xED\x9F\xBF\xF0\x9F\x8E\xAE");
 }
 
 TEST(slots_metadata_round_trip_and_damage) {

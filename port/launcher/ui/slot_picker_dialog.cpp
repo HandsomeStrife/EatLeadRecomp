@@ -74,7 +74,15 @@ void SlotPickerDialog::OnInputEvent(rex::InputEvent& event) {
 
 void SlotPickerDialog::PadInput(const std::vector<PickerInput>& inputs) {
   std::lock_guard lock(mutex_);
-  for (PickerInput input : inputs) picker_.Handle(input);
+  for (PickerInput input : inputs) {
+    const bool editing = picker_.Screen() == PickerScreen::kRename;
+    const std::string before = picker_.RenameText();
+    picker_.Handle(input);
+    // ImGui keeps its own copy of an active text field: it takes the pad's edit in DrawRename, so
+    // typing afterwards can't put the old text back.
+    if (editing && picker_.Screen() == PickerScreen::kRename && picker_.RenameText() != before) sync_name_ = true;
+  }
+  scroll_to_cursor_ = true;
 }
 
 PickerScreen SlotPickerDialog::Screen() {
@@ -252,7 +260,19 @@ void SlotPickerDialog::DrawRename() {
   text.copy(buffer, std::min(text.size(), kMaxSlotNameBytes));
   if (std::exchange(focus_name_, false)) ImGui::SetKeyboardFocusHere();
   ImGui::SetNextItemWidth(-1);
-  ImGui::InputText("##name", buffer, sizeof(buffer));
+  // Called only while the field is active: replaces its text with the pad's edit, cursor at the
+  // end and nothing selected, so the next key types after it.
+  const auto sync = [](ImGuiInputTextCallbackData* data) {
+    auto* dialog = static_cast<SlotPickerDialog*>(data->UserData);
+    if (!std::exchange(dialog->sync_name_, false)) return 0;
+    const std::string& text = dialog->picker_.RenameText();
+    data->DeleteChars(0, data->BufTextLen);
+    data->InsertChars(0, text.data(), text.data() + std::min(text.size(), kMaxSlotNameBytes));
+    data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
+    return 0;
+  };
+  ImGui::InputText("##name", buffer, sizeof(buffer), ImGuiInputTextFlags_CallbackAlways, sync, this);
+  sync_name_ = false;  // an inactive field already drew from buffer
   if (ImGui::IsItemEdited()) {
     picker_.RenameText() = buffer;
     picker_.TypedRename();
@@ -260,8 +280,9 @@ void SlotPickerDialog::DrawRename() {
   // Where the controller's letter cursor is: the letter in brackets, or [_] for a new one.
   const std::string& now = picker_.RenameText();
   const size_t at = picker_.RenameCursor();
-  const std::string pad_view = now.substr(0, at) + "[" + (at < now.size() ? now.substr(at, 1) : "_") + "]" +
-                               (at < now.size() ? now.substr(at + 1) : "");
+  const size_t end = CharEnd(now, at);
+  const std::string pad_view =
+      now.substr(0, at) + "[" + (at < now.size() ? now.substr(at, end - at) : "_") + "]" + now.substr(end);
   ImGui::TextDisabled("%s", pad_view.c_str());
   ImGui::Spacing();
   Wrapped(T("slots.rename_hint"));

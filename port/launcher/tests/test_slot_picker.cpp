@@ -206,3 +206,48 @@ TEST(picker_pad_buttons_and_repeat) {
   CHECK(stick.Update(PickerScreen::kList, 0, 0, 0, 0, 3.3).empty());
   CHECK(stick.Update(PickerScreen::kList, 0, 0, -30000, 0, 3.4) == std::vector<PickerInput>{PickerInput::kLeft});
 }
+
+TEST(picker_pad_never_carries_a_direction_into_the_question) {
+  using P = PickerPad;
+  PickerPad pad;
+  // Scrolling down the list, X pressed while down is still held.
+  CHECK(pad.Update(PickerScreen::kList, P::kDown, P::kDown, 0, 0, 0.0).size() == 1);
+  auto inputs = pad.Update(PickerScreen::kList, P::kX, P::kDown | P::kX, 0, 0, 0.1);
+  CHECK(inputs == std::vector<PickerInput>{PickerInput::kDelete});
+  // Now on the question, down still held: no repeat flips it to Yes, however long.
+  for (double t = 0.2; t < 3.0; t += 0.1) CHECK(pad.Update(PickerScreen::kConfirmDelete, 0, P::kDown, 0, 0, t).empty());
+  // Let go, then a new press does move.
+  CHECK(pad.Update(PickerScreen::kConfirmDelete, 0, 0, 0, 0, 3.1).empty());
+  CHECK(pad.Update(PickerScreen::kConfirmDelete, 0, 0, 30000, 0, 3.2) == std::vector<PickerInput>{PickerInput::kRight});
+  // A tap and X in one poll: the tap moves in the list first, X then asks.
+  PickerPad both;
+  inputs = both.Update(PickerScreen::kList, P::kDown | P::kX, 0, 0, 0, 0.0);
+  CHECK((inputs == std::vector<PickerInput>{PickerInput::kDown, PickerInput::kDelete}));
+}
+
+TEST(picker_pad_rename_keeps_whole_characters) {
+  Fixture f("picker_rename_utf8", 1);
+  SlotPicker picker = f.Picker(1);
+  picker.Handle(PickerInput::kRename);
+  picker.RenameText() = "Caf\xC3\xA9";  // Café, typed
+  picker.TypedRename();
+  picker.Handle(PickerInput::kLeft);  // onto the é, not half of it
+  CHECK(picker.RenameCursor() == 3);
+  picker.Handle(PickerInput::kUp);    // the é becomes a pad letter, whole
+  CHECK(picker.RenameText() == "Caf ");
+  picker.RenameText() = "Caf\xC3\xA9";
+  picker.TypedRename();
+  picker.Handle(PickerInput::kErase);  // removes the é, not one byte of it
+  CHECK(picker.RenameText() == "Caf");
+  picker.RenameText() = "Caf\xC3\xA9!";
+  picker.TypedRename();
+  picker.Handle(PickerInput::kLeft);
+  picker.Handle(PickerInput::kLeft);   // onto the é, mid-name
+  picker.Handle(PickerInput::kErase);  // the whole é goes, the ! stays
+  CHECK(picker.RenameText() == "Caf!");
+  picker.RenameText() = "\xC3\xA9t\xC3\xA9";
+  picker.TypedRename();
+  picker.Handle(PickerInput::kAccept);
+  CHECK(picker.Slots()[0].name == "\xC3\xA9t\xC3\xA9");
+  CHECK(SlotMetadata::Load(f.layout.MetadataFile()).names.at(1) == "\xC3\xA9t\xC3\xA9");
+}

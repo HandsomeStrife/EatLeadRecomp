@@ -144,8 +144,10 @@ Design B, built. Where it differs from the plan above, and why:
   one, sets `EATLEAD_SAVE_SLOT` and restarts itself (the updater's restart, same arguments). Picking the slot already set
   carries on with no restart, which is the usual case: the picker opens on the slot played last.
 - **"This session" is the environment variable**, not a field in `slots.toml`. The launcher sets `EATLEAD_SAVE_SLOT` for
-  the slot it plays; every restart of the program (an update, PC Settings' restart, a rollback) inherits it and keeps that
-  slot without asking. A start from the desktop doesn't have it. No state to go stale after a crash.
+  the slot it plays; restarts of the program while it runs (PC Settings' restart, an update or rollback from a copy that
+  already settled its slot) inherit it and keep that slot without asking. A start from the desktop doesn't have it. The
+  update offered at start-up comes before the picker, so its restart is like a desktop start: a player with several slots
+  sees the picker then, for the first time that run. No state to go stale after a crash.
 - **When the picker shows:** PC Settings → Game → *Switch save* (a one-shot, `save_slots.choose_on_next_start`, shown as a
   Restart row so the banner offers "Restart now", with the checkpoint warning in a level), or more than one slot exists, or
   the slot is in use by another copy. Not straight after a restart, unless *Switch save* asked for it. A player with one slot
@@ -180,6 +182,8 @@ picker's logic and pad mapping), `ui/slot_picker_dialog.*` (drawing, keyboard, m
 `SettleSaveSlot`, `RunSlotPicker`). Tests: `port/launcher/tests/test_save_slots.cpp`, `test_slot_picker.cpp`, the
 *Switch save* row and the strings in `port/tests/settings_menu_logic_test.cpp`, and `port/tests/headless/slots_suite.sh`.
 
-Not checked yet: Windows (the Recycle Bin, `SetEnvironmentVariableW` across `CreateProcessW`, the picker with a real pad,
+Not checked yet: Windows (the Recycle Bin, and whether `FOF_WANTNUKEWARNING`'s "delete for good?" question really shows
+with `FOF_NOCONFIRMATION`, and in front of a fullscreen game window: the delete runs on the UI thread, so the picker waits
+for the answer, and nothing is deleted without one; `SetEnvironmentVariableW` across `CreateProcessW`, the picker with a real pad,
 keyboard and mouse at the SDK's idle frame rate). Linux headless runs can't show the picker's drawing or its keyboard,
 mouse and pad input at all.

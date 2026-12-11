@@ -24,6 +24,11 @@ enum class PickerScreen { kList, kRename, kConfirmDelete };
 /** What the picker tells the player after an action; the dialog has the text. */
 enum class PickerMessage { kNone, kInUse, kCreateFailed, kTooMany, kDeleteFailed, kRenameFailed, kDeleted };
 
+/** The end of the UTF-8 character starting at at: the pad edits whole characters, never bytes. */
+size_t CharEnd(const std::string& text, size_t at);
+/** The start of the UTF-8 character before at. */
+size_t CharStartBefore(const std::string& text, size_t at);
+
 struct PickerSlot {
   int number = 1;
   std::string name;  ///< The player's name for it, empty for the default ("Save 2").
@@ -123,6 +128,8 @@ class PickerPad {
  private:
   int held_direction_ = -1;
   double next_repeat_ = 0.0;
+  bool repeat_blocked_ = false;
+  PickerScreen screen_ = PickerScreen::kList;
 };
 
 }  // namespace eatlead::launcher

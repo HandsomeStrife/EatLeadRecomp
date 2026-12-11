@@ -463,6 +463,7 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker) {
   for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) (void)input.TakePadPresses(user);
   PickerPad pad;
   const auto started = std::chrono::steady_clock::now();
+  auto refreshed = started;
   if (const std::string debug = GetSaveSlotSettings().debug_pick.Get(); !debug.empty()) {
     auto lock = dialog.Lock();
     if (debug == "new") {
@@ -485,6 +486,12 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker) {
       if (picker.Chosen() || picker.QuitRequested()) break;
     }
     if (!app.RunFrame()) return std::nullopt;
+    // Every couple of seconds: a copy of the game that closed meanwhile frees its slot's buttons.
+    if (std::chrono::steady_clock::now() - refreshed >= std::chrono::seconds(2)) {
+      refreshed = std::chrono::steady_clock::now();
+      auto lock = dialog.Lock();
+      if (picker.Screen() == PickerScreen::kList) picker.Refresh();
+    }
     uint16_t presses = 0;
     uint16_t held = 0;
     int16_t lx = 0;
@@ -563,7 +570,8 @@ bool SettleSaveSlot(rex::app::TitleApp& app, const rex::CLIArgList& args, SlotLo
       if (!RestartWithSameArgs(args)) REXLOG_ERROR("launcher: slots: couldn't restart into slot {}", slot);
       return false;
     }
-    if (!lock.TryLock(layout, slot)) {
+    // A short wait: another copy's picker checking which slots are in use holds each lock briefly.
+    if (!lock.TryLock(layout, slot, std::chrono::seconds(1))) {
       REXLOG_WARN("launcher: slots: slot {} was taken by another copy meanwhile", slot);
       return false;
     }

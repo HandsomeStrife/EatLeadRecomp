@@ -49,6 +49,7 @@ class SlotPickerDialog final : public LatchedDialog {
   std::mutex keys_mutex_;  // input thread -> Draw
   std::vector<PickerInput> keys_;
   bool escape_released_ = false;
+  bool sync_name_ = false;  // the pad changed the name: the active text field takes it
 };
 
 /** The game's language for the launcher: kernel.user_language, or the system's when that is 0. */
