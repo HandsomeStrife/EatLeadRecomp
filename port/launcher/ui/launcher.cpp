@@ -524,7 +524,7 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker, bo
 bool RunDamageNotice(rex::app::TitleApp& app, const fs::path& slot_root, const fs::path& copy) {
   REXLOG_WARN("launcher: slots: damaged-save notice shown, the copy is in {}", PathToUtf8(copy));
   const auto dismiss = [&] {
-    if (auto seen = DismissDamageNotice(slot_root, copy); !seen) {
+    if (auto seen = DismissDamageNotice(slot_root); !seen) {
       REXLOG_WARN("launcher: slots: couldn't remember the notice was seen: {}", seen.error());
     }
     REXLOG_INFO("launcher: slots: damaged-save notice dismissed");

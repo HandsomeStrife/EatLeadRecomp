@@ -47,10 +47,15 @@ bool OpenFolder(const std::filesystem::path& folder) {
       ShellExecuteW(nullptr, L"explore", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
   return result > 32;
 #else
+  // Not waited for: without a file manager xdg-open may never return, and the caller is a screen's
+  // frame loop. A shell starts it in the background and exits at once (the path is its $1, never
+  // part of the command), so there is nothing left to reap.
   const std::string path = folder.string();
-  char* argv[] = {const_cast<char*>("xdg-open"), const_cast<char*>(path.c_str()), nullptr};
+  char* argv[] = {const_cast<char*>("sh"), const_cast<char*>("-c"),
+                  const_cast<char*>("xdg-open \"$1\" </dev/null >/dev/null 2>&1 &"), const_cast<char*>("sh"),
+                  const_cast<char*>(path.c_str()), nullptr};
   pid_t pid = 0;
-  if (posix_spawnp(&pid, "xdg-open", nullptr, nullptr, argv, environ) != 0) return false;
+  if (posix_spawnp(&pid, "sh", nullptr, nullptr, argv, environ) != 0) return false;
   int status = 0;
   waitpid(pid, &status, 0);
   return WIFEXITED(status) && WEXITSTATUS(status) == 0;

@@ -512,7 +512,7 @@ TEST(slots_damage_keeps_the_last_good_save_out_of_the_rotation) {
   // The player is told until they dismiss it, then not again for that copy.
   CHECK(DamageNoticeDue(root) == kept.folder);
   CHECK(DamageNoticeDue(root) == kept.folder);
-  CHECK(DismissDamageNotice(root, kept.folder).has_value());
+  CHECK(DismissDamageNotice(root).has_value());
   CHECK(!DamageNoticeDue(root));
 
   // Still damaged at the next starts (or wrongly thought so): no second copy, no notice again.
@@ -572,7 +572,7 @@ TEST(slots_damage_copy_is_only_ever_a_good_save) {
   CHECK(test::ReadBytes(backups / "2" / in_copy) == FakeSave(kLevel4, 2));
 
   // A copy cut short by a crash is cleared next time, and is never offered to the player.
-  CHECK(DismissDamageNotice(root, kept.folder).has_value());
+  CHECK(DismissDamageNotice(root).has_value());
   test::WriteBytes(BeforeDamageFolder(root) / "20991231-235959.partial" / "x.bin", test::Pattern(5, 1));
   CHECK(!DamageNoticeDue(root));
   fs::remove_all(backups / "2");
@@ -585,6 +585,78 @@ TEST(slots_damage_copy_is_only_ever_a_good_save) {
   // A notice-seen file naming something else doesn't hide the newest copy.
   test::WriteBytes(BeforeDamageFolder(root) / "notice-seen.txt", std::vector<uint8_t>{'x', '\n'});
   CHECK(DamageNoticeDue(root) == next.folder);
+}
+
+TEST(slots_damage_notice_lists_every_copy_seen) {
+  const SlotLayout layout = LayoutIn("slots_damage_notice");
+  const fs::path root = layout.Root(1);
+  const fs::path kept = BeforeDamageFolder(root);
+  const auto make = [&](const char* name) { test::WriteBytes(kept / name / "x.bin", test::Pattern(4, 1)); };
+  CHECK(IsKeptCopyName("20261211-143000"));
+  CHECK(IsKeptCopyName("20261211-143000-2"));
+  CHECK(!IsKeptCopyName("20261211-143000.partial"));
+  CHECK(!IsKeptCopyName("my old saves"));
+  CHECK(!IsKeptCopyName("20261211-1430"));
+  CHECK(!IsKeptCopyName("20261211-143000-"));
+  CHECK(!IsKeptCopyName("2026121a-143000"));
+
+  // Two damage events, each dismissed. The player then removes the newer copy: the save is fine,
+  // and the older copy, already seen, mustn't bring the notice back.
+  make("20261201-100000");
+  CHECK(DamageNoticeDue(root) == kept / "20261201-100000");
+  CHECK(DismissDamageNotice(root).has_value());
+  make("20261205-100000");
+  CHECK(DamageNoticeDue(root) == kept / "20261205-100000");
+  CHECK(DismissDamageNotice(root).has_value());
+  CHECK(!DamageNoticeDue(root));
+  fs::remove_all(kept / "20261205-100000");
+  CHECK(!DamageNoticeDue(root));
+
+  // A folder the player made there is no damage, and doesn't hide a real copy that sorts before it.
+  make("my old saves");
+  make("zzz");
+  CHECK(!DamageNoticeDue(root));
+  make("20261207-100000");
+  CHECK(DamageNoticeDue(root) == kept / "20261207-100000");
+  CHECK(DismissDamageNotice(root).has_value());
+  CHECK(!DamageNoticeDue(root));
+
+  // The clock went back: a new copy sorting before every one seen is still news.
+  make("20250101-090000");
+  CHECK(DamageNoticeDue(root) == kept / "20250101-090000");
+  CHECK(DismissDamageNotice(root).has_value());
+  CHECK(!DamageNoticeDue(root));
+  // Dismissing again doesn't list a copy twice.
+  CHECK(DismissDamageNotice(root).has_value());
+  const std::vector<uint8_t> seen = test::ReadBytes(kept / "notice-seen.txt");
+  const std::string text(seen.begin(), seen.end());
+  CHECK(text == "20261201-100000\n20261205-100000\n20261207-100000\n20250101-090000\n");
+}
+
+TEST(slots_damage_copy_matches_any_kept_copy_and_needs_a_save) {
+  const SlotLayout layout = LayoutIn("slots_damage_match");
+  const fs::path root = layout.Root(1);
+  const fs::path backups = root / "save-backups";
+  const fs::path in_copy = fs::path(kProfileFolder) / "Save1.sav";
+  WriteGameFolder(root, test::Pattern(1000, 9));  // damaged
+  // A backup with a profile and no save isn't a save to keep: backup 2 is.
+  test::WriteBytes(backups / "1" / kProfileFolder / "Profile1", test::Pattern(kProfileFileSize, 1));
+  WriteGameFolder(backups / "2", FakeSave(kLevel1, 2));
+  const KeepResult first = KeepCopyBeforeDamage(root);
+  CHECK(first.outcome == KeepOutcome::kKept);
+  CHECK(test::ReadBytes(first.folder / in_copy) == FakeSave(kLevel1, 2));
+  // A second, different save kept, then the first comes back as backup 1 and goes bad again: it is
+  // already kept, though not as the newest copy.
+  for (const char* n : {"1", "2"}) fs::remove_all(backups / n);  // the rotation's, not the kept copies
+  WriteGameFolder(backups / "1", FakeSave(kLevel4, 3));
+  const KeepResult second = KeepCopyBeforeDamage(root);
+  CHECK(second.outcome == KeepOutcome::kKept);
+  for (const char* n : {"1", "2"}) fs::remove_all(backups / n);  // the rotation's, not the kept copies
+  WriteGameFolder(backups / "1", FakeSave(kLevel1, 2));
+  const KeepResult again = KeepCopyBeforeDamage(root);
+  CHECK(again.outcome == KeepOutcome::kAlreadyKept);
+  CHECK(again.folder == first.folder);
+  CHECK(KeptCopiesIn(root).size() == 2);
 }
 
 TEST(slots_uninstall_game_files_leave_every_slot) {

@@ -625,21 +625,52 @@ KeepResult KeepCopyBeforeDamage(const fs::path& root) {
   return {KeepOutcome::kKept, kept / name, {}};
 }
 
-std::optional<fs::path> DamageNoticeDue(const fs::path& root) {
-  const std::vector<fs::path> copies = KeptCopies(root);
-  if (copies.empty()) return std::nullopt;
-  const fs::path& newest = copies.back();
-  // The player has seen the notice for the newest copy: a save that stays damaged doesn't bring it back.
-  if (auto seen = ReadTextFile(BeforeDamageFolder(root) / kNoticeSeenFile, 4096)) {
-    std::string text = *seen;
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ')) text.pop_back();
-    if (text == PathToUtf8(newest.filename())) return std::nullopt;
-  }
-  return newest;
+bool IsKeptCopyName(std::string_view name) {
+  // yyyymmdd-hhmmss, or with -<n> when that second was taken (Stamp() and KeepCopyBeforeDamage).
+  const auto digits = [&](size_t from, size_t count) {
+    if (name.size() < from + count) return false;
+    for (size_t k = from; k < from + count; ++k) {
+      if (name[k] < '0' || name[k] > '9') return false;
+    }
+    return true;
+  };
+  if (!digits(0, 8) || name.size() < 15 || name[8] != '-' || !digits(9, 6)) return false;
+  if (name.size() == 15) return true;
+  return name[15] == '-' && name.size() > 16 && name.size() <= 20 && digits(16, name.size() - 16);
 }
 
-std::expected<void, std::string> DismissDamageNotice(const fs::path& root, const fs::path& copy) {
-  return WriteFileAtomic(BeforeDamageFolder(root) / kNoticeSeenFile, PathToUtf8(copy.filename()) + "\n");
+std::optional<fs::path> DamageNoticeDue(const fs::path& root) {
+  std::vector<std::string> seen;
+  if (auto text = ReadTextFile(BeforeDamageFolder(root) / kNoticeSeenFile, 1 << 20)) {
+    std::istringstream lines(*text);
+    for (std::string line; std::getline(lines, line);) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+      if (!line.empty()) seen.push_back(line);
+    }
+  }
+  // Every copy the launcher made that the player hasn't been told about, whatever its name sorts
+  // against the others (a clock that went back) and whichever copies they removed since. Folders
+  // the player made there themselves are never a reason to say the save is damaged.
+  std::optional<fs::path> due;
+  for (const fs::path& copy : KeptCopies(root)) {
+    const std::string name = PathToUtf8(copy.filename());
+    if (IsKeptCopyName(name) && std::find(seen.begin(), seen.end(), name) == seen.end()) due = copy;
+  }
+  return due;
+}
+
+std::expected<void, std::string> DismissDamageNotice(const fs::path& root) {
+  // Every kept copy so far: the notice named the newest, in the folder that holds them all.
+  std::string text;
+  if (auto previous = ReadTextFile(BeforeDamageFolder(root) / kNoticeSeenFile, 1 << 20)) {
+    text = *previous;
+    if (!text.empty() && text.back() != '\n') text += '\n';
+  }
+  for (const fs::path& copy : KeptCopies(root)) {
+    const std::string name = PathToUtf8(copy.filename());
+    if (IsKeptCopyName(name) && text.find(name + "\n") == std::string::npos) text += name + "\n";
+  }
+  return WriteFileAtomic(BeforeDamageFolder(root) / kNoticeSeenFile, text);
 }
 
 }  // namespace eatlead::launcher

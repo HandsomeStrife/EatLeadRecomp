@@ -93,7 +93,7 @@ port/tests/headless/slots_suite.sh          # all runs, or pass some of: K N B D
 Save slots (notes/save-slots.md). Unlike the other suites it runs the game the way a player's install does: no
 `--app.user_root`, with `XDG_CONFIG_HOME` / `XDG_CACHE_HOME` pointing at one test player's folders, so the launcher settles
 the slot. The save picker is answered by `--save_slots.debug_pick` (a slot number, or `new`), and the program restarts itself
-into another slot, so the suite runs its own Xvfb (waiting until it answers before the first boot) and waits for the
+into another slot, so the suite runs its own Xvfb (on a free display it picks itself, `-displayfd`, and only once that display answers) and waits for the
 restarted copy too. Needs `EATLEAD_RESUME_SEED` (as
 resume_suite.sh), standing in for the player's existing save. K, N and B build on each other.
 

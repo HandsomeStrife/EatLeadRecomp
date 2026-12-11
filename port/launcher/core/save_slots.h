@@ -224,12 +224,16 @@ struct KeepResult {
  */
 KeepResult KeepCopyBeforeDamage(const fs::path& root);
 
+/** Whether a folder name in before-damage is one KeepCopyBeforeDamage made: yyyymmdd-hhmmss[-n]. */
+bool IsKeptCopyName(std::string_view name);
 /**
- * The newest kept copy, when the player hasn't yet dismissed the notice about it. A save that stays
- * damaged makes no new copy, so the notice shows again only for a new one.
+ * A kept copy the player hasn't been told about (the newest by name, if several), or nothing. Only
+ * folders named like the launcher's copies count, and every one dismissed is listed in
+ * before-damage\notice-seen.txt, so a save that stays damaged (no new copy), a copy the player
+ * removed, or a clock that went back never shows it wrongly or hides it.
  */
 std::optional<fs::path> DamageNoticeDue(const fs::path& root);
-/** Remembers that the player has seen the notice for this copy (before-damage\notice-seen.txt). */
-std::expected<void, std::string> DismissDamageNotice(const fs::path& root, const fs::path& copy);
+/** Adds every kept copy to notice-seen.txt: the player has seen the notice. */
+std::expected<void, std::string> DismissDamageNotice(const fs::path& root);
 
 }  // namespace eatlead::launcher

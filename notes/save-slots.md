@@ -204,10 +204,11 @@ Finding 2 of review-save-slots.md, Dan's option (c): both. When `RotateSaveBacku
     (including a false "damaged", review R1) makes exactly one.
   - No good backup at all (damaged on the first start after the update): nothing to keep, and no notice, since it
     would have nothing to offer.
-- **The notice.** Whenever the newest kept copy hasn't been seen (`before-damage\notice-seen.txt` names the last one
-  dismissed), the launcher shows "Your save looks damaged" after the slot is settled and before the title starts, so a
+- **The notice.** Whenever a kept copy hasn't been seen (`before-damage\notice-seen.txt` lists every copy dismissed;
+  only folders named `yyyymmdd-hhmmss[-n]` count, so a folder the player makes there, a copy they remove, or a clock
+  that went back never shows it wrongly or hides it; review-save-damage.md finding 3), the launcher shows "Your save looks damaged" after the slot is settled and before the title starts, so a
   one-slot player who never sees the picker gets it too: the copy's folder, how to put it back, **Open folder**
-  (`OpenFolder`: Explorer, or xdg-open; a folder only) and **OK**. OK (A, Enter, a click) dismisses it for that copy.
+  (`OpenFolder`: Explorer, or xdg-open started in the background and not waited for; a folder only) and **OK**. OK (A, Enter, a click) dismisses it for that copy.
   Closing the window instead closes the program, like the picker's Quit, and the notice shows again next time. Presses
   in its first 0.6 s are ignored, so one meant for the picker can't dismiss it unseen. Five languages
   (`slots.damage_*`). Guard-worse-than-the-hole check: it is one press and never stops the game from starting; once

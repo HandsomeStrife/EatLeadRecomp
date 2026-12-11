@@ -10,7 +10,10 @@ namespace eatlead::launcher {
 /** Opens an https URL with the system browser. Returns false if it couldn't be started. */
 bool OpenUrl(const std::string& url);
 
-/** Shows a folder in Explorer (or the desktop's file manager). Only an existing folder, never a file. */
+/**
+ * Shows a folder in Explorer (or the desktop's file manager). Only an existing folder, never a file.
+ * Doesn't wait for the file manager: true means it was asked to.
+ */
 bool OpenFolder(const std::filesystem::path& folder);
 
 }  // namespace eatlead::launcher

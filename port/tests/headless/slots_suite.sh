@@ -37,22 +37,22 @@ if [ -z "$seed" ] || [ ! -f "$seed/$save_rel" ]; then
   echo "EATLEAD_RESUME_SEED must name a user folder with $save_rel"; exit 1
 fi
 # A display of our own: the program restarts itself, and xvfb-run's server would go with the first copy.
-# Wait until it answers before the first boot (a fixed sleep once lost the race); a number another
-# server already has makes Xvfb exit, so try another.
-xvfb=
-for _ in 1 2 3 4 5; do
-  display=$((100 + RANDOM % 400))
-  Xvfb ":$display" -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 &
-  xvfb=$!
-  for _ in $(seq 50); do
-    kill -0 $xvfb 2>/dev/null || break
-    timeout 2 xdpyinfo -display ":$display" >/dev/null 2>&1 && break 2
-    sleep 0.2
-  done
-  kill $xvfb 2>/dev/null; wait $xvfb 2>/dev/null; xvfb=
-done
-[ -n "$xvfb" ] || { echo "Xvfb didn't start"; exit 1; }
+# Xvfb picks a free display itself (-displayfd) and writes its number once it accepts connections, so
+# the suite never boots on another worker's display, nor before its own is ready (a fixed sleep once
+# lost that race).
+mkdir -p "$out"
+displayfile=$out/xvfb-display
+: > "$displayfile"
+Xvfb -displayfd 5 -screen 0 1280x720x24 -nolisten tcp 5>"$displayfile" >/dev/null 2>&1 &
+xvfb=$!
 trap 'kill $xvfb 2>/dev/null' EXIT
+for _ in $(seq 100); do
+  [ -s "$displayfile" ] && break
+  kill -0 $xvfb 2>/dev/null || break
+  sleep 0.1
+done
+display=$(tr -dc 0-9 < "$displayfile")
+if [ -z "$display" ] || ! kill -0 $xvfb 2>/dev/null; then echo "Xvfb didn't start"; exit 1; fi
 
 # boot <run> <seconds> [args]: the game with the player's folders, and any copy it restarts itself
 # into (same arguments, so the same log folder), until both are done or the time is up.
@@ -75,7 +75,7 @@ LEVEL1="eatlead: loading maps.342be9db1b25fc10\.map"
 
 # To the front end and out: the damage runs only need the game to have started.
 quick=$out/quick.txt
-mkdir -p "$out"; printf 'wait 10\nquit\n' > "$quick"
+printf 'wait 10\nquit\n' > "$quick"
 kept_dir=$cfg/user/save-backups/before-damage
 copies() { find "$kept_dir" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l; }
 
