@@ -3,6 +3,7 @@
 //   port/tests/run_unit_tests.sh (sources below).
 // test-sources: eatlead_settings_menu_logic.cpp eatlead_settings_menu_rows.cpp eatlead_strings.cpp
 
+#include "eatlead_display_type_logic.h"
 #include "eatlead_settings_menu_logic.h"
 #include "eatlead_strings.h"
 
@@ -683,6 +684,69 @@ void TestReport() {
 
 }  // namespace
 
+// Display type: TV is the console's BT.709 (2, the SDK's default), PC monitor is sRGB (1). Live,
+// and asks the game for a ramp rebuild only when the setting changes.
+void TestDisplayType() {
+  const Row* found = nullptr;
+  for (const Row& row : Rows()) {
+    if (row.label == "row.display_type") found = &row;
+  }
+  Check(found && found->page == Page::kDisplay, "display type row on Display");
+  if (!found) return;
+  const Row& row = *found;
+  Check(row.setting == "kernel.display_gamma_type" && row.control == Control::kChoice,
+        "display type is a choice on kernel.display_gamma_type");
+  Check(row.choices.size() == 2, "two display types");
+  if (row.choices.size() != 2) return;
+  Check(row.choices[0].label == "val.display_tv" && row.choices[0].assigns.size() == 1 &&
+            row.choices[0].assigns[0].setting == "kernel.display_gamma_type" &&
+            row.choices[0].assigns[0].value == "2",
+        "TV sets type 2 (BT.709)");
+  Check(row.choices[1].label == "val.display_pc" && row.choices[1].assigns.size() == 1 &&
+            row.choices[1].assigns[0].setting == "kernel.display_gamma_type" &&
+            row.choices[1].assigns[0].value == "1",
+        "PC monitor sets type 1 (sRGB)");
+
+  FakeBackend backend;
+  auto& entry = backend.entries["kernel.display_gamma_type"];
+  entry = {"2", "2", "2"};
+  Menu menu(backend, Rows());
+  menu.Open();
+  Check(GoTo(menu, "row.display_type"), "display type row shown");
+  Check(menu.ValueText(*menu.Current(), Lang::kEnglish) == "TV (like the console)", "default is TV");
+  Check(!menu.DiffersFromDefault(*menu.Current()), "TV is the default");
+  menu.Handle(Command::kRight);
+  Check(backend.Get("kernel.display_gamma_type") == "1", "Right picks PC monitor (1)");
+  Check(menu.ValueText(*menu.Current(), Lang::kEnglish) == "PC monitor", "shows PC monitor");
+  Check(menu.ValueText(*menu.Current(), Lang::kFrench) == "Écran PC", "in French");
+  Check(menu.GetApplies(*menu.Current()) != Applies::kRestart &&
+            menu.AppliesText(*menu.Current(), Lang::kEnglish).empty() && menu.PendingCount() == 0,
+        "display type applies live, no restart");
+  Check(Tr(Lang::kEnglish, "help.display_type").find("Changes straight away") != std::string_view::npos,
+        "its help says it is live");
+  menu.Handle(Command::kDefault);
+  Check(backend.Get("kernel.display_gamma_type") == "2", "Y goes back to TV");
+  backend.entries.erase("kernel.display_gamma_type");
+  Check(!GoTo(menu, "row.display_type"), "hidden with an SDK without the setting");
+
+  display_type::RampRefresh refresh(5);
+  Check(!refresh.OnFrame(5), "unchanged since install: the game's own first ramp has it");
+  Check(!refresh.OnFrame(5), "unchanged: no rebuild");
+  Check(refresh.OnFrame(6), "changed: rebuild");
+  Check(!refresh.OnFrame(6), "once per change");
+
+  // Changed after install (and so maybe after the game's first ramp build) but before the first
+  // frame, e.g. from the F4 list during an intro logo movie: the first frame must ask.
+  display_type::RampRefresh early(5);
+  Check(early.OnFrame(7), "changed before the first frame: rebuild");
+  Check(!early.OnFrame(7), "and only once");
+  Check(!early.OnFrame(std::nullopt), "the setting going away is not a change to apply");
+
+  display_type::RampRefresh missing(std::nullopt);
+  Check(!missing.OnFrame(std::nullopt) && !missing.OnFrame(std::nullopt),
+        "not registered: nothing to do");
+}
+
 int main() {
   TestStrings();
   TestValues();
@@ -695,6 +759,7 @@ int main() {
   TestSwitchSave();
   TestPadNav();
   TestReport();
+  TestDisplayType();
   if (g_failures == 0) {
     std::printf("settings_menu_logic_test: all passed\n");
   }

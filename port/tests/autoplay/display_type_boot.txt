@@ -1,0 +1,7 @@
+# Display type suite (port/tests/headless/display_type_suite.sh, run B): booted with PC monitor
+# already chosen, the title screen as in run S.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 300
+wait 90
+marker grab pc_boot
+wait 6
+quit

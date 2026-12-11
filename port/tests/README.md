@@ -150,6 +150,18 @@ alone the game also aborts in its teardown after the quit, a separate open bug (
 `KNOWN` and not counted, but only when everything matches it: lavapipe, after the logged quit, a glibc heap error, the crash
 stack in the SDK's Vulkan backend, and none of I1's signs (`bad_alloc`, `out of memory`, `terminate`).
 
+```
+port/tests/headless/display_type_suite.sh   # S then B; Mesa's lavapipe, about 8 minutes; see notes/brightness.md
+```
+Checks PC Settings > Display > Display type (`kernel.display_gamma_type`) on the real presented window. The autoplay
+screenshot is taken before the gamma ramp, so the suite runs the Vulkan driver on lavapipe (`EATLEAD_VK_ICD` for another)
+in its own Xvfb and grabs the window with ImageMagick's `import` 3 s after each `grab` marker (a GPU's present to Xvfb
+grabs as black). S (`autoplay/display_type.txt`) waits 90 s for the title screen to fade in, then grabs it on TV, switches
+to PC monitor with `set` as the menu row does, grabs, and switches back: mean luma about 50 for TV and 62 for PC monitor
+(notes/brightness.md measured 50.1 and 62.0), back to TV within 2, and one ramp rebuild logged per change. B
+(`autoplay/display_type_boot.txt`) boots with PC monitor: about 62 again, and no rebuild requested. Lavapipe's teardown
+abort after the quit (LP1) shows as `Aborted` in the output and does not matter here. Needs the SDK with the setting.
+
 `run_game.sh <label> <seconds> [args]` boots one headless run (`EATLEAD_EXE_DIR` picks another build; a game still
 running `EATLEAD_KILL_AFTER_S`, default 60, after the SIGINT is killed, and the exit code goes to `<label>/exit_code`). `--eatlead_debug.pad_script="5:start,9:a,70:lt/240"` presses pad
 buttons at those seconds after the first pad poll (`eatlead_pad_inject.cpp`); `lt`/`rt` are the triggers, `ls_up` and so on
