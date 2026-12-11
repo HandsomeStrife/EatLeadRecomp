@@ -94,6 +94,11 @@ When it says **All set!**, click **Play**. If you want the disk space back, you 
 
 From now on, just use the **Eat Lead** shortcut on your desktop.
 
+**The icon:** once the game has started, your shortcuts and the game window change to the icon on
+your Eat Lead disc. The taskbar button follows from the next start, not straight away. To keep the
+port's own icon, turn off **PC Settings › Display › Game icon from your disc**; the taskbar button
+changes back at the next start there too.
+
 ## 6. If something goes wrong
 
 The setup explains what's wrong in plain words. Here are the common ones:

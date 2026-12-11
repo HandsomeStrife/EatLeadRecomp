@@ -120,6 +120,8 @@ std::vector<Row> Build() {
   add(Toggle(Page::kDisplay, "letterbox", "gpu.xenos.present_letterbox"));
   add(Pick(Page::kDisplay, "cursor", "ui.cursor_timeout",
            {{"val.off", "0"}, {"=3 s", "3"}, {"=10 s", "10"}}));
+  // Windows only (registered there): the shortcuts' and the window's icon.
+  add(Toggle(Page::kDisplay, "disc_icon", "eatlead_icon.from_disc"));
   add(Button(Page::kDisplay, "reset_page", "", Action::kResetPage));
 
   // Graphics

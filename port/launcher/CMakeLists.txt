@@ -89,6 +89,9 @@ add_library(eatlead_launcher_core STATIC
   core/wizard_model.cpp
   core/precompile_model.cpp
   core/shader_lists.cpp
+  core/title_icon.cpp
+  core/shortcut_icon.cpp
+  core/window_icon.cpp
   updater/semver.cpp
   updater/minisign.cpp
   updater/update_manifest.cpp
@@ -106,7 +109,7 @@ target_link_libraries(eatlead_launcher_core PRIVATE eatlead_monocypher eatlead_m
 target_compile_definitions(eatlead_launcher_core PRIVATE TOML_EXCEPTIONS=0)
 set_target_properties(eatlead_launcher_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if (WIN32)
-  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32 advapi32 virtdisk)
+  target_link_libraries(eatlead_launcher_core PRIVATE winhttp shell32 ole32 advapi32 virtdisk user32)
   target_compile_definitions(eatlead_launcher_core PRIVATE _CRT_SECURE_NO_WARNINGS)
 endif ()
 find_package(Threads REQUIRED)
@@ -145,7 +148,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_optical_disc.cpp
     tests/test_progress.cpp
     tests/test_save_slots.cpp
-    tests/test_slot_picker.cpp)
+    tests/test_slot_picker.cpp
+    tests/test_title_icon.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.
@@ -156,6 +160,10 @@ if (EATLEAD_LAUNCHER_STANDALONE)
                              EATLEAD_TEST_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/tests/vectors"
                              EATLEAD_RELEASE_KEY_FILE="${EATLEAD_RELEASE_KEY}")
   add_test(NAME launcher COMMAND eatlead-launcher-tests)
+  # The disc icon's Windows code under Wine; skips itself without MinGW or Wine.
+  if (NOT WIN32)
+    add_test(NAME shortcut_icon_wine COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/shortcut_icon_wine_test.sh)
+  endif ()
 else ()
   # The UI layer needs the ReXGlue SDK; it is an OBJECT library like the port's host code.
   add_library(eatlead_launcher_ui OBJECT
@@ -169,7 +177,8 @@ else ()
     ui/slot_picker_dialog.cpp
     ui/damage_notice_dialog.cpp
     ui/precompile_screen.cpp
-    ui/launcher_window.cpp)
+    ui/launcher_window.cpp
+    ui/disc_icon.cpp)
   target_include_directories(eatlead_launcher_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
   # The save picker's text comes from the port's string table (src/eatlead_strings), in the game's
   # five languages; the game's executable links both.

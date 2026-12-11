@@ -14,6 +14,12 @@
 
 namespace eatlead::launcher {
 
+/**
+ * The folders in use. Dev setups keep everything next to the exe: portable.txt, or an eatlead.toml
+ * already there.
+ */
+LauncherPaths CurrentPaths();
+
 /** Registers the installer and updater settings and points the app's folders at AppData. */
 rex::Result<void> Configure(rex::app::TitleApp& app, rex::SettingsRegistry& settings);
 
