@@ -6,8 +6,11 @@
 # the script and then moves the pointer or presses a key. The eatlead_cursor lines report what SDL
 # shows after each change (SDL_CursorVisible).
 # Needs the Linux Release build, the disc, Xvfb and xdotool (port/tests/README.md).
-# Usage: cursor_suite.sh [F S G]. Exit code = failures.
+# Usage: cursor_suite.sh [F C D S G]. Exit code = failures.
 #   F  front end: pad hides, a desk bump doesn't show, the mouse shows, a key hides, the mouse shows
+#   C  front end: pad hides, a left click shows; pad hides again, the wheel shows
+#   D  front end: a trigger pulled hides, the mouse shows, the trigger held down doesn't hide it
+#      again, letting go does
 #   S  PC Settings open (debug_open_after_s): pad hides, the mouse shows, pad hides again
 #   G  level 1 gameplay: the pad hides, the mouse takes over and mouse look locks the pointer (it
 #      stays hidden, also after a key and the mouse again), Escape pauses and the pointer stays
@@ -103,7 +106,7 @@ TITLE='wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
 wait_for FullscreenUI.Show\( DG_Splash 60
 wait 3'
 
-for run in ${*:-F S G}; do case $run in
+for run in ${*:-F C D S G}; do case $run in
   F) f=$(script F "$TITLE
 marker mouse first
 wait 3
@@ -139,6 +142,59 @@ quit")
      window_has "a key hides it" F "MARKER key" "MARKER mouse again" "$HIDDEN_KEY"
      window_has "and the mouse shows it again" F "MARKER mouse again" "MARKER end" "$SHOWN"
      check "it never had to be hidden again behind the SDK's back" F lacks "hidden again" ;;
+  C) f=$(script C "$TITLE
+marker mouse first
+wait 3
+marker pad
+press START
+wait_for $HIDDEN_PAD 10
+wait 1
+marker click
+wait_for $SHOWN 10
+wait 1
+marker pad again
+press START
+wait_for $HIDDEN_PAD 10
+wait 1
+marker wheel
+wait_for $SHOWN 10
+wait 1
+marker end
+quit")
+     ( await C "MARKER mouse first" 300 && focus C && move
+       await C "MARKER click" 60 && xd click 1
+       await C "MARKER wheel" 60 && xd click 5 ) > "$out/C.driver.txt" 2>&1 &
+     driver=$!
+     boot C 360 "$f"; wait $driver
+     check "the script ran without failures" C has "autoplay: finished, 0 failure\(s\)"
+     window_has "a click shows it" C "MARKER click" "MARKER pad again" "$SHOWN"
+     window_has "the wheel shows it" C "MARKER wheel" "MARKER end" "$SHOWN" ;;
+  # A trigger left down: a pad that reads "in use" at rest (a drifting stick, a stuck trigger).
+  D) f=$(script D "$TITLE
+marker mouse first
+wait 3
+marker trigger
+hold RT
+wait_for $HIDDEN_PAD 10
+wait 1
+marker mouse
+wait_for $SHOWN 10
+wait 3
+marker let go
+release RT
+wait_for $HIDDEN_PAD 10
+wait 1
+marker end
+quit")
+     ( await D "MARKER mouse first" 300 && focus D && move
+       await D "MARKER mouse$" 60 && move ) > "$out/D.driver.txt" 2>&1 &
+     driver=$!
+     boot D 360 "$f"; wait $driver
+     check "the script ran without failures" D has "autoplay: finished, 0 failure\(s\)"
+     window_has "pulling the trigger hides it" D "MARKER trigger" "MARKER mouse$" "$HIDDEN_PAD"
+     window_has "the mouse shows it with the trigger still down" D "MARKER mouse$" "MARKER let go" "$SHOWN"
+     window_lacks "the trigger held still doesn't hide it again" D "MARKER mouse$" "MARKER let go" "$HIDDEN_PAD"
+     window_has "letting go is a change: hidden" D "MARKER let go" "MARKER end" "$HIDDEN_PAD" ;;
   S) f=$(script S "$TITLE
 wait_for settings_menu: opened 60
 wait 2

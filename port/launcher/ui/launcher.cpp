@@ -24,6 +24,7 @@
 #include "core/wizard_model.h"
 #include "damage_notice_dialog.h"
 #include "eatlead_cursor.h"
+#include "eatlead_cursor_logic.h"
 #include "disc_icon.h"
 #include "launcher_settings.h"
 #include "launcher_window.h"
@@ -468,6 +469,7 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker, bo
   rex::hid::IInputSystem& input = app.GetInput();
   for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) (void)input.TakePadPresses(user);
   PickerPad pad;
+  eatlead::cursor::PadUse pad_use;  // the pointer: a new press or a stick moved, not one held
   const auto started = std::chrono::steady_clock::now();
   auto refreshed = started;
   if (const std::string debug = GetSaveSlotSettings().debug_pick.Get(); !first && !debug.empty()) {
@@ -516,7 +518,7 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker, bo
     }
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const std::vector<PickerInput> inputs = pad.Update(dialog.Screen(), presses, held, lx, ly, now);
-    if (presses || held || !inputs.empty()) eatlead::cursor::NotePad();
+    if (pad_use.Update(held, 0, 0, lx, ly, 0, 0) || presses) eatlead::cursor::NotePad();
     if (!inputs.empty()) dialog.PadInput(inputs);
   }
   auto lock = dialog.Lock();

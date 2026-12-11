@@ -38,6 +38,7 @@
 #include <rex/ui/ui_system.h>
 
 #include "eatlead_cursor.h"
+#include "eatlead_cursor_logic.h"
 #include "eatlead_game_state.h"
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_glyphs.h"
@@ -891,6 +892,7 @@ Frame CurrentFrame() {
 
 std::atomic<bool> g_zoom_held{false};
 Gamepad g_previous_pad;  // polling thread
+cursor::PadUse g_pad_use;  // polling thread
 
 // The pad filter (eatlead_pad.h) for every XInputGetState: user 0 gets the keys merged in, and the
 // real pad's use takes the game back from keyboard and mouse.
@@ -906,6 +908,9 @@ void PadFilter(uint32_t user, Gamepad& pad, bool& connected) {
       std::lock_guard lock(g_switch_mutex);
       g_switch.OnPadInput(NowMs());
     }
+  }
+  // The pointer: only a change on the pad, so one that reads "in use" at rest can't keep hiding it.
+  if (g_pad_use.Update(pad.buttons, pad.left_trigger, pad.right_trigger, pad.lx, pad.ly, pad.rx, pad.ry)) {
     cursor::NotePad();
   }
   g_previous_pad = pad;

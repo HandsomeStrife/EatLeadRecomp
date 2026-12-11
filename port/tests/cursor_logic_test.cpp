@@ -125,6 +125,54 @@ void TestDecide() {
   Check(Decide(true, true, true, false) == Action::kNone, "already shown: nothing");
 }
 
+void TestPadUseCountsChangesOnly() {
+  PadUse pad;
+  Check(!pad.Update(0, 0, 0, 0, 0, 0, 0), "the first reading only sets where the pad rests");
+  Check(!pad.Update(0, 0, 0, 0, 0, 0, 0), "a pad at rest is not a use");
+  Check(pad.Update(0x10, 0, 0, 0, 0, 0, 0), "a button pressed is a use");
+  Check(!pad.Update(0x10, 0, 0, 0, 0, 0, 0), "held on the next poll: not again");
+  Check(!pad.Update(0, 0, 0, 0, 0, 0, 0), "released: not a use");
+  Check(pad.Update(0x10, 0, 0, 0, 0, 0, 0), "pressed again: a use");
+  Check(pad.Update(0x30, 0, 0, 0, 0, 0, 0), "a second button while the first is held: a use");
+}
+
+void TestPadUseStuckAtRest() {
+  // The review's finding: a drifting stick, a trigger that doesn't return, a held button.
+  PadUse drift;
+  drift.Update(0, 0, 0, 0, 0, 0, 0);
+  Check(drift.Update(0, 0, 0, 12000, 0, 0, 0), "a stick that drifts out past a tenth counts once");
+  for (int i = 0; i < 50; ++i) {
+    Check(!drift.Update(0, 0, 0, 12000 + (i % 7) * 300, 0, 0, 0),
+          "then its noise at the same place doesn't, poll after poll");
+  }
+  Check(drift.Update(0, 0, 0, 12000, 0, 32767, 0), "the other stick moved: a use");
+
+  PadUse trigger;
+  trigger.Update(0, 0, 0, 0, 0, 0, 0);
+  Check(trigger.Update(0, 0, 255, 0, 0, 0, 0), "a trigger pulled is a use");
+  for (int i = 0; i < 50; ++i) {
+    Check(!trigger.Update(0, 0, 255, 0, 0, 0, 0), "a trigger left down is not, poll after poll");
+  }
+  Check(!trigger.Update(0, 0, 240, 0, 0, 0, 0), "under 30 of travel: not a use");
+  Check(trigger.Update(0, 0, 0, 0, 0, 0, 0), "let go: it moved, a use");
+
+  PadUse at_start;
+  Check(!at_start.Update(0x10, 200, 0, 20000, 0, 0, 0),
+        "a pad already off rest at its first reading doesn't hide the pointer at start");
+  Check(!at_start.Update(0x10, 200, 0, 20000, 0, 0, 0), "nor later while it stays there");
+}
+
+void TestPadUseSlowStick() {
+  // Measured from where it last counted, not per poll: a slow push adds up.
+  PadUse pad;
+  pad.Update(0, 0, 0, 0, 0, 0, 0);
+  int moved = 0;
+  for (int x = 0; x <= 8000; x += 200) {
+    moved += pad.Update(0, 0, 0, 0, x, 0, 0) ? 1 : 0;
+  }
+  Check(moved >= 2, "a slow push of the stick counts as it goes");
+}
+
 }  // namespace
 
 int main() {
@@ -138,6 +186,9 @@ int main() {
   TestWindowMovesAreNotMotion();
   TestAnchorResetsOnEachHide();
   TestDecide();
+  TestPadUseCountsChangesOnly();
+  TestPadUseStuckAtRest();
+  TestPadUseSlowStick();
   if (g_failures == 0) {
     std::printf("cursor_logic_test: all passed\n");
   }

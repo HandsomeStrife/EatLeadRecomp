@@ -11,7 +11,8 @@ setting changes, hitches and hint rules from the feature/skips review. `autoplay
 script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
 (notes/autoplay.md). `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
 gameplay-camera gate, the zoom carry), `cursor_logic_test.cpp` when the mouse pointer shows (a key or the controller
-hides it, the mouse shows it, desk bumps and window moves don't, mouse look keeps it hidden) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
+hides it, the mouse shows it, desk bumps and window moves don't, mouse look keeps it hidden, a pad held at rest
+counts once) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
 texel order, the fetch constant and its guard, drawing at 2x and not scaled up, labels); it needs `imstb_truetype.h` from the SDK's ImGui (`EATLEAD_IMGUI_DIR`, default the
 submodule's `thirdparty/imgui`, or `<SDK prefix>/include`). A test that needs a port `.cpp` lists it on a
 `// test-sources:` line.
@@ -137,7 +138,7 @@ at once, Enter). Headless runs have no controller.
 | X | keys only (`autoplay/prompts_back.txt`): Escape on the title, on the front end's Options, then in level 1's cutscene, Q in its pause menu | Escape is START on the title, B (back) on Options, which closes; New Game works after; in the level Escape is never B, pauses, and Q skips |
 
 ```
-port/tests/headless/cursor_suite.sh         # all runs, or pass some of: F S G; needs xdotool
+port/tests/headless/cursor_suite.sh         # all runs, or pass some of: F C D S G; needs xdotool
 ```
 The mouse pointer (`eatlead_cursor`): autoplay's pad presses are the controller, and xdotool moves the X pointer and presses
 keys on the suite's own Xvfb display, so mouse and keys take SDL's real path. Each `eatlead_cursor:` line gives what SDL shows
@@ -145,6 +146,8 @@ after the change.
 | Run | What it boots | Checks |
 |-|-|-|
 | F | the title and main menu | the pointer starts shown; a pad press hides it, a two-pixel bump doesn't show it, moving the mouse does, a key hides it, the mouse shows it again |
+| C | the title and main menu | the pad hides it, a left click shows it; the pad hides it again, the wheel shows it |
+| D | the title and main menu | pulling a trigger hides it, the mouse shows it, the trigger left down doesn't hide it again (a pad that reads "in use" at rest), letting go does |
 | S | PC Settings open (`debug_open_after_s`) | the pad hides it over the menu, the mouse shows it, the pad hides it again |
 | G | level 1 gameplay (fov.txt's path) | the pad hid it; the mouse shows it and takes over (pointer locked); in mouse look a key hides it and the mouse never shows it (SDL keeps it hidden); Escape hides it, pauses, and once the SDK frees and shows the pointer it is hidden again |
 

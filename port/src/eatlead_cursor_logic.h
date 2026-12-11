@@ -4,6 +4,8 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 
 namespace eatlead::cursor {
 
@@ -83,6 +85,41 @@ class Rule {
   bool anchored_ = false;
   float anchor_x_ = 0.0f;
   float anchor_y_ = 0.0f;
+};
+
+// The controller's side of "used last": a button newly pressed, or a stick or trigger that moved
+// kStickTravel / kTriggerTravel from where it last counted. Not a pad that reads the same poll after
+// poll: a drifting stick, a trigger that doesn't return or a held button counts once, so it can't
+// hide the pointer again after every mouse move. The first reading only sets where the pad rests.
+class PadUse {
+ public:
+  static constexpr int kStickTravel = 32767 / 10;
+  static constexpr int kTriggerTravel = 30;
+
+  // One pad reading (buttons held now); true when it is a use.
+  bool Update(uint16_t buttons, int left_trigger, int right_trigger, int lx, int ly, int rx, int ry) {
+    const int axes[kAxes] = {lx, ly, rx, ry, left_trigger, right_trigger};
+    const uint16_t pressed = static_cast<uint16_t>(buttons & ~buttons_);
+    buttons_ = buttons;
+    bool moved = false;
+    for (int i = 0; i < kAxes; ++i) {
+      moved = moved || std::abs(axes[i] - rest_[i]) > (i < 4 ? kStickTravel : kTriggerTravel);
+    }
+    if (moved || !read_) {
+      for (int i = 0; i < kAxes; ++i) {
+        rest_[i] = axes[i];
+      }
+    }
+    const bool first = !read_;
+    read_ = true;
+    return !first && (pressed != 0 || moved);
+  }
+
+ private:
+  static constexpr int kAxes = 6;
+  bool read_ = false;
+  uint16_t buttons_ = 0;
+  int rest_[kAxes] = {};
 };
 
 // What to do with SDL's pointer, given the rule and the SDK's pointer mode. The SDK hides it itself

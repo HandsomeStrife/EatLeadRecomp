@@ -21,7 +21,8 @@ void Init(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 // App::OnShutdown.
 void Shutdown();
 
-// Any thread: the controller was used (the game's pad read, or a launcher screen's own).
+// Any thread: the controller was used (the game's pad read, or a launcher screen's own). Callers
+// pass only a change on the pad (PadUse in eatlead_cursor_logic.h), not a pad that is merely held.
 void NotePad();
 
 // Any thread, after the port changed the SDK's pointer mode: the SDK shows the pointer when mouse
