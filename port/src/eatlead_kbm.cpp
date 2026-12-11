@@ -37,6 +37,7 @@
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
 
+#include "eatlead_cursor.h"
 #include "eatlead_game_state.h"
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_glyphs.h"
@@ -803,9 +804,13 @@ void BuildFrame(u8* base, u32 ticks) {
   if (pointer != g_pointer_mode) {
     g_pointer_mode = pointer;
     g_input->SetPointerMode(pointer);
+    // Leaving mouse look the SDK shows the pointer; it hides again if a key or the pad was last.
+    cursor::Reassert();
     REXLOG_INFO("eatlead_kbm: {} (pointer {})", frame.kbm_active ? "keyboard+mouse" : "pad",
                 pointer == rex::PointerMode::kLocked ? "locked" : "free");
   }
+
+  cursor::Tick();
 
   const u32 record_state = CameraState(base);
   FrameRecord record;
@@ -897,8 +902,11 @@ void PadFilter(uint32_t user, Gamepad& pad, bool& connected) {
     return;
   }
   if (IsPadInUse(g_previous_pad, pad)) {
-    std::lock_guard lock(g_switch_mutex);
-    g_switch.OnPadInput(NowMs());
+    {
+      std::lock_guard lock(g_switch_mutex);
+      g_switch.OnPadInput(NowMs());
+    }
+    cursor::NotePad();
   }
   g_previous_pad = pad;
   const Frame frame = CurrentFrame();

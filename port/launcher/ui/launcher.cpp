@@ -23,6 +23,7 @@
 #include "core/slot_picker.h"
 #include "core/wizard_model.h"
 #include "damage_notice_dialog.h"
+#include "eatlead_cursor.h"
 #include "disc_icon.h"
 #include "launcher_settings.h"
 #include "launcher_window.h"
@@ -515,6 +516,7 @@ std::optional<int> RunSlotPicker(rex::app::TitleApp& app, SlotPicker& picker, bo
     }
     const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const std::vector<PickerInput> inputs = pad.Update(dialog.Screen(), presses, held, lx, ly, now);
+    if (presses || held || !inputs.empty()) eatlead::cursor::NotePad();
     if (!inputs.empty()) dialog.PadInput(inputs);
   }
   auto lock = dialog.Lock();
@@ -555,7 +557,10 @@ bool RunDamageNotice(rex::app::TitleApp& app, const fs::path& slot_root, const f
     for (uint32_t user = 0; user < rex::hid::IInputSystem::kMaxUsers; ++user) {
       if (auto taken = input.TakePadPresses(user)) presses |= *taken;
     }
-    if (presses) dialog.PadInput(presses);
+    if (presses) {
+      eatlead::cursor::NotePad();
+      dialog.PadInput(presses);
+    }
     if (dialog.TakeOpenRequest() && !OpenFolder(copy)) {
       REXLOG_WARN("launcher: slots: couldn't open {}", PathToUtf8(copy));
       dialog.SetOpenFailed();
