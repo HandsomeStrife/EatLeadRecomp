@@ -726,6 +726,7 @@ void TestRecompLauncher() {
   Check(menu.AppliesText(*menu.Current(), Lang::kEnglish).empty() &&
             menu.ValueText(*menu.Current(), Lang::kEnglish).empty(),
         "launcher note: no tag, no value");
+  Check(!menu.Current()->Selectable(), "launcher note: the help bar offers no Select");
   const int writes = backend.writes;
   Check(menu.Handle(Command::kAccept).kind == Effect::kNone && menu.GetState() == State::kBrowse &&
             backend.writes == writes,

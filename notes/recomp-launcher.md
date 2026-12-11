@@ -13,7 +13,8 @@ and it makes that folder before the game starts. Since we ship no manifest yet, 
 today gets `RECOMPLAUNCHER=1` alone.
 
 **What the game does now**
-- `RECOMPLAUNCHER` set (any value but empty or `0`): our updater is off. No startup check of
+- `RECOMPLAUNCHER` set (any value but empty or `0`), or a non-empty `RECOMPLAUNCHER_DATA` on its
+  own (the launcher always sets both, so a data folder is its word too): our updater is off. No startup check of
   `.update` (no "update was interrupted" notice, no failed-boot rollback offer, no rollback the
   settings asked for, no cached update offer), no background check, no health timer. The gate is
   in two layers: `update_flow.cpp` skips each step, and `UpdaterContext::managed_elsewhere` makes
@@ -32,6 +33,10 @@ today gets `RECOMPLAUNCHER=1` alone.
   cache), `logs\` and the problem reports' fallback `reports\` all go there, and the wizard's
   suggested game copy is `{data}\game`. It wins over `portable.txt` and over an `eatlead.toml`
   beside the exe, as the guide asks. Problem reports say "Recomp Launcher: yes/no" in system.txt.
+  The variable is read wide on Windows, so a folder with non-ASCII characters is read correctly,
+  but **a non-ASCII data folder doesn't work end to end yet**: the game crashes when the title
+  starts with a non-ASCII cache root (an SDK bug that also hits direct installs under a non-ASCII
+  user name, and has its own follow-up).
 - `RECOMPLAUNCHER` without `RECOMPLAUNCHER_DATA` (what a launcher player gets until we ship a
   manifest): the folders are chosen as before. The launcher installs the portable zip, which has
   `portable.txt`, so everything goes into the install folder; the guide allows writing there and
@@ -45,7 +50,9 @@ today gets `RECOMPLAUNCHER=1` alone.
 **A bad `RECOMPLAUNCHER_DATA`: the decision**
 - **Empty:** treated as not set (the usual folders), with a log line. Nothing was given, so there is
   nothing to scatter, and it is what the launcher does for a game without a manifest.
-- **Relative, missing, not a folder, or not writable: the game refuses to start.** It shows a
+- **Relative, missing, not a folder, or not writable: the game refuses to start.** A file, or on
+  Windows a name ending in a space or a dot (which Windows finds as the folder without it, then
+  can't write in), is reported as "isn't a folder". It shows a
   message box (stderr too; no box with `--kernel.headless`) saying which and why, and exits with
   code 78. Nothing is written anywhere: no log, no config, no folder made.
 - Why not fall back to `%APPDATA%`: the variable is the launcher telling us where this player's
@@ -65,7 +72,8 @@ environment, the updater core gate with a counting transport), `TestRecompLaunch
 `port/tests/settings_menu_logic_test.cpp`, and `port/tests/headless/recomp_launcher_suite.sh`
 (installed copies with and without the variables). Results and mutation runs: the PR.
 
-**Needs a Windows check** (not done; Dan's PC wasn't used): see the PR description.
+**Windows check:** done on Dan's PC on 2026-12-11; the review and the fixes made after it are in
+`notes/review-recomp-launcher-switch.md`.
 
 ## Sources read
 - https://recomplauncher.com/sdk, https://recomplauncher.com/, and the developer guide

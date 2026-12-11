@@ -25,13 +25,16 @@ inline constexpr std::string_view kInstallRecordName = "install.toml";
 struct LauncherPaths {
   fs::path exe_dir;
   bool portable = false;
-  /** Started by Recomp Launcher, which updates the game: our updater and shortcut edits stay off. */
+  /**
+   * Started by Recomp Launcher, which updates the game: our updater and shortcut edits stay off.
+   * RECOMPLAUNCHER or a non-empty RECOMPLAUNCHER_DATA says so.
+   */
   bool recomp_launcher = false;
   /** Both roots are the launcher's data folder (RECOMPLAUNCHER_DATA). */
   bool launcher_data = false;
   /**
-   * RECOMPLAUNCHER_DATA names a folder that can't be used (relative, missing, not writable): the
-   * roots are left empty and the game must not start. Says why, for the player.
+   * RECOMPLAUNCHER_DATA names a folder that can't be used (relative, not a folder, missing, not
+   * writable): the roots are left empty and the game must not start. Says why, for the player.
    */
   std::string data_error;
   /** A line for the log about the launcher's variables, or empty. */

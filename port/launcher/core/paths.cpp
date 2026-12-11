@@ -50,6 +50,23 @@ bool CanWriteTo(const fs::path& dir) {
   return true;
 }
 
+namespace {
+/**
+ * Windows drops a trailing space or dot from a path's last name when it looks a folder up, but not
+ * when it makes a file inside it: "D:\Data " finds D:\Data, and then nothing can be written. No
+ * folder can have such a name there, so it isn't one.
+ */
+bool NotAFolderName(const fs::path& path) {
+#ifdef _WIN32
+  const std::wstring name = path.filename().wstring();
+  return !name.empty() && name != L"." && name != L".." && (name.back() == L' ' || name.back() == L'.');
+#else
+  (void)path;
+  return false;
+#endif
+}
+}  // namespace
+
 fs::path LauncherPaths::DefaultGameDir() const {
   // The launcher asks for one data folder for everything a game writes: the copy goes there too.
   if (launcher_data) return config_root / "game";
@@ -84,7 +101,10 @@ LauncherPaths ResolvePaths(const fs::path& exe_dir) { return ResolvePaths(exe_di
 LauncherPaths ResolvePaths(const fs::path& exe_dir, const RecompLauncherEnv& launcher) {
   LauncherPaths paths;
   paths.exe_dir = exe_dir;
-  paths.recomp_launcher = launcher.present;
+  // A data folder is the launcher's word as much as RECOMPLAUNCHER is: the real launcher always sets
+  // both, and our updater and shortcut edits next to its data folder would fight it.
+  const bool has_data = launcher.data && !launcher.data->empty();
+  paths.recomp_launcher = launcher.present || has_data;
   std::error_code ec;
   if (launcher.data && launcher.data->empty()) {
     paths.data_note = "RECOMPLAUNCHER_DATA is empty; using the usual folders";
@@ -96,6 +116,8 @@ LauncherPaths ResolvePaths(const fs::path& exe_dir, const RecompLauncherEnv& lau
     // moved or unplugged folder, and a fresh empty one would hide the player's saves.
     if (!data.is_absolute()) {
       paths.data_error = "RECOMPLAUNCHER_DATA is not a full path: " + shown;
+    } else if (NotAFolderName(data) || (fs::exists(data, ec) && !fs::is_directory(data, ec))) {
+      paths.data_error = "RECOMPLAUNCHER_DATA isn't a folder: " + shown;
     } else if (!fs::is_directory(data, ec)) {
       paths.data_error = "RECOMPLAUNCHER_DATA names a folder that doesn't exist: " + shown;
     } else if (!CanWriteTo(data)) {
@@ -104,7 +126,9 @@ LauncherPaths ResolvePaths(const fs::path& exe_dir, const RecompLauncherEnv& lau
       paths.launcher_data = true;
       paths.config_root = data;
       paths.local_root = data;
-      paths.data_note = "Recomp Launcher's data folder holds settings, saves, caches and logs";
+      paths.data_note = launcher.present ? "Recomp Launcher's data folder holds settings, saves, caches and logs"
+                                         : "Recomp Launcher's data folder holds settings, saves, caches and logs "
+                                           "(RECOMPLAUNCHER isn't set, but the data folder means the launcher)";
     }
     return paths;
   }

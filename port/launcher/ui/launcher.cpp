@@ -71,7 +71,9 @@ void ShowDataFolderRefusal(const std::string& error, bool headless) {
 #ifdef _WIN32
   if (headless) return;
   const std::wstring wide = PathFromUtf8(message).wstring();
-  MessageBoxW(nullptr, wide.c_str(), L"Eat Lead", MB_OK | MB_ICONERROR);
+  // No window of ours exists yet to own it, and another process's window mustn't. Topmost, and
+  // brought forward, so a launcher in full screen (Big Picture) can't hide it.
+  MessageBoxW(nullptr, wide.c_str(), L"Eat Lead", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
 #else
   (void)headless;
 #endif

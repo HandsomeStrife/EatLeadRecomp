@@ -178,7 +178,7 @@ for run in $runs; do
       case $run in
         R) value=recompdata; what="not a full path" ;;
         M) value=$dir/program/recompdata; what="doesn't exist" ;;
-        F) value=$dir/program/eatlead; what="doesn't exist" ;;
+        F) value=$dir/program/eatlead; what="isn't a folder" ;;
       esac
       listing "$dir/program" > "$dir/program-before.txt"
       boot $run 60 RECOMPLAUNCHER=1 "RECOMPLAUNCHER_DATA=$value"

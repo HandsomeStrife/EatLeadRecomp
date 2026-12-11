@@ -72,6 +72,8 @@ struct Row {
 
   // Every setting the row reads or writes.
   std::vector<std::string> Settings() const;
+  // False for a note (an action row with no action): A does nothing there, so no prompt offers it.
+  bool Selectable() const { return !(control == Control::kAction && action == Action::kNone); }
 };
 
 // The menu's rows, in page order. eatlead_settings_menu_rows.cpp.

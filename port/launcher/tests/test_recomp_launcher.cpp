@@ -4,6 +4,11 @@
 
 #include <cstdlib>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
 #include "core/paths.h"
 #include "core/report.h"
 #include "core/save_slots.h"
@@ -41,7 +46,36 @@ class CountingTransport final : public Transport {
   int calls = 0;
 };
 
-#ifndef _WIN32
+/** Runs one test from another working folder, putting the old one back afterwards. */
+class CurrentFolder {
+ public:
+  explicit CurrentFolder(const fs::path& folder) : old_(fs::current_path()) { fs::current_path(folder); }
+  ~CurrentFolder() { fs::current_path(old_); }
+
+ private:
+  fs::path old_;
+};
+
+#ifdef _WIN32
+/** Sets or clears an environment variable for one test, putting it back afterwards. Wide, like the reader. */
+class EnvVar {
+ public:
+  EnvVar(const wchar_t* name, const wchar_t* value) : name_(name) {
+    const DWORD size = GetEnvironmentVariableW(name, nullptr, 0);
+    if (size > 0) {
+      std::wstring old(size, L'\0');
+      old.resize(GetEnvironmentVariableW(name, old.data(), size));
+      old_ = std::move(old);
+    }
+    SetEnvironmentVariableW(name, value);
+  }
+  ~EnvVar() { SetEnvironmentVariableW(name_, old_ ? old_->c_str() : nullptr); }
+
+ private:
+  const wchar_t* name_;
+  std::optional<std::wstring> old_;
+};
+#else
 /** Sets or clears an environment variable for one test, putting it back afterwards. */
 class EnvVar {
  public:
@@ -141,6 +175,25 @@ TEST(recomp_launcher_without_a_data_folder_keeps_the_usual_folders) {
   CHECK(paths.config_root == usual.config_root);
 }
 
+TEST(recomp_launcher_data_without_recomplauncher_is_the_launcher_too) {
+  // The real launcher sets both variables; a good data folder alone still means it, so our updater
+  // stays off and no title.ico or shortcut edits land next to the launcher's folder.
+  const fs::path root = test::TempDir("rl_only_data");
+  const fs::path exe = root / "program";
+  const fs::path data = root / "data";
+  fs::create_directories(exe);
+  fs::create_directories(data);
+  RecompLauncherEnv only_data;
+  only_data.data = data;
+  const LauncherPaths paths = ResolvePaths(exe, only_data);
+  CHECK(paths.data_error.empty() && paths.launcher_data && paths.config_root == data);
+  CHECK(paths.recomp_launcher);
+  CHECK(TitleIconPath(paths).empty());
+  CHECK(paths.data_note.find("RECOMPLAUNCHER isn't set") != std::string::npos);
+  // With both set, the note doesn't mention it.
+  CHECK(ResolvePaths(exe, Launcher(data)).data_note.find("isn't set") == std::string::npos);
+}
+
 TEST(recomp_launcher_bad_data_folder_is_refused_not_scattered) {
   const fs::path root = test::TempDir("rl_bad");
   const fs::path exe = root / "program";
@@ -155,28 +208,56 @@ TEST(recomp_launcher_bad_data_folder_is_refused_not_scattered) {
   CHECK(refused("recompdata"));
   CHECK(refused(fs::path("..") / "recompdata"));
   CHECK(!fs::exists(fs::current_path() / "recompdata"));
-  // Even when it names a real, writable folder from where the game happened to start.
+  // Even when it names a real, writable folder from where the game happened to start. (Started from
+  // the temp folder's parent: from another drive, no relative path reaches it.)
   const fs::path real = root / "real";
   fs::create_directories(real);
-  const fs::path from_here = fs::relative(real, fs::current_path());
-  CHECK(!from_here.empty() && from_here.is_relative() && fs::is_directory(from_here));
-  CHECK(refused(from_here));
+  {
+    const CurrentFolder here(root);
+    const fs::path from_here = "real";
+    CHECK(fs::is_directory(from_here));
+    CHECK(refused(from_here));
+    CHECK(refused(fs::path(".") / "real"));
+  }
+  const auto error = [&](const fs::path& data) { return ResolvePaths(exe, Launcher(data)).data_error; };
+  const auto says = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
   // Missing: never made here (a moved or unplugged folder would otherwise look like no saves).
   CHECK(refused(root / "missing"));
+  CHECK(says(error(root / "missing"), "doesn't exist"));
   CHECK(!fs::exists(root / "missing"));
   CHECK(refused(root / "missing" / "deeper"));
   CHECK(!fs::exists(root / "missing"));
   // A file, not a folder.
   test::WriteBytes(root / "a-file", Bytes("x"));
   CHECK(refused(root / "a-file"));
+  CHECK(says(error(root / "a-file"), "isn't a folder"));
+  CHECK(says(error(root / "a-file" / ""), "isn't a folder"));
+#ifdef _WIN32
+  // A trailing space or dot: Windows finds "real" when it looks the folder up, then can't make a
+  // file in "real ". The game must say it isn't a folder, not that it can't write there.
+  CHECK(refused(fs::path(real.wstring() + L" ")));
+  CHECK(says(error(fs::path(real.wstring() + L" ")), "isn't a folder"));
+  CHECK(says(error(fs::path(real.wstring() + L" \\")), "isn't a folder"));
+  CHECK(says(error(fs::path(real.wstring() + L".")), "isn't a folder"));
+  // A real folder still works, and so does a "." on its own.
+  CHECK(error(real).empty() && error(real / ".").empty());
+#endif
   // Not writable. (Root can write anywhere, so this part proves nothing there.)
   const fs::path locked = root / "locked";
   fs::create_directories(locked);
   fs::permissions(locked, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
   if (!CanWriteTo(locked)) {
     CHECK(refused(locked));
+    CHECK(says(error(locked), "can't write to"));
   } else {
+#ifdef _WIN32
+    // fs::permissions only sets the read-only flag, which Windows ignores for folders.
+    std::fprintf(stderr,
+                 "  (Windows' read-only flag doesn't stop new files in a folder: the unwritable-folder case is "
+                 "skipped)\n");
+#else
     std::fprintf(stderr, "  (running as root: the unwritable-folder case is skipped)\n");
+#endif
   }
   fs::permissions(locked, fs::perms::owner_all, fs::perm_options::replace);
   // Even without RECOMPLAUNCHER, a bad data folder is refused: the variable is the launcher's word.
@@ -188,7 +269,51 @@ TEST(recomp_launcher_bad_data_folder_is_refused_not_scattered) {
   CHECK(refused(root / "missing"));
 }
 
-#ifndef _WIN32
+#ifdef _WIN32
+TEST(recomp_launcher_reads_the_environment_windows) {
+  // The wide reader: unset, empty and "0" are off; anything else is the launcher.
+  const fs::path data = test::TempDir("rl_env") / L"d\u00e4ta \u65e5\u672c";
+  fs::create_directories(data);
+  {
+    EnvVar a(L"RECOMPLAUNCHER", nullptr);
+    EnvVar b(L"RECOMPLAUNCHER_DATA", nullptr);
+    const RecompLauncherEnv env = RecompLauncherEnv::FromProcess();
+    CHECK(!env.present && !env.data);
+  }
+  {
+    EnvVar a(L"RECOMPLAUNCHER", L"0");
+    CHECK(!RecompLauncherEnv::FromProcess().present);
+  }
+  {
+    EnvVar a(L"RECOMPLAUNCHER", L"");
+    EnvVar b(L"RECOMPLAUNCHER_DATA", L"");
+    const RecompLauncherEnv env = RecompLauncherEnv::FromProcess();
+    CHECK(!env.present && env.data && env.data->empty());
+  }
+  {
+    EnvVar a(L"RECOMPLAUNCHER", L"1");
+    CHECK(RecompLauncherEnv::FromProcess().present);
+  }
+  {
+    EnvVar a(L"RECOMPLAUNCHER", L"yes");
+    CHECK(RecompLauncherEnv::FromProcess().present);
+  }
+  {
+    EnvVar a(L"RECOMPLAUNCHER", L"00");
+    CHECK(RecompLauncherEnv::FromProcess().present);
+  }
+  {
+    // A non-ASCII folder comes through the variable whole. (Only the reading: see
+    // notes/recomp-launcher.md for what isn't known to work with such a folder yet.)
+    EnvVar a(L"RECOMPLAUNCHER", L"1");
+    EnvVar b(L"RECOMPLAUNCHER_DATA", data.c_str());
+    const RecompLauncherEnv env = RecompLauncherEnv::FromProcess();
+    CHECK(env.present && env.data && *env.data == data);
+    const LauncherPaths paths = ResolvePaths(data / "program");
+    CHECK(paths.recomp_launcher && paths.launcher_data && paths.config_root == data);
+  }
+}
+#else
 TEST(recomp_launcher_reads_the_environment) {
   const fs::path data = test::TempDir("rl_env");
   {
