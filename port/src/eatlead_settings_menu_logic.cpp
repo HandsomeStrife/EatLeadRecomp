@@ -140,6 +140,9 @@ bool Menu::IsShown(const Row& row) const {
       return false;
     }
   }
+  if (row.action == Action::kControllerLayout && !layout_available_) {
+    return false;
+  }
   if (row.action == Action::kRollback && !rollback_available_ &&
       !ParseBool(backend_.Get(row.setting)).value_or(false)) {
     return false;
@@ -345,6 +348,9 @@ Effect Menu::DoAction(const Row& row) {
       const bool on = ParseBool(backend_.Get(row.setting)).value_or(false);
       return Set(row.setting, on ? "false" : "true");
     }
+    case Action::kControllerLayout:
+      state_ = State::kClosed;
+      return {Effect::kControllerLayout, "controller layout"};
     case Action::kNone:
       break;
   }

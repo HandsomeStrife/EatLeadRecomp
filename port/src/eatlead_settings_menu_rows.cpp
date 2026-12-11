@@ -79,6 +79,13 @@ Row WithApplies(Row row, Applies applies) {
   return row;
 }
 
+// The game's own options (eatlead_game_options.h): hidden while the game's Options screen holds
+// them instead.
+constexpr const char* kGameScreen = "eatlead_game.use_game_options_screen";
+Row GameOption(Row row) {
+  return VisibleIf(std::move(row), kGameScreen, {"false"});
+}
+
 constexpr const char* kBindingNames[] = {
     "a",       "b",         "x",         "y",          "lb",           "rb",        "lt",
     "rt",      "l3",        "r3",        "start",      "back",         "dpad_up",   "dpad_down",
@@ -118,6 +125,9 @@ std::vector<Row> Build() {
   // Read when the swap chain is made (d3d12_presenter.cpp), so it needs a restart.
   add(WithApplies(Toggle(Page::kDisplay, "tearing", "gpu.d3d12.allow_tearing"), Applies::kRestart));
   add(Toggle(Page::kDisplay, "letterbox", "gpu.xenos.present_letterbox"));
+  // The game's gamma: the next frame.
+  add(GameOption(Slider(Page::kDisplay, "brightness", "eatlead_game.gamma", 0.0, 1.0, 0.05,
+                        Number::kPercent)));
   add(Pick(Page::kDisplay, "cursor", "ui.cursor_timeout",
            {{"val.off", "0"}, {"=3 s", "3"}, {"=10 s", "10"}}));
   // Windows only (registered there): the shortcuts' and the window's icon.
@@ -166,6 +176,16 @@ std::vector<Row> Build() {
                             "gpu.d3d12.render_target_path", {"rtv", ""})));
   add(Button(Page::kGraphics, "reset_page", "", Action::kResetPage));
 
+  // Audio: the game's four volume groups, applied by rerunning its own audio setup.
+  for (const auto& [id, setting] : Values{{"effects_volume", "eatlead_game.effects_volume"},
+                                          {"music_volume", "eatlead_game.music_volume"},
+                                          {"voice_volume", "eatlead_game.voice_volume"},
+                                          {"interface_volume", "eatlead_game.interface_volume"}}) {
+    add(GameOption(Slider(Page::kAudio, id, setting, 0.0, 1.0, 0.05, Number::kPercent)));
+  }
+  add(Toggle(Page::kAudio, "mute_focus", "apu.mute_unfocused"));
+  add(Button(Page::kAudio, "reset_page", "", Action::kResetPage));
+
   // Controls (keyboard and mouse)
   add(Pick(Page::kControls, "kbm_mode", "eatlead_kbm.mode",
            {{"val.auto", "auto"}, {"val.always", "kbm"}, {"val.off", "pad"}}));
@@ -183,13 +203,18 @@ std::vector<Row> Build() {
   add(VisibleIf(Slider(Page::kControls, "stick_rate", "eatlead_kbm.stick_turn_rate", 5, 2000, 5,
                        Number::kDegrees),
                 "eatlead_kbm.aim", {"stick"}));
-  add(Toggle(Page::kControls, "invert_y", "eatlead_kbm.invert_y"));
+  // The controller's (the game's Invert Aim Pitch) and the mouse's, as one.
+  add(GameOption(Toggle(Page::kControls, "invert_aim", "eatlead_game.invert_aim")));
   add(Toggle(Page::kControls, "aim_assist", "eatlead_kbm.aim_assist"));
   add(Slider(Page::kControls, "walk", "eatlead_kbm.walk_scale", 0.1, 1.0, 0.05, Number::kPercent));
   add(Modifier("shift", "eatlead_kbm.shift"));
   add(Modifier("ctrl", "eatlead_kbm.ctrl"));
   add(Modifier("alt", "eatlead_kbm.alt"));
   add(Toggle(Page::kControls, "prompt_icons", "eatlead_kbm.prompt_icons"));
+  // The controller: the game's Aim Speed, and its Controller Layout screen (the 360 pad picture).
+  add(GameOption(Slider(Page::kControls, "aim_speed", "eatlead_game.aim_speed", 0.25, 1.25, 0.05,
+                        Number::kTimes)));
+  add(GameOption(Button(Page::kControls, "controller_layout", "", Action::kControllerLayout)));
   // The SDK's pad settings, read on every poll.
   add(Toggle(Page::kControls, "vibration", "hid.vibration"));
   for (const auto& [id, setting] : Values{{"deadzone_l", "hid.left_stick_deadzone"},
@@ -221,7 +246,6 @@ std::vector<Row> Build() {
   add(Toggle(Page::kGameplay, "faster_loads", "eatlead.no_min_load_time"));
   add(Toggle(Page::kGameplay, "faster_saves", "eatlead.no_save_message_hold"));
   add(Toggle(Page::kGameplay, "pause_focus", "eatlead.pause_on_focus_loss"));
-  add(Toggle(Page::kGameplay, "mute_focus", "apu.mute_unfocused"));
   // Only with the SDL input driver.
   add(Toggle(Page::kGameplay, "pad_focus", "hid.sdl.background_events"));
   // Read at start-up only; a restart now would resume at once, so it waits for the next start.
@@ -231,6 +255,7 @@ std::vector<Row> Build() {
   add(WithApplies(Button(Page::kGameplay, "switch_save", "save_slots.choose_on_next_start", Action::kChooseSave),
                   Applies::kRestart));
   add(Toggle(Page::kGameplay, "quit_items", "eatlead_quit.menu_items"));
+  add(Toggle(Page::kGameplay, "game_options_screen", kGameScreen));
   add(Button(Page::kGameplay, "reset_page", "", Action::kResetPage));
   add(Button(Page::kGameplay, "reset_all", "", Action::kResetAll));
 

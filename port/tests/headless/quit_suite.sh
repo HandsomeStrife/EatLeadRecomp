@@ -16,7 +16,9 @@
 #   R  ... B on NO answers NO; then the pause menu's own Quit, Left to YES, B answers NO; still
 #      paused in the level (B is not passed on to the pause menu), no quit
 #   U  the pause menu's own Quit, YES: back to the main menu, no quit
-#   C  pause > Options > Controller Layout (7 down from the top; PC Settings is the row after it)
+#   C  pause > Options > Controller Layout (7 down from the top; PC Settings is the row after it), on
+#      the game's own Options screen (eatlead_game.use_game_options_screen; by default Options opens
+#      PC Settings, whose Controller layout row walks there: settings_menu_suite.sh Y)
 #      still reaches the glyphs' dialog listener
 #   H  the 7 served files match quit_outputs.sha256
 #   F  a second start reuses the written files (no reading or patching)
@@ -123,7 +125,7 @@ for t in ${*:-D E M N O K W X P Q R U C H F}; do case $t in
      check "no quit" U lacks "$REQUESTED"
      count_is "it goes back to the main menu (shown twice)" U 2 "$MAIN_SHOWN" ;;
   C) "$here/run_game.sh" C 85 "--eatlead_debug.pad_script=$LEVEL,34:start,38:a,43:down,45:down,47:down,49:down,51:down,53:down,55:down,60:a,66:b" \
-       --eatlead_kbm.debug_log=true
+       --eatlead_kbm.debug_log=true --eatlead_game.use_game_options_screen=true
      check "the Controller Layout show reaches the glyphs" C has "eatlead_glyphs: show op .*ControllerLayout"
      check "no crash" C lacks "crash report" ;;
   H) [ -d "$out/D/cache" ] || "$here/run_game.sh" D 60 --eatlead_quit.debug_quit_after_s=5

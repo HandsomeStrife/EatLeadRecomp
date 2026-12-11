@@ -26,6 +26,7 @@
 #include <rex/ppc/recompiled_code.h>
 
 #include "eatlead_dialog_ops.h"
+#include "eatlead_game_options.h"
 #include "eatlead_game_state.h"
 #include "eatlead_pad.h"
 #include "eatlead_resume_logic.h"
@@ -248,6 +249,7 @@ REX_HOOK_RAW(sub_82235138) {
     LogChange();
   }
   __imp__sub_82235138(ctx, base);
+  eatlead::game_options::AfterSaveOp(static_cast<int>(number));
   if (log) {
     REXLOG_INFO("eatlead_resume: save op {:08X} op {} params {} -> {} '{}'", op, number,
                 Words(base, op + 0x10, 4), ctx.r3.u32, text);

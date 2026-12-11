@@ -16,6 +16,7 @@
 #include "eatlead_autoplay.h"
 #include "eatlead_cutscenes.h"
 #include "eatlead_focus.h"
+#include "eatlead_game_options.h"
 #include "eatlead_game_state.h"
 #include "eatlead_glyphs.h"
 #include "eatlead_kbm.h"
@@ -82,6 +83,7 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::focus::DebugSettings()));
+    REX_TRY_VOID(settings.Register(eatlead::game_options::Settings()));
     eatlead::focus::OnConfigure(GetAudio());
     REX_TRY_VOID(eatlead::launcher::Configure(*this, settings));
     return settings.Register(eatlead::Settings());
@@ -119,6 +121,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::resume::OnTitleLaunch(REX_PATHS().user_root.Get());
     REX_TRY_VOID(eatlead::glyphs::OnTitleLaunch(title));
     eatlead::kbm::OnTitleLaunch(title);
+    eatlead::game_options::OnTitleLaunch(title);
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
     eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
     eatlead::settings_menu::SetRollbackAvailable(eatlead::launcher::PreviousVersionKept());

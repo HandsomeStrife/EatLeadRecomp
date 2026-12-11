@@ -94,6 +94,13 @@ When it says **All set!**, click **Play**. If you want the disk space back, you 
 
 From now on, just use the **Eat Lead** shortcut on your desktop.
 
+**Settings:** **Options** (on the main menu or the pause menu) opens **PC Settings**, the one settings menu. The game's own
+options are in it too: the four volumes on the **Audio** page, **Brightness** on **Display**, and **Invert vertical aim**
+(controller and mouse together), **Controller aim speed** and **Controller layout** on **Controls**. They are the same in
+every save slot. The first time you play this version, your sound, brightness, aim speed and invert are copied over from
+your save, so nothing changes. If you would rather have the game's original Options screen back, it is a setting on the
+**Game** page.
+
 **The icon:** once the game has started, your shortcuts and the game window change to the icon on
 your Eat Lead disc. The taskbar button follows from the next start, not straight away. To keep the
 port's own icon, turn off **PC Settings › Display › Game icon from your disc**; the taskbar button
@@ -150,7 +157,7 @@ The original game keeps one save. On PC you can keep several, each one a separat
 achievements. Your existing save is **Save 1**, and it stays exactly where it always was.
 
 **To start a new game without losing your current one:**
-1. In the game, open **Options**, then **PC Settings**, go to the **Game** page, choose **Switch save** and press **A**. It
+1. In the game, open **Options** (it opens **PC Settings**), go to the **Game** page, choose **Switch save** and press **A**. It
    now says *Scheduled*.
 2. Press **X** to restart now, or just play on: it happens the next time you start the game. In a level, restarting loses
    what you did since your last checkpoint, so the game asks first.
