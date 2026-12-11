@@ -505,3 +505,100 @@ What headless runs showed (the debug pad script drives the menus; dialog names l
 - **Tests:** unit `TestPromptNamesThePlayersButtons`; skips suite run K (keyboard only) and a new D check (pad says Y).
   - Mutation: prompt built from the pad letters again → K fails 3 checks.
   - Mutation: `kYInPause` hard-coded to "Y" in English → the unit test fails 7 checks.
+
+## Chains, auto-skip, QTEs (fix/cutscene-skip-chain, 2026-12-11)
+Five playtest reports, one rule for "is this a skippable cutscene?". The code is in `eatlead_cutscenes_logic.h` (`Classify`,
+`SkipMachine`) and `eatlead_cutscenes.cpp` (hooks); the tests are `cutscenes_logic_test.cpp` and skips suite runs H Q U V G.
+
+### What the game does (static RE of `recomp/image.bin`, confirmed headless)
+- **The level object** (the world tick's r3/r30, CinematicSkip's r19) holds the cinematic state:
+  - flags at **+0x168**: `0x40` paused, `0x2` loading, **`0x1000` in a cinematic** (set with 0x600 by play-cinematic 0x822518D8),
+    **`0x4000` the playing cinematic's skip byte** (its descriptor's +0x1C, copied when it starts; left set after it ends),
+    `0x10000` the fast-forward runs, **`0x200000` a queued cinematic follows**;
+  - +0x380 the cinematic being started, **+0x384 a queued one** (handle).
+- **CinematicSkip 0x8225F3A8** runs only when `!(0x40|0x2|0x10000)` and `(0x1000 && 0x4000) || 0x200000`, before it looks at the
+  cine manager. Its fast-forward loop keeps going while that last test holds, so a *queued* cinematic (0x200000) is skipped by the
+  same skip: the game's own chain.
+- **The cine manager** (`[0x824FA3E8 + [0x824FA3F0]*4]`) has the cinematic's name at +0x08 (e.g. "Cine_JR1_Intro") and its
+  **handle at +0x30**: the 8-byte number that is also its file name (`Cinematics/7377C48CA2624CAF.cin` is level 1's opening). The
+  manager object outlives its controller (+0xF8) and keeps the last handle; play-cinematic refuses to play the handle it holds.
+- **Play-cinematic 0x822518D8**(level, &handle) resolves the handle through the game's and the loaded maps' tables
+  (0x821CD4F0); a cinematic of a map region not loaded yet does not resolve, and one that has played is dropped.
+- **Scripted chains** are the other kind: the level script plays the next cutscene when the last one ends (`OnCinematicEnded`,
+  `OnCinematicChained` in the script strings), in a normal frame after the fast-forward ended. Those are the ones players had to
+  skip one by one, e.g. `Lvl1_Close_cine_00`..`05`, `Lvl3_Clo_01`..`11`, `Cin_Lvl6_Mid_04_A`..`D`, `lvl8_mid3_01`..`04`.
+- **Pause:** the game script disables the pause menu during a cinematic's fades ("Disable Pause Game during fade-ins and
+  fade-outs", `PauseDisabled` on the human controller) and, seen headless, for a moment after its pause menu closes.
+- **Every cinematic** headless had flags 0xF001 while it ran and no gameplay camera writes (the player camera script stops);
+  gameplay writes ~60/s.
+
+### The rule (`Classify`)
+1. No cine manager with a controller: **none**.
+2. The cinematic is a listed QTE, or the boss-melee prompt dialog (`DG_BossMelee`) was shown while it ran: **QTE**. Never
+   prompted, never skipped (also the retail START skip: `BlockSkip`), and it ends a chain.
+3. The gameplay camera ran in the last 150 ms (the player has control: background dialogue), or the level flags fail
+   CinematicSkip's own test (the game cannot skip it): **background**. No prompt, no skip.
+4. Otherwise: **cutscene**.
+The hooks classify again at CinematicSkip's gates, so a pending skip can only open them while the cinematic is a cutscene.
+
+### QTEs (every one in the game)
+Found by the content: every `.cin` was searched for the script names of the input-driven sections. Nine run the boss-melee prompts
+(`StartDPrompt`, `StartOPrompt`, `StartFinalPrompt`, `Finish_Success`, `Finish_Failure`, the `DG_BossMelee` dialog in the game
+script, whose letterbox comment reads "unless in boss melee"); one runs a melee combo with input windows.
+| Cinematic | Handle (file) | Level |
+|-|-|-|
+| Lvl1_mid1_Cine_02 | 9635A88BAF3F8323 | 1, first mid-level scene |
+| Lvl1_mid2_Cine_02 | 518FE4F50BFB67C2 | 1, second mid-level scene |
+| Lvl3_mid8 | 95EA186A4C7E399B | 3 |
+| Lvl3_Boss_Sting | D2D7522E914EB6B3 | 3, Sting boss |
+| Boss_Sting1 | C78B78DCEA203720 | 3, Sting boss |
+| Lvl4_Mid3_01 | 278ED325D4DD26A9 | 4 |
+| Lvl4_Mid3_Boss | 532977AE29E10A0C | 4, boss |
+| Lvl4_Mid5_BossFight | 21B8C46DA4F4E4BE | 4, boss (Dexter) |
+| Boss_Tang_Final | 5E1AE0B12ECD80FA | final boss (Sonny Tang) |
+| CS_BillMoves_Sniper01 | 0F82100A4FC9D087 | sniper level (melee combo, `WaitForPlayerInput`, `InputWindow_Start`) |
+- Map files: the cinematics are not referenced by handle in the `.map` files (they are compressed or reference them otherwise),
+  so the level is read from the cinematic's name. A runtime check of the map each one plays in is left for the PC.
+- Looked at and **not** QTEs: `Cin_Lvl6_Mid_04_B/C/D` (`Dyn_altos_press_button` is Altos's own animation; the UI is his boss
+  card `DG_Altos_Cin_Intro`), `LVL8_WallyMelee` (a UI border and text, no input script; skipped normally headless),
+  `Lvl4_End_0x` ("hits" are sounds).
+- The `DG_BossMelee` dialog only protects an unlisted QTE from a manual skip pressed after its first prompt shows. A
+  chained or automatic skip fires about 0.1 s in, long before that, so for chains and auto-skip the list above is the
+  only protection (review: notes/review-skip-chain.md, finding 1). The list matches all 183 cinematics on the disc.
+
+### Background dialogue (item 5)
+`VO_*` cinematics (`VO_Wally_Taunt_01`..`03`, `VO_WallySpice_*`, `VO_Sniper_Briefing`, `VO_Objectives`, `VO_levelIntro`,
+`VO_Office`, `VO_Passage`, `VO_Dancers`, `VO_CineZombies`, `VO_Cin_QA_powerup`, `QA_Hint_01`, `lvl7_VO_Cin_QAhint`,
+`Lvl7_VO_QA_Hammer`, `VO_Matt_lvl3_sniper_rifle_01`, `VO_Demo_Cine_Transform`, `VO_Sniper_03_Ambush`, ...: 3-7 KB, audio and
+a script, no camera) run through the cine manager while the player plays on. The old test ("a cine manager with a controller")
+took them for cutscenes. Now the gameplay camera, and the level flags, decide. Not reproduced headless as the game plays them
+(none plays in the part of level 1 a script reaches); run G checks the flags half with a real cinematic whose skip byte is off.
+
+### Chains (item 1)
+- A skip (Y, START, retail START, auto) arms the chain. While it is armed, every cutscene that starts is skipped as soon as it
+  is classified, with CinematicSkip's 1.5 s minimum lowered to 60 ticks (0.1 s, hook at 0x8225F518) so each one only flashes.
+- The chain ends when the player has had control for 1.5 s (the gameplay camera runs for a moment between two scripted
+  cutscenes, ~1 s seen headless), a QTE or a movie starts, the game pauses outside a cutscene (a tutorial popup, a menu), no
+  cutscene has run for 10 s, a map loads (the next level's opening is its own scene), or the setting is turned off.
+- Side effects: every skip is the game's own fast-forward, which runs the cinematic's script to its end (the save at the end,
+  objectives, state changes), so a chained skip keeps them exactly as a single skip does.
+
+### Auto-skip (item 2)
+`eatlead.auto_skip_cutscenes` (off by default; PC Settings › Game › "Skip cutscenes automatically", five languages). Each
+cutscene is skipped as it starts, which arms the chain like any skip. QTEs and background dialogue are left alone. A cutscene
+CinematicSkip never takes is tried once (3 s), not again. Movies follow `always_skippable_cutscenes` and the logos `skip_intro`;
+auto-skip does not touch them (the story movie Intro.wmv still skips with A or START).
+
+### START that opens no pause menu (item 4)
+- After START in a cutscene the machine watches: if the game runs on unpaused for 500 ms and 8 world ticks, the pause was
+  refused. The prompt changes to "START  Skip cutscene" ("Esc  Skip cutscene" on keyboard) and the next START asks for the skip
+  directly (the game's own minimum kept). If that START opens the menu after all, the request is dropped and Y is the way.
+- A START within 1 s of the game unpausing proves nothing (the game ignores START then; a survey with START every 2.5 s found
+  that false positive in 9 of 24 cinematics). The first START alone never skips.
+- Which cutscenes refuse START: none found that refuse it throughout. Two headless surveys played 24 + 4 cinematics from
+  every level in place of level 1's opening (`debug_play_instead`) and pressed START during each one. Every refusal seen was
+  in a fade (the script's `PauseDisabled`) or just after an unpause; a later START paused. `MarineDrop_03`, `Lvl7_LD_Sting_P2_Start`,
+  `L4_LD_TC_Darling` and `Lvl7_LD_Open01` paused on START; `Elevator_WallyFight` and `ElevatorTransition_Top` have the retail
+  START skip (manager +0xC4). So the playtest report most likely comes from START pressed in a fade, or a cinematic that only
+  plays in its own map with a state the survey can't set. The machine covers both cases the same way: when the game ignores
+  START, the prompt says so and START skips. Confirming which cutscene the report was about needs the PC.

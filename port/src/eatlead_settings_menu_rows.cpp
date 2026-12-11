@@ -218,6 +218,7 @@ std::vector<Row> Build() {
             {"=Italiano", "6"}, {"=Español", "5"}}));
   add(Toggle(Page::kGameplay, "skip_intro", "eatlead.skip_intro"));
   add(Toggle(Page::kGameplay, "skippable", "eatlead.always_skippable_cutscenes"));
+  add(Toggle(Page::kGameplay, "auto_skip", "eatlead.auto_skip_cutscenes"));
   add(Toggle(Page::kGameplay, "faster_loads", "eatlead.no_min_load_time"));
   add(Toggle(Page::kGameplay, "faster_saves", "eatlead.no_save_message_hold"));
   add(Toggle(Page::kGameplay, "pause_focus", "eatlead.pause_on_focus_loss"));

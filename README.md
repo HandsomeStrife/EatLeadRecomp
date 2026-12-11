@@ -79,7 +79,7 @@ saves, updates and fixing problems.**
 | **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Done |
 | **Keyboard button prompts** | On-screen prompts show your keyboard keys instead of Xbox buttons | ✅ Done |
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
-| **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
+| **Skip any cutscene** | Every cutscene can be skipped (START, then Y), and one skip skips the cutscenes that follow it. Optionally skip them all automatically. Button-prompt fights are never skipped | ✅ Done (chains, auto-skip and the fight fix waiting for a Windows check) |
 | **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
 | **PC Settings menu** | Change every option here from inside the game, with no files to edit | ✅ Done (open it from **Options**) |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Done (first playtest release out) |

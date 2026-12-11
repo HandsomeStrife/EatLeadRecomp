@@ -1,0 +1,21 @@
+# Run U (skips_suite.sh, eatlead.auto_skip_cutscenes on): level 1's opening cutscene skips with no
+# input and no prompt; the chain ends at the tutorial popup that follows, which still shows.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+# The title screen pauses the front end; START there lets the menus run. Each press is repeated
+# until the game shows it took it, so a slow machine only makes the run slower.
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+# New game: A through the menu until the new-game map loads.
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+marker U level
+wait_for eatlead: cutscenes: skipping cinematic 120
+wait_for eatlead: game_state: paused 60
+marker U popup
+wait 2
+press_until A 4 eatlead: game_state: unpaused 90
+marker U end
+quit
