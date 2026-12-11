@@ -65,7 +65,7 @@ for run in ${*:-A B C D E K H Q U V G}; do case $run in
      check "the level's opening cutscene reaches CinematicSkip" D "has" "skippable_gate [1-9]"
      check "Y in the pause menu is taken" D "has" "Y in the pause menu"
      check "the menu closes" D "has" "pause menu closed"
-     check "Y skips the cutscene with the game's own skip" D "has" "skipping cinematic [0-9A-F]+ \(Y\)"
+     check "Y skips the cutscene with the game's own skip" D "has" "skipping cinematic [0-9A-F]+ [0-9A-F]+ \(Y\)"
      check "on a pad the pause menu prompt names Y" D "has" 'prompt shows "Y  Skip cutscene"'
      none_between "START alone pauses and does not skip" D "MARKER D START alone" \
        "MARKER D Y in the pause menu" "skipping cinematic"
@@ -88,7 +88,7 @@ for run in ${*:-A B C D E K H Q U V G}; do case $run in
      check "the movie prompt names Space and Esc" K "has" 'prompt shows "Space / Esc  Skip"'
      check "the pause menu prompt names Q" K "has" 'prompt shows "Q  Skip cutscene"'
      check "no prompt names a pad button" K "lacks" 'prompt shows "(.* )?(A|B|X|Y|START)[ ,]'
-     check "Q skips the cutscene with the game's own skip" K "has" "skipping cinematic [0-9A-F]+ \(Y\)" ;;
+     check "Q skips the cutscene with the game's own skip" K "has" "skipping cinematic [0-9A-F]+ [0-9A-F]+ \(Y\)" ;;
   # H: one skip skips the chain (playtest: "each must be skipped separately").
   H) "$here/run_game.sh" H 300 "${debug_args[@]}" "--eatlead.autoplay=$scripts/skips_H.txt" \
        "--eatlead_cutscenes.debug_play_instead=$opening=$close0,$close1,$close2"
@@ -98,7 +98,7 @@ for run in ${*:-A B C D E K H Q U V G}; do case $run in
      check "the second skips by itself" H "has" "skipping cinematic [0-9A-F]+ $close1 \(chain\)"
      check "the third skips by itself" H "has" "skipping cinematic [0-9A-F]+ $close2 \(chain\)"
      check "one Y for the three" H "has" "Y in the pause menu"
-     none_between "no second Y, no prompt after the Y" H "MARKER H Y" "MARKER H end" \
+     none_between "no second Y, no prompt after the skip" H "skip started, chain armed" "MARKER H end" \
        "Y in the pause menu|prompt shows"
      check "the chain ends when the player has control" H "has" "chain ended: the player has control" ;;
   # Q: a QTE ends the chain and is never skipped, by any press, and shows no prompt.
