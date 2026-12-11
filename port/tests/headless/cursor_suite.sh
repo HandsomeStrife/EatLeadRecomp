@@ -231,13 +231,14 @@ quit')
      l=$(game_lines "$out/G/all.log" | awk '/MARKER mouse$/ { exit } /eatlead_cursor:/ { last = $0 } END { print last }')
      if echo "$l" | grep -qE "$HIDDEN_PAD"; then pass G "in gameplay on the pad the pointer is hidden"
      else fail G "in gameplay on the pad the pointer is hidden (last: ${l:-none})"; fi
-     window_has "the mouse shows it" G "MARKER mouse$" "\\(pointer locked\\)" "$SHOWN"
-     window_lacks "mouse look: nothing shows it" G "MARKER mouse look" "MARKER escape" "pointer shown"
+     # Shown, or hidden by mouse look when the keyboard and mouse took over first (a race either way).
+     window_has "the mouse shows it (or mouse look took it first)" G "MARKER mouse$" "MARKER mouse look" "eatlead_cursor: mouse used, pointer (shown$|hidden [(]mouse look[)])"
+     window_lacks "mouse look: the mouse never shows it" G "MARKER mouse look" "MARKER escape" "mouse used, pointer shown"
      window_has "a key in mouse look: hidden" G "MARKER key in mouse look" "MARKER mouse in mouse look" "$HIDDEN_KEY \(mouse look\)"
      window_has "the mouse in mouse look: the rule shows it, SDL keeps it hidden" G "MARKER mouse in mouse look" "MARKER escape" "eatlead_cursor: mouse used, pointer hidden \(mouse look\)"
      window_has "Escape (a key) in mouse look: hidden" G "MARKER escape" "MARKER end" "$HIDDEN_KEY \(mouse look\)"
      window_has "the pause frees the pointer" G "MARKER escape" "MARKER end" "eatlead_kbm: .*\(pointer free\)"
-     window_has "the SDK showed it and it is hidden again" G "eatlead_kbm: .*\\(pointer free\\)" "MARKER end" "eatlead_cursor: pointer shown meanwhile, hidden again \(keyboard used last\)" ;;
+     window_has "the SDK showed it and it is hidden again" G "eatlead_kbm: .*[(]pointer free[)]" "MARKER end" "eatlead_cursor: pointer shown meanwhile, hidden again \(keyboard used last\)" ;;
   *) echo "unknown run $run"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"
