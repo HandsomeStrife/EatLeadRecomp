@@ -40,7 +40,7 @@ saves, updates and fixing problems.**
 
 **Report a problem**
 - The **Report a problem** link is at the bottom of the setup window (the screens that set up the game). There isn't one inside the game yet. We're working on it.
-- If the problem happened in the game: open **Options**, **PC Settings**, the **Updates** page, and choose **Open the install wizard**. Quit the
+- If the problem happened in the game: open **Options** (it opens PC Settings), the **Updates** page, and choose **Open the install wizard**. Quit the
   game, then start it again, click **Report a problem** at the bottom, then **Quit**. The game starts as normal next time.
 - It saves `EatLead-problem-report-<date>-<time>.zip` on your Desktop: a description of your PC, your PC Settings, where your game files are and the
   three newest logs. Your Windows user name and your PC's name are removed. Other folder names, like where your game file is, are left in. It doesn't
@@ -55,7 +55,7 @@ saves, updates and fixing problems.**
 
 **Keys and tools**
 - You don't need these to play. They help when you report a problem.
-- **F3** shows the frame rate. **F4** opens the engine's full settings list (use **PC Settings** in the game's Options instead, unless we ask).
+- **F3** shows the frame rate. **F4** opens the engine's full settings list (use **PC Settings**, which **Options** opens, instead, unless we ask).
   **F7** lists achievements. **`` ` ``** (the key under Esc) opens a console with the game's log.
 - Off unless switched on (we'll tell you how if we need them): **F10** marks the log when aiming goes wrong (`eatlead_kbm.debug_log`),
   and **F8** / **F9** nudge the camera (`eatlead_kbm.debug_keys`).
@@ -78,7 +78,7 @@ saves, updates and fixing problems.**
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
 | **Skip any cutscene** | Every cutscene can be skipped (START, then Y) | ✅ Done |
 | **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
-| **PC Settings menu** | Change every option here from inside the game, with no files to edit | ✅ Done (open it from **Options**) |
+| **PC Settings menu** | Change every option here from inside the game, with no files to edit. One menu: the game's own options (volumes, brightness, aim speed, invert) are in it too, the same for every save slot | ✅ Done (**Options** opens it; the game's original Options screen is a setting away) |
 | **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Done (first playtest release out) |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |

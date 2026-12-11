@@ -14,7 +14,7 @@
 
 namespace eatlead::settings_menu {
 
-enum class Page : uint8_t { kDisplay, kGraphics, kControls, kKeys, kGameplay, kUpdates, kCount };
+enum class Page : uint8_t { kDisplay, kGraphics, kAudio, kControls, kKeys, kGameplay, kUpdates, kCount };
 
 enum class Control : uint8_t {
   kToggle,    // a bool setting
@@ -33,7 +33,10 @@ enum class Applies : uint8_t {
   kNextStart,  // read at the next start (the updater), not counted in the banner
 };
 
-enum class Action : uint8_t { kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard, kChooseSave };
+enum class Action : uint8_t {
+  kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard, kChooseSave,
+  kControllerLayout,  // close the panel and walk to the game's Controller Layout screen
+};
 
 // How a slider's value is shown.
 enum class Number : uint8_t { kInt, kPercent, kDegrees, kTimes, kSensitivity };
@@ -135,6 +138,7 @@ struct Effect {
     kStartCapture,  // begin a key capture for the current row
     kRestart,       // restart the app now
     kClosed,
+    kControllerLayout,  // closed, to walk to the game's Controller Layout screen
   } kind = kNone;
   std::string what;  // for the log: the setting and its new value, or the action
 };
@@ -153,6 +157,9 @@ class Menu {
   // False when the launcher knows no previous version is kept: the Rollback row is hidden (unless a
   // rollback is already scheduled, so it can still be taken back). Unknown stays true.
   void SetRollbackAvailable(bool available) { rollback_available_ = available; }
+  // Whether the panel replaced the game's Options dialog, so the menu behind it has its Options row
+  // focused: only then can the Controller layout row walk there. Hidden otherwise.
+  void SetLayoutAvailable(bool available) { layout_available_ = available; }
 
   Effect Handle(Command command);
   // The end of a key capture: the key's binding text, or empty when it was canceled.
@@ -190,6 +197,7 @@ class Menu {
   size_t cursor_ = 0;
   bool in_level_ = false;
   bool rollback_available_ = true;
+  bool layout_available_ = false;
   bool show_advanced_[static_cast<size_t>(Page::kCount)] = {};
 };
 

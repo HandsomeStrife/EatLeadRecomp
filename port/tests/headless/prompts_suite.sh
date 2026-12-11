@@ -104,7 +104,7 @@ for run in ${*:-K R O P E M X}; do case $run in
      count_since "Enter on the pause menu does not press START" M 0 "MARKER enter on the pause menu" "$TITLE_START"
      has_since "Enter on the pause menu takes its first item (A)" M "MARKER enter on the pause menu" "Show[(] DG_Options"
      count_since "and the pause menu stays (no unpause from START)" M 0 "MARKER enter on the pause menu" "game_state: unpaused" ;;
-  # Escape (START's key) on the keyboard: START on the title, back (B) on the front end's Options,
+  # Escape (START's key) on the keyboard: START on the title, back (B) on PC Settings (Options),
   # START again in level 1, where it pauses the opening cutscene and Q skips it.
   X) "$here/run_game.sh" X 300 $LOG "--eatlead.autoplay=$here/../autoplay/prompts_back.txt"
      FRONT_BACK="eatlead_kbm: front end: the START keys press B"
@@ -114,9 +114,9 @@ for run in ${*:-K R O P E M X}; do case $run in
      if [ "$n" -eq 0 ]; then pass X "and is not turned into B there"; else fail X "and is not turned into B there ($n)"; fi
      n=$(window X "MARKER escape on options" "MARKER back on the main menu" | grep -cE "$FRONT_BACK")
      if [ "$n" -eq 1 ]; then pass X "Escape on Options presses B, once"; else fail X "Escape on Options presses B, once ($n)"; fi
-     n=$(window X "MARKER escape on options" "MARKER back on the main menu" | grep -cE "eatlead_resume: hide '")
-     # (a real hide line, not autoplay's echo of its own wait_for)
-     if [ "$n" -gt 0 ]; then pass X "and Options closes"; else fail X "and Options closes (no hide)"; fi
+     n=$(window X "MARKER escape on options" "MARKER back on the main menu" | grep -cE "settings_menu: closed$")
+     # (a real line, not autoplay's echo of its own wait_for)
+     if [ "$n" -gt 0 ]; then pass X "and PC Settings closes"; else fail X "and PC Settings closes"; fi
      has_since "back on the main menu: New Game opens the difficulty" X "MARKER new game" "Show[(] DG_Difficulty"
      count_since "in the level Escape is never B" X 0 "loading maps.3e7adf58b645e78e" "$FRONT_BACK"
      has_since "Escape pauses the level's cutscene" X "MARKER escape in the level" "game_state: paused$"

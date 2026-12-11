@@ -149,7 +149,9 @@ The player camera "brain" script (around string offset 455440 of `strings Games/
   "return early to test gameplay w/o aim-assist (also, to squeeze a bit of performance for build) - KM 9/18/08".
   `GetAimAssistValue` applies "friction" proportional to max turn speed, and pull is proportional to the change in view angle to the target.
   There is also: "don't do aim assist if player has been deadstick longer than the run/walk→idle blend time".
-- Options: `CameraSensitivity` ("Aim Speed" in the options menu) and `CameraInvertPitch` ("Invert Aim Pitch").
+- Options: `CameraSpeed` ("Aim Speed" in the options menu; `CameraSensitivity` is a different, unused profile value,
+  notes/options-merge.md) and `CameraInvertPitch` ("Invert Aim Pitch"). Both are PC Settings rows now
+  (`eatlead_game.aim_speed`, `eatlead_game.invert_aim`), and one invert covers the mouse too.
 - Units are **degrees** (comments mention heading ranges of [-90, 90] and 180/-180 wraparound).
 - The bullet comes from the camera ("There is about a 3 degree difference between AimHeading and camera heading, and since
   the bullet comes from the camera..."). **Rotating the camera is the same as aiming.**
@@ -196,7 +198,7 @@ Sampling point: the start of **InputTick 0x821116B0** (once per game frame, on t
 `yaw_deg = dx * kbm.sensitivity * 0.022 * zoomScale`, `pitch_deg = dy * ... * (invert ? -1 : 1)`. The 0.022 deg/count
 is the common PC default, so sensitivities carry over from other games. `zoomScale` is `kbm.zoom_sensitivity` (default: the
 ratio of zoomed to unzoomed FOV, read from the camera state or the zoom level the script sets via `SetZoom`). Respect the
-game's own invert option (`CameraInvertPitch`). The game's "Aim Speed" (`CameraSensitivity`) stays pad-only.
+game's own invert option (`CameraInvertPitch`). The game's "Aim Speed" (`CameraSpeed`) stays pad-only.
 
 ### 4.1 Tier B (target): direct camera rotation
 

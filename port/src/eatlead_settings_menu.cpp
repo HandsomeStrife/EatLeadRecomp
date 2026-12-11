@@ -4,6 +4,7 @@
 #include "eatlead_settings_menu.h"
 
 #include "eatlead_dialog_ops.h"
+#include "eatlead_game_options.h"
 #include "eatlead_game_state.h"
 #include "eatlead_kbm.h"
 #include "eatlead_pad.h"
@@ -232,11 +233,13 @@ void PutValue(toml::table& root, const rex::SettingBase& setting, const std::str
 // Saves the config, then writes the values kept for the next start into it. Save leaves out a
 // setting still at its default or title layer, which a held setting is, so they go in after it,
 // at every save.
+std::mutex g_save_mutex;  // the menu (UI or polling thread) and the game options' carry-over
 void SaveConfig() {
   const std::filesystem::path file = REX_PATHS().config_file.Get();
   if (file.empty()) {
     return;
   }
+  std::lock_guard save_lock(g_save_mutex);
   if (auto saved = REX_SETTINGS().Save(file); !saved) {
     REXLOG_WARN("settings_menu: cannot save {}: {}", file.string(), saved.error().GetDescription());
     return;
@@ -331,7 +334,7 @@ void DebugStallUi() {
 }
 
 const char* PageKey(Page page) {
-  constexpr const char* kKeys[] = {"page.display", "page.graphics", "page.controls",
+  constexpr const char* kKeys[] = {"page.display", "page.graphics", "page.audio",  "page.controls",
                                    "page.keys",    "page.gameplay", "page.updates"};
   const size_t index = static_cast<size_t>(page);
   return index < std::size(kKeys) ? kKeys[index] : "page.display";
@@ -390,6 +393,12 @@ void Apply(const Effect& effect, const char* source) {
       g_open = false;
       g_draining = true;
       REXLOG_INFO("settings_menu: closed");
+      break;
+    case Effect::kControllerLayout:
+      g_open = false;
+      g_draining = true;
+      REXLOG_INFO("settings_menu: closed for the controller layout");
+      game_options::StartControllerLayout();
       break;
     case Effect::kNone:
       break;
@@ -497,13 +506,26 @@ void MenuPadFilter(uint32_t user, pad::Gamepad& pad, bool& connected) {
   }
 }
 
-// The "PC Settings" row in the game's Options (served with the quit menu data): its ShowDialog op
-// opens the panel instead, and the game shows nothing, so Options stays up with the row focused.
-bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext&, u8*) {
-  if (kind != dialog_ops::Kind::kShow || op == 0 || op != quit::PcSettingsOp()) {
+// Two ShowDialog ops open the panel instead of what they show, and the game shows nothing, so the
+// menu behind stays up with the row focused:
+// - the "PC Settings" row in the game's Options (served with the quit menu data);
+// - the game's Options dialog itself (DG_Options, from the main menu's and the pause menu's Options
+//   rows): PC Settings holds its settings (eatlead_game_options.h), unless the player chose the
+//   game's own screen.
+bool OnOptionsRow(dialog_ops::Kind kind, u32 op, PPCContext& ctx, u8* base) {
+  if (kind != dialog_ops::Kind::kShow || op == 0) {
     return false;
   }
-  Open(Origin::kOptionsRow);
+  if (op == quit::PcSettingsOp()) {
+    Open(Origin::kOptionsRow);
+    return true;
+  }
+  const game_options::DialogName name = game_options::ClassifyDialog(game_options::OpText(ctx, base, op));
+  game_options::OnDialogShown(name);
+  if (name != game_options::DialogName::kOptions || !game_options::ShouldReplaceOptions()) {
+    return false;
+  }
+  Open(Origin::kGameOptions);
   return true;
 }
 
@@ -892,6 +914,10 @@ SettingsMenuSettings& Settings() {
   return g_settings;
 }
 
+void SaveSettings() {
+  SaveConfig();
+}
+
 std::string PromptKey(const char* binding, const char* pad_letter) {
   return ButtonLabel(binding, pad_letter);
 }
@@ -931,13 +957,17 @@ void Open(Origin origin) {
     if (g_open.load()) {
       return;
     }
+    g_menu.SetLayoutAvailable(origin == Origin::kGameOptions);
     g_menu.Open();
     g_nav.Reset(g_last_buttons.load());
     g_open = true;
     g_draining = false;
     g_debug_commands_run = false;
     REXLOG_INFO("settings_menu: opened ({}), page {}, language {}",
-                origin == Origin::kDebug ? "debug" : "Options row", PageKey(g_menu.GetPage()),
+                origin == Origin::kDebug        ? "debug"
+                : origin == Origin::kOptionsRow ? "Options row"
+                                                : "the game's Options",
+                PageKey(g_menu.GetPage()),
                 LangCode(g_lang));
   }
   if (g_ui && !g_dialog_added.exchange(true)) {

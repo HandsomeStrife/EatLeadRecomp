@@ -48,6 +48,9 @@ class SettingsMenuSettings final : public rex::SettingOwner {
 
 SettingsMenuSettings& Settings();
 
+// Saves the config file as the menu does (with the values kept for the next start). Any thread.
+void SaveSettings();
+
 // The save slot being played (launcher::ConfiguredSaveSlot), for the rollback question: older
 // versions have no slots and play Save 1.
 void SetSaveSlot(int slot);
@@ -63,11 +66,12 @@ void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 // game's language and the input isolation filter.
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
 
-enum class Origin { kDebug, kOptionsRow };
+enum class Origin { kDebug, kOptionsRow, kGameOptions };
 
-// Opens the panel. Any thread. The "PC Settings" row in the game's Options opens it through a
-// dialog-op listener that consumes the row's ShowDialog op; eatlead_settings_menu.debug_open_after_s
-// opens it for tests.
+// Opens the panel. Any thread. The main menu's and the pause menu's Options rows open it through a
+// dialog-op listener that consumes their ShowDialog(DG_Options) op (kGameOptions), as does the "PC
+// Settings" row when the game's own Options screen is in use (kOptionsRow);
+// eatlead_settings_menu.debug_open_after_s opens it for tests.
 void Open(Origin origin);
 
 // Any thread. While open, the game sees no pad input (buttons, triggers, sticks) and the keyboard

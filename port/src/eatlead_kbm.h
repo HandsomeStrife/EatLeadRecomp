@@ -44,9 +44,13 @@ class KbmSettings final : public rex::SettingOwner {
               "Stick aim: the mouse turn speed (degrees per second) that maps to a fully pushed "
               "right stick; faster mouse movement is clipped to it",
               rex::Range{5.0, 2000.0});
+  // Replaced by eatlead_game.invert_aim, which inverts the controller and the mouse together. Kept
+  // so a config from an older version loads, and read once: if it was on, invert_aim starts on
+  // (eatlead_game_options_logic.h, CarryOver). Older versions still read it after a rollback.
   REX_SETTING(bool, invert_y, false,
-              "Invert mouse up/down. Raw aim ignores the game's Invert Aim Pitch option, so use this; "
-              "with stick aim it applies on top of the game's option");
+              "Old setting, replaced by eatlead_game.invert_aim (read once, to carry the choice "
+              "over)",
+              rex::kDebugOnly);
   REX_SETTING(bool, aim_assist, false, "Keep the game's aim assist while aiming with the mouse");
   REX_SETTING(f64, walk_scale, 0.45, "How far the Walk key pushes the left stick (run is 1.0)",
               rex::Range{0.1, 1.0});

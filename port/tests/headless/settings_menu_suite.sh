@@ -11,10 +11,22 @@
 #   L  in a level, restart now asks first
 #   T  the front end left idle with the menu open (attract movie, timeouts)
 #   C  key capture on the Key bindings page: add a key, remove it, a capture that times out
-#   O  the PC Settings row at the end of the game's Options, from the main menu: its op is
-#      consumed, the A that opens and the B that closes the panel don't reach the game
+#   O  Options on the main menu opens PC Settings instead of the game's Options dialog (its
+#      ShowDialog is consumed, the dialog never shows); the A that opens and the B that closes the
+#      panel don't reach the game, and Options is still focused after it closes
 #   P  the same from the pause menu in a level
+#   F  with the game's own Options screen (eatlead_game.use_game_options_screen): Options shows the
+#      game's dialog again, reading the save's profile, and its PC Settings row opens the panel
 #   N  with the quit items off (eatlead_quit.menu_items=false), PC Settings is still in Options
+#   G  the game's options in PC Settings: brightness, the volumes (main menu and paused level),
+#      invert and aim speed; the game's reads return them and they take effect
+#   H  the save's profile is never written: a profile with the player's own values (set on the
+#      game's screen) is carried over once (invert migrated, a value set by the player kept), and
+#      Profile1's hash is the same after two boots that change every option
+#   Y  the Controller layout row walks to the game's Controller Layout screen; B backs out to the
+#      menu, where Options opens PC Settings again
+#   M  Invert vertical aim and the mouse in gameplay: Direct aim inverts, through the stick the game
+#      inverts (once, not twice)
 #   V  vibration off while the UI thread stalls (review SW3): the motor stop must not deadlock the game
 #   K  vibration turned off and the panel closed by the keyboard in one UI frame (review SW4): the
 #      motor stop still runs on the next poll, with the panel closed
@@ -70,8 +82,8 @@ wait 5
 press A'
 press_n() { for _ in $(seq 1 "$2"); do printf 'press %s\nwait 0.4\n' "$1"; done; }
 
-# Options: the eight game rows, then PC Settings. A is held: the press that opens the panel must
-# not be taken inside it.
+# The game's own Options (eatlead_game.use_game_options_screen): the eight game rows, then PC
+# Settings. A is held: the press that opens the panel must not be taken inside it.
 TO_PC_SETTINGS="press A
 wait 4
 marker in options
@@ -113,7 +125,7 @@ check_row() {
   check "the script ran without failures" "$1" has "autoplay: finished, 0 failure"
   check "no crash" "$1" lacks "crash report|Unhandled"
 }
-for t in ${*:-A I R L T C O P N W V K}; do case $t in
+for t in ${*:-A I R L T C O P F N G H Y M W V K}; do case $t in
   A) rm -f "$out/A.toml"
      f=$(script A "$TO_MENU
 wait_for settings_menu: opened 120
@@ -128,8 +140,7 @@ $(press_n LB 2)
 $(press_n DOWN 6)
 press RIGHT
 wait 0.5
-press LB
-wait 0.5
+$(press_n LB 2)
 press DOWN
 wait 0.5
 press LEFT
@@ -283,29 +294,75 @@ quit")
      check "a capture with no key ends after 10 s, changing nothing" C has "capture canceled -> capture canceled"
      check "Y restores the default keys" C has "default -> reset eatlead_keys.rt=LMB"
      check "the script ran without failures" C has "autoplay: finished, 0 failure" ;;
-  O) f=$(script O "$TO_MENU
+  O|P) # Options opens PC Settings: the menu behind keeps Options focused, so after B closes the
+     # panel, A opens it again. The game's Options never shows: its OnShow would read the options
+     # and set gamma (eatlead_game.debug_log logs both).
+     if [ "$t" = O ]; then to="$TO_MENU
+wait 4
+press DOWN
+wait 1"; secs=200; else to="$TO_LEVEL
+wait_for eatlead: loading maps.342be9db1b25fc10 300
+wait 9
+press START
+wait 3"; secs=300; fi
+     f=$(script "$t" "$to
+marker options
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 20
+wait 2
+hold B
+wait_for settings_menu: closed 10
+wait 1
+release B
+wait 3
+marker after close
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 20
+wait 2
+press B
+wait 3
+quit")
+     run "$t" "$secs" "$f" --eatlead_game.debug_log=true --eatlead_resume.debug_log=true
+     log=$out/$t/all.log
+     [ "$t" = P ] && check "in a level" P has "eatlead: loading maps.342be9db1b25fc10"
+     check "Options opens PC Settings" "$t" has "settings_menu: opened \(the game's Options\)"
+     check "the game's ShowDialog(DG_Options) is consumed" "$t" has "eatlead_dialog_ops: show op [0-9A-F]+ consumed"
+     n=$(between "$log" "MARKER options" "autoplay: finished" | grep -cE "eatlead_game: the game sets gamma|eatlead_game: read option [019] ")
+     if [ "$n" -eq 0 ]; then pass "$t" "the game's Options dialog never shows (no OnShow reads, no gamma set)"; else
+       fail "$t" "the game's Options dialog never shows ($n OnShow reads or gamma sets)"; fi
+     n=$(between "$log" "settings_menu: opened" "settings_menu: closed" | grep -c "settings_menu: accept")
+     if [ "$n" -eq 0 ]; then pass "$t" "the held A that opened the panel is not taken inside it"; else
+       fail "$t" "the held A that opened the panel is not taken inside it ($n accepts)"; fi
+     check "B closes the panel" "$t" has "settings_menu: closed"
+     n=$(between "$log" "MARKER after close" "autoplay: finished" | grep -c "settings_menu: opened (the game's Options)")
+     if [ "$n" -eq 1 ]; then pass "$t" "the held B stays in the panel: Options is still focused, A opens it again"; else
+       fail "$t" "the held B stays in the panel: Options is still focused, A opens it again ($n)"; fi
+     check "the script ran without failures" "$t" has "autoplay: finished, 0 failure"
+     check "no crash" "$t" lacks "crash report|Unhandled" ;;
+  F) # The old screen: Options shows the game's dialog (read from the profile), and its last row
+     # opens the panel (the path of before this feature, kept for the fallback).
+     f=$(script F "$TO_MENU
 wait 4
 press DOWN
 wait 1
 $TO_PC_SETTINGS
 $CLOSE_PANEL
 quit")
-     run O 200 "$f"
-     check "the row is served" O has "eatlead_quit: Options PC Settings item loaded"
-     check_row O ;;
-  P) f=$(script P "$TO_LEVEL
-wait_for eatlead: loading maps.342be9db1b25fc10 300
-wait 9
-press START
-wait 3
-$TO_PC_SETTINGS
-$CLOSE_PANEL
-press B
-wait 3
-quit")
-     run P 300 "$f"
-     check "in a level" P has "eatlead: loading maps.342be9db1b25fc10"
-     check_row P ;;
+     run F 200 "$f" --eatlead_game.use_game_options_screen=true --eatlead_game.debug_log=true \
+       --eatlead_game.music_volume=0.2
+     check "the game's own screen" F has "eatlead_game: the game's own Options screen"
+     check "the row is served" F has "eatlead_quit: Options PC Settings item loaded"
+     # The dialog reads its rows when it shows, just before the script's marker.
+     n=$(between "$out/F/all.log" "eatlead_game: profile loaded" "MARKER on pc settings" | grep -cE "read option [019] .*the game's own")
+     if [ "$n" -ge 3 ]; then pass F "the game's Options shows, reading the profile, not ours"; else
+       fail F "the game's Options shows, reading the profile, not ours ($n reads)"; fi
+     check "no value of ours reaches the game" F lacks "-> ours"
+     check "nothing of ours is applied (gamma, volumes)" F lacks "eatlead_game: (gamma|volumes) applied"
+     check_row F ;;
   N) f=$(script N "$TO_MENU
 wait 4
 press DOWN
@@ -316,7 +373,7 @@ wait 2
 press B
 wait 3
 quit")
-     run N 200 "$f" --eatlead_quit.menu_items=false
+     run N 200 "$f" --eatlead_quit.menu_items=false --eatlead_game.use_game_options_screen=true
      check "the quit rows are off" N lacks "Quit Game item loaded|Quit to Desktop item loaded"
      if ls -d "$out"/N/cache/eatlead_patch/eatlead-quit-*-noquit >/dev/null 2>&1 &&
         ! ls "$out"/N/cache/eatlead_patch/eatlead-quit-*-noquit/Maps >/dev/null 2>&1; then
@@ -325,6 +382,282 @@ quit")
      check "PC Settings is still served" N has "eatlead_quit: Options PC Settings item loaded"
      check "and opens the panel" N has "settings_menu: opened \(Options row\)"
      check "the script ran without failures" N has "autoplay: finished, 0 failure" ;;
+  G) # Each option from PC Settings, on a new profile: brightness and the effects volume on the
+     # main menu (live there), then in level 1's pause menu the music volume (applied when play
+     # resumes: nothing runs the game's scripts while its pause menu sits idle), invert and aim
+     # speed, which the camera reads once play resumes.
+     rm -f "$out/G.toml"
+     f=$(script G "$TO_MENU
+wait 6
+press DOWN
+wait 1
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 30
+wait 2
+marker main menu
+$(press_n UP 3)
+press RIGHT
+wait 1
+$(press_n RB 2)
+press RIGHT
+wait 2
+press B
+wait 3
+marker main menu closed
+press UP
+wait 1
+press A
+wait 5
+press A
+wait 5
+press A
+wait_for eatlead: loading maps.342be9db1b25fc10 300
+wait 12
+press START
+wait 3
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 30
+wait 2
+press DOWN
+wait 0.5
+press RIGHT
+wait 1
+press RB
+wait 0.5
+$(press_n DOWN 4)
+press A
+wait 0.5
+$(press_n DOWN 7)
+press RIGHT
+wait 1
+press B
+wait 3
+marker resume
+press B
+wait 10
+quit")
+     run G 400 "$f" --eatlead_game.debug_log=true
+     log=$out/G/all.log
+     check "brightness 40% -> 45%" G has "right -> eatlead_game.gamma=0.45$"
+     check "the gamma is stored for the game" G has "eatlead_game: gamma applied 0.45"
+     check "and the game rebuilt its ramp from it the next frame" G has "eatlead_game: gamma now 0.45, ramp flag 0"
+     check "effects 75% -> 80%" G has "right -> eatlead_game.effects_volume=0.8$"
+     n=$(between "$log" "MARKER main menu" "MARKER main menu closed" | grep -cE "volumes applied \(effects 0\.80, music 0\.75")
+     if [ "$n" -eq 1 ]; then pass G "on the main menu the volume applies at once"; else
+       fail G "on the main menu the volume applies at once ($n)"; fi
+     n=$(between "$log" "MARKER main menu" "MARKER main menu closed" | grep -cE "eatlead_game: bus [0-9A-F]+ volume 0\.800")
+     if [ "$n" -ge 4 ]; then pass G "the game's audio setup sets the effects buses to 0.8 ($n)"; else
+       fail G "the game's audio setup sets the effects buses to 0.8 ($n)"; fi
+     check "in the level: music 75% -> 80%" G has "right -> eatlead_game.music_volume=0.8$"
+     check "invert on" G has "accept -> eatlead_game.invert_aim=true"
+     check "aim speed 0.75 -> 0.8" G has "right -> eatlead_game.aim_speed=0.8$"
+     n=$(between "$log" "MARKER resume" "autoplay: finished" | grep -cE "volumes applied \(effects 0\.80, music 0\.80")
+     if [ "$n" -eq 1 ]; then pass G "the paused level's volume change applies when play resumes"; else
+       fail G "the paused level's volume change applies when play resumes ($n)"; fi
+     n=$(between "$log" "MARKER resume" "autoplay: finished" | grep -cE "read option 0 .*-> ours -1\.00")
+     if [ "$n" -ge 1 ]; then pass G "the game reads Invert Aim Pitch as inverted (-1)"; else
+       fail G "the game reads Invert Aim Pitch as inverted (-1)"; fi
+     n=$(between "$log" "MARKER resume" "autoplay: finished" | grep -cE "read option 1 .*-> ours 0\.80")
+     if [ "$n" -ge 1 ]; then pass G "the game reads Aim Speed 0.8"; else fail G "the game reads Aim Speed 0.8"; fi
+     for want in "^gamma = 0\.45" "^effects_volume = 0\.8(0*[0-9])?$" "^music_volume = 0\.8(0*[0-9])?$" \
+                 "^invert_aim = true" "^aim_speed = 0\.8(0*[0-9])?$"; do
+       check "written: $want" G has "$want" "$out/G.toml"
+     done
+     check "the script ran without failures" G has "autoplay: finished, 0 failure"
+     check "no crash" G lacks "crash report|Unhandled" ;;
+  H) # H0: on the game's own screen, a new player changes Invert, Aim Speed and Music and says YES:
+     # the game saves its profile (that is the game, on its own screen). H1: PC Settings, a config
+     # of before this feature (nothing of eatlead_game), the mouse's old invert off, and the voice
+     # volume given on the command line: the profile's values are carried over once, the voice is
+     # kept, then every option changes. H2: the next boot loads the config; nothing carried again.
+     # Profile1 is the same after H1 and H2 as after H0.
+     profile="B13EBABEBABEBABE/445007EB/00000001/Eat Lead/Profile1/Profile1"
+     rm -f "$out/H0.toml" "$out/H1.toml" "$out/H2.toml"
+     f=$(script H0 "$TO_MENU
+wait 6
+press DOWN
+wait 1
+press A
+wait_for Show\\( DG_Options 20
+wait 2
+press A
+wait 0.5
+press DOWN
+wait 0.5
+$(press_n RIGHT 2)
+press DOWN
+wait 0.4
+press DOWN
+wait 0.4
+$(press_n LEFT 4)
+press B
+wait 3
+marker yes
+press A
+wait 6
+quit")
+     run H0 200 "$f" --eatlead_game.use_game_options_screen=true --eatlead_resume.debug_log=true
+     n=$(between "$out/H0/all.log" "MARKER yes" "autoplay: finished" | grep -c "save op [0-9A-F]* op 14 ")
+     if [ "$n" -ge 1 ]; then pass H "H0: YES on the game's screen saves the profile"; else
+       fail H "H0: YES on the game's screen saves the profile (no op 14)"; fi
+     hash0=$(sha256sum "$out/H0/user/$profile" 2>/dev/null | cut -d' ' -f1)
+     f=$(script H1 "$TO_MENU
+wait_for eatlead_game: carried over 30
+wait 4
+press DOWN
+wait 1
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 30
+wait 2
+$(press_n UP 3)
+press RIGHT
+wait 0.5
+$(press_n RB 2)
+press RIGHT
+wait 0.5
+press DOWN
+wait 0.5
+press RIGHT
+wait 0.5
+press DOWN
+wait 0.5
+press RIGHT
+wait 0.5
+press DOWN
+wait 0.5
+press RIGHT
+wait 0.5
+press RB
+wait 0.5
+$(press_n DOWN 4)
+press A
+wait 0.5
+$(press_n DOWN 7)
+press RIGHT
+wait 1
+press B
+wait 4
+quit")
+     EATLEAD_SEED_USER="$out/H0/user" run H1 200 "$f" --eatlead_game.debug_log=true \
+       --eatlead_kbm.invert_y=false --eatlead_game.voice_volume=0.3
+     check "H1: the profile's values are carried over (invert from the profile, aim 0.85, music 0.55)" H \
+       has "carried over from the profile: invert true \(profile -1, mouse false\), aim speed 0\.85, effects 0\.75, music 0\.55" "$out/H1/all.log"
+     check "H1: a value the player set is kept" H has "kept the player's own: eatlead_game\.voice_volume$" "$out/H1/all.log"
+     check "H1: every option changed" H has "right -> eatlead_game.aim_speed=0.9$" "$out/H1/all.log"
+     check "H1: invert turned off" H has "accept -> eatlead_game.invert_aim=false" "$out/H1/all.log"
+     # toml++ writes 0.6 as 0.59999999999999998.
+     for want in "^carried_over = true" "^music_volume = 0\.(6(0*[0-9])?|59{6,}[0-9]*)$" "^aim_speed = 0\.9(0*[0-9])?$" \
+                 "^invert_aim = false" "^gamma = 0\.45"; do
+       check "H1 wrote: $want" H has "$want" "$out/H1.toml"
+     done
+     hash1=$(sha256sum "$out/H1/user/$profile" 2>/dev/null | cut -d' ' -f1)
+     f=$(script H2 "$TO_MENU
+wait_for eatlead_game: profile holds 30
+wait 2
+quit")
+     cp "$out/H1.toml" "$out/H2.toml" 2>/dev/null  # the next boot of the same install
+     EATLEAD_SEED_USER="$out/H1/user" run H2 150 "$f" --eatlead_game.debug_log=true
+     check "H2: nothing carried over again" H lacks "carried over from the profile" "$out/H2/all.log"
+     check "H2: the game's reads return the config's values (music 0.6)" H has "read option 3 .*-> ours 0\.60" "$out/H2/all.log"
+     check "H2: the profile still holds the game screen's values" H \
+       has "profile holds invert -1\.00, aim speed 0\.85, effects 0\.75, music 0\.55" "$out/H2/all.log"
+     # The profile load sets the profile's gamma (0.40); the setter override keeps ours (H1 set 0.45).
+     check "H2: after the profile loads, the gamma in use is still ours" H has "gamma in use 0\.45" "$out/H2/all.log"
+     hash2=$(sha256sum "$out/H2/user/$profile" 2>/dev/null | cut -d' ' -f1)
+     if [ -n "$hash0" ] && [ "$hash0" = "$hash1" ] && [ "$hash1" = "$hash2" ]; then
+       pass H "Profile1's hash is unchanged by both boots ($hash0)"; else
+       fail H "Profile1's hash is unchanged by both boots ($hash0 / $hash1 / $hash2)"; fi
+     for r in H0 H1 H2; do check "$r: the script ran without failures" H has "autoplay: finished, 0 failure" "$out/$r/all.log"; done ;;
+  Y) # Controller layout: the panel closes, A on the menu's Options row (still focused), the game's
+     # Options shows this once, seven Downs and A open the layout screen; B, B back to the menu, where
+     # Options opens PC Settings again.
+     f=$(script Y "$TO_MENU
+wait 6
+press DOWN
+wait 1
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 30
+wait 2
+$(press_n RB 3)
+$(press_n UP 5)
+press A
+wait_for controller layout: shown 20
+wait 3
+marker layout up
+press B
+wait 3
+press B
+wait 3
+marker back on the menu
+hold A
+wait 1
+release A
+wait_for settings_menu: opened 30
+wait 2
+press B
+wait 3
+quit")
+     run Y 220 "$f" --eatlead_resume.debug_log=true
+     check "the row closes the panel" Y has "settings_menu: closed for the controller layout"
+     check "the game's Options shows once" Y has "eatlead_game: the game's Options shows once, for Controller Layout"
+     check "the layout screen shows" Y has "Show\( DG_ControllerLayout "
+     check "and the walk ends there" Y has "eatlead_game: controller layout: shown"
+     check "it never gives up" Y lacks "controller layout: (gave up|stopped)"
+     n=$(between "$out/Y/all.log" "MARKER back on the menu" "autoplay: finished" | grep -c "settings_menu: opened (the game's Options)")
+     if [ "$n" -eq 1 ]; then pass Y "B, B back to the menu: Options opens PC Settings again"; else
+       fail Y "B, B back to the menu: Options opens PC Settings again ($n)"; fi
+     check "the script ran without failures" Y has "autoplay: finished, 0 failure"
+     check "no crash" Y lacks "crash report|Unhandled" ;;
+  M) # Invert vertical aim and the mouse, in gameplay (flow_G.txt's way in). Mouse down turns the
+     # view down (negative) with Direct aim; with invert on, up. Through the stick, the mouse layer
+     # never inverts (the game's camera script does, reading Invert Aim Pitch as -1 from us), so the
+     # stick goes the same way either way and the view is inverted once, not twice.
+     f=$(script M "$(sed -n '/^wait_for eatlead: loading/,/gameplay camera writes/p' "$here/../autoplay/flow_G.txt")
+wait 2
+marker raw normal
+mousemove 0 300 0.6
+wait 1
+set eatlead_game.invert_aim true
+wait 1
+marker raw inverted
+mousemove 0 300 0.6
+wait 1
+set eatlead_kbm.aim stick
+wait 1
+marker stick inverted
+mousemove 0 300 0.6
+wait 1
+set eatlead_game.invert_aim false
+wait 1
+marker stick normal
+mousemove 0 300 0.6
+wait 1
+marker end
+quit")
+     # Keyboard and mouse always on: the run is driven by pad presses, which would keep it on the pad.
+     run M 480 "$f" --eatlead_kbm.mode=kbm --eatlead_kbm.debug_log=true --eatlead_game.debug_log=true --eatlead_debug.log_game_state=true
+     log=$out/M/all.log
+     aim() {  # aim <desc> <from marker> <to marker> <regex>
+       local n; n=$(between "$log" "MARKER $2" "MARKER $3" | grep -cE "$4")
+       if [ "$n" -gt 0 ]; then pass M "$1"; else fail M "$1 (no match)"; fi
+     }
+     aim "Direct aim: mouse down looks down" "raw normal" "raw inverted" "raw aim dy \+[0-9]+ -> vertical -[0-9.]+ \(inverted here: false\)"
+     aim "Direct aim, inverted: mouse down looks up" "raw inverted" "stick inverted" "raw aim dy \+[0-9]+ -> vertical \+[0-9.]+ \(inverted here: true\)"
+     aim "through the stick, inverted: the mouse layer does not invert" "stick inverted" "stick normal" "stick aim dy \+[0-9]+ -> vertical -[0-9.]+ \(inverted here: false\)"
+     aim "and the game reads Invert Aim Pitch as inverted (-1)" "raw normal" "stick normal" "read option 0 .*-> ours -1\.00"
+     aim "through the stick, not inverted: the same stick direction" "stick normal" "end" "stick aim dy \+[0-9]+ -> vertical -[0-9.]+ \(inverted here: false\)"
+     n2=$(between "$log" "MARKER stick inverted" "MARKER end" | grep -cE "inverted here: true")
+     if [ "$n2" -eq 0 ]; then pass M "never inverted twice"; else fail M "never inverted twice ($n2)"; fi
+     check "the script ran without failures" M has "autoplay: finished, 0 failure"
+     check "no crash" M lacks "crash report|Unhandled" ;;
   W) # Both boots run the same steps: Display (UP wraps to the bottom: the cursor), Controls
      # (vibration, the two dead zones), then Game (pad in the background, resume, then X: resume
      # waits for the next start, so X must not restart for it). The first boot changes each row
@@ -335,7 +668,7 @@ wait 1
 $(press_n UP 2)
 press RIGHT
 wait 0.5
-$(press_n RB 2)
+$(press_n RB 3)
 $(press_n UP 4)
 press A
 wait 0.5
@@ -347,7 +680,7 @@ wait 0.5
 press RIGHT
 wait 0.5
 $(press_n RB 2)
-$(press_n DOWN 7)
+$(press_n DOWN 6)
 press A
 wait 0.5
 press DOWN
@@ -396,7 +729,7 @@ $steps")" --eatlead_settings_menu.debug_open_after_s=20
      rm -f "$out/V.toml"  # each run toggles vibration and saves it: start from the default (on)
      f=$(script V "$TO_MENU
 wait_for settings_menu: opened 120
-$(press_n RB 2)
+$(press_n RB 3)
 $(press_n UP 4)
 press A
 wait_for settings_menu: vibration off, motors stopped 20
@@ -420,7 +753,7 @@ quit")
      rm -f "$out/K.toml"  # as V: the run saves vibration off
      f=$(script K "$TO_MENU
 wait_for settings_menu: opened 120
-$(press_n RB 2)
+$(press_n RB 3)
 $(press_n UP 4)
 wait_for settings_menu: vibration off, motors stopped 20
 quit")
