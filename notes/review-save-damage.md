@@ -113,3 +113,70 @@ as a timestamp.
 ## Scripts (in the reviewer's scratchpad, deleted with it)
 `xvfbrace.sh` (finding 1), `realnotice.sh` / `realv.sh` / `realk.sh` / `realo.sh` (the real loop under null and Vulkan,
 Enter, click OK, Open folder then OK), and `wmclose.c` (sends `WM_DELETE_WINDOW`).
+
+# Re-review: PR #39 at 2bad639 (fixes for findings 1-3), 2026-12-11
+
+## Verdict: merge
+
+All three fixes do what they say. I found nothing new. The two mutations that survived last time are now caught.
+
+## What I ran
+- **Builds.** A fresh launcher-test build: **218 tests, 0 failures** (216 plus the 2 new ones). A fresh Linux Release
+  game build: no new warnings. The only ones are the existing miniz `#pragma message`, and in the test build an
+  existing unused-result warning in `test_uninstall.cpp`, a file this PR doesn't touch.
+- `slots_suite.sh` (K N B D L X) with the same `flow_suite.sh G` seed: **53/53**.
+
+## Finding 3 (the notice rule): fixed
+`DamageNoticeDue` now returns a copy when two things are true: its folder is named like one of the launcher's copies
+(`yyyymmdd-hhmmss[-n]`, checked by `IsKeptCopyName`), and its name isn't in `notice-seen.txt`. `DismissDamageNotice`
+appends every launcher-named copy to that file and never lists one twice.
+- **Can it hide a real new copy?** No, in practice. A new copy is hidden only if its exact name is already listed. The
+  collision check prevents that for copies that still exist. The one way left is that the player deletes a seen copy,
+  then the clock goes back to that same second and a new copy is made in it. I'm not counting that.
+- **Dismissing marks every listed copy as seen, not only the one on screen.** For older copies not yet in the list,
+  that is because the player closed the window during an earlier notice. A start makes at most one copy, so the player
+  has already been shown the notice for each of them. That's fine.
+- **Can it show for a healthy save?** Only for a launcher-named copy that has never been dismissed. Copying a kept folder
+  with Explorer gives "... - Copy", and `IsKeptCopyName` rejects that. If `notice-seen.txt` grows past 1 MB, which
+  would take tens of thousands of copies, the file won't read and every copy shows once more. The next dismissal
+  rewrites the list. Harmless.
+- **Old dismissal files** hold one name and a newline, and the new reader handles them. CRLF lines (a file edited in
+  Notepad) are trimmed when read. At worst, `find(name + "\n")` adds a duplicate line, which is harmless.
+- **Mutations** (launcher unit tests). All are caught:
+
+  | Mutation | Failures |
+  |-|-|
+  | The notice ignores the name rule | 5 |
+  | Dismissal lists only the newest copy (the old rule) | 7 |
+  | Only the newest copy can be due (the clock-back case hidden) | 1 |
+  | Dismissal throws away earlier names | 1 |
+  | The name rule accepts any name of 15 or more characters | 3 |
+  | *Last round's survivor:* "already kept" compares only with the newest copy | 3 (new test) |
+  | *Last round's survivor:* a backup with no save counts as good | 4 (new test) |
+
+  The source was restored and checked with `cmp`, and the suite passed 218/0 afterwards.
+
+## Finding 2 (xdg-open): fixed
+`sh -c 'xdg-open "$1" </dev/null >/dev/null 2>&1 &' sh <path>`: the path only ever reaches the shell as `$1`, inside
+double quotes, so it is never parsed as part of the command. `sh` exits at once, and the launcher reaps it with
+`waitpid`. The `xdg-open` it started belongs to init, which reaps it later. I tested it with a harness that linked the
+real `open_url.cpp` and put a fake `xdg-open` first on PATH. The fake logs its `$1` and then sleeps 30 s, standing in
+for one that never returns.
+- **No waiting:** 54 calls took 0.04 s in total.
+- **No injection:** the folder names `$(touch PWNED1)`, `` `touch PWNED2` ``, `x;touch PWNED3`, `q"uote`, `a'b`,
+  `back\slash`, `with space` and `-n` all reached `xdg-open` byte for byte. No file was created.
+- **No zombies:** the test process had 0 zombie children afterwards. A file instead of a folder is still refused.
+- **Side effect:** on Linux, `OpenFolder` now returns true whenever `sh` started, so "The folder couldn't be opened"
+  never shows there, even with `xdg-open` missing. The header says so ("true means it was asked to"). Linux is a
+  developer build only, and Windows still reports `ShellExecuteW` failures. Fine.
+
+## Finding 1 (Xvfb): fixed
+`Xvfb -displayfd 5` picks a free display itself and only writes the number once the server accepts connections. The
+suite waits for the number (up to 10 s), gives up if Xvfb died, and the trap kills it. I started three `-displayfd`
+servers at the same moment: they got :1, :0 and :2, all stayed alive, and all answered `xdpyinfo`. The suite's own run
+used this path.
+
+## Still needs a Windows check (Dan's PC)
+This hasn't changed since the first review: the notice's drawing and its pad, keyboard and mouse input. Also check
+**Open folder** in Explorer, including whether Explorer opens behind a fullscreen game window, and that the title-bar X
+during the notice exits the program.
