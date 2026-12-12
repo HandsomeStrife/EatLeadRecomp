@@ -120,7 +120,7 @@ for run in ${*:-K R O P E M X}; do case $run in
      has_since "back on the main menu: New Game opens the difficulty" X "MARKER new game" "Show[(] DG_Difficulty"
      count_since "in the level Escape is never B" X 0 "loading maps.3e7adf58b645e78e" "$FRONT_BACK"
      has_since "Escape pauses the level's cutscene" X "MARKER escape in the level" "game_state: paused$"
-     has_since "and Q skips it" X "MARKER q in the pause menu" "skipping cinematic [0-9A-F]+ [(]Y[)]" ;;
+     has_since "and Q skips it" X "MARKER q in the pause menu" "skipping cinematic [0-9A-F]+ [0-9A-F]+ [(]Y[)]" ;;
   *) echo "unknown run $run"; fails=$((fails + 1)) ;;
 esac; done
 echo "$fails failure(s)"

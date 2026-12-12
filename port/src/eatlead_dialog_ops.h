@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 #include <rex/ppc/context.h>
 
@@ -20,5 +21,9 @@ using Listener = bool (*)(Kind kind, uint32_t op, PPCContext& ctx, uint8_t* base
 // Adds a listener after the others; adding one that is already there does nothing. Call during
 // start-up (OnInit / OnTitleLaunch), not while the game runs.
 void AddListener(Listener listener);
+
+// The op's own debug text (its ToString, vtable slot 0x60, e.g. "CurrentUI.ShowDialog( DG_Splash"),
+// run on the guest stack below the caller's frame. Empty when the printer is not a known function.
+std::string PrintOp(PPCContext& ctx, uint8_t* base, uint32_t op);
 
 }  // namespace eatlead::dialog_ops

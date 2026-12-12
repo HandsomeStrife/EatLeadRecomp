@@ -179,6 +179,10 @@ std::expected<fs::path, std::string> WriteReport(const ReportContext& context, c
   for (const PreflightIssue& issue : Preflight(system)) summary += "Preflight: " + issue.headline + "\n";
   summary += "\nInstall: " + context.install_summary + "\n";
   summary += std::format("Portable: {}\n", context.paths.portable ? "yes" : "no");
+  // A launcher install updates and keeps its data differently: say so, since reports will differ.
+  summary += std::format("Recomp Launcher: {}\n", !context.paths.recomp_launcher ? "no"
+                                                  : context.paths.launcher_data ? "yes, with its data folder"
+                                                                                : "yes, usual folders");
   std::error_code ec;
   const fs::space_info space = fs::space(context.paths.local_root, ec);
   if (!ec) summary += "Free space (app data drive): " + Gib(space.available) + "\n";

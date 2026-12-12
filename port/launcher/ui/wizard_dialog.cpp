@@ -533,13 +533,17 @@ void WizardDialog::DrawDone() {
   }
   if (!model_.ShaderPrepSummary().empty()) ImGui::TextDisabled("%s", model_.ShaderPrepSummary().c_str());
   ImGui::Spacing();
-  bool updates = model_.CheckForUpdates();
-  const bool toggled =
-      ImGui::Checkbox("Check for updates when the game starts (recommended)", &updates);
-  if (toggled) {
-    model_.SetCheckForUpdates(updates);
-  } else if (Clicked(false)) {
-    model_.SetCheckForUpdates(!updates);
+  if (model_.UpdatesByRecompLauncher()) {
+    ImGui::TextDisabled("Recomp Launcher keeps the game up to date.");
+  } else {
+    bool updates = model_.CheckForUpdates();
+    const bool toggled =
+        ImGui::Checkbox("Check for updates when the game starts (recommended)", &updates);
+    if (toggled) {
+      model_.SetCheckForUpdates(updates);
+    } else if (Clicked(false)) {
+      model_.SetCheckForUpdates(!updates);
+    }
   }
   DrawDeleteIso();
   const WizardModel::IsoDeleteState iso = model_.IsoState();

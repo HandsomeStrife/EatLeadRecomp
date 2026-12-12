@@ -32,7 +32,8 @@ void PutLe32(std::vector<uint8_t>& out, uint32_t value) {
 }  // namespace
 
 fs::path TitleIconPath(const LauncherPaths& paths) {
-  if (paths.portable || paths.local_root.empty()) return {};
+  // Recomp Launcher players have none of the installer's shortcuts, and only the launcher's folders.
+  if (paths.portable || paths.recomp_launcher || paths.local_root.empty()) return {};
   return paths.local_root / kTitleIconName;
 }
 

@@ -158,7 +158,7 @@ for t in ${*:-A I R L T C O P F N G H M W V K E D}; do case $t in
 wait_for settings_menu: opened 120
 wait 1
 $(press_n LB 2)
-$(press_n DOWN 4)
+$(press_n DOWN 5)
 press A
 wait 0.5
 press Y
@@ -668,7 +668,7 @@ wait 0.5
 press RIGHT
 wait 0.5
 $(press_n RB 2)
-$(press_n DOWN 6)
+$(press_n DOWN 7)
 press A
 wait 0.5
 press DOWN

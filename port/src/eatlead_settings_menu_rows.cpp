@@ -86,6 +86,11 @@ Row GameOption(Row row) {
   return VisibleIf(std::move(row), kGameScreen, {"false"});
 }
 
+Row ForUpdater(Row row, Updater updater) {
+  row.updater = updater;
+  return row;
+}
+
 constexpr const char* kBindingNames[] = {
     "a",       "b",         "x",         "y",          "lb",           "rb",        "lt",
     "rt",      "l3",        "r3",        "start",      "back",         "dpad_up",   "dpad_down",
@@ -243,6 +248,7 @@ std::vector<Row> Build() {
             {"=Italiano", "6"}, {"=Español", "5"}}));
   add(Toggle(Page::kGameplay, "skip_intro", "eatlead.skip_intro"));
   add(Toggle(Page::kGameplay, "skippable", "eatlead.always_skippable_cutscenes"));
+  add(Toggle(Page::kGameplay, "auto_skip", "eatlead.auto_skip_cutscenes"));
   add(Toggle(Page::kGameplay, "faster_loads", "eatlead.no_min_load_time"));
   add(Toggle(Page::kGameplay, "faster_saves", "eatlead.no_save_message_hold"));
   add(Toggle(Page::kGameplay, "pause_focus", "eatlead.pause_on_focus_loss"));
@@ -259,18 +265,25 @@ std::vector<Row> Build() {
   add(Button(Page::kGameplay, "reset_page", "", Action::kResetPage));
   add(Button(Page::kGameplay, "reset_all", "", Action::kResetAll));
 
-  // Updates and game files: the launcher reads these before the game starts.
-  add(WithApplies(Toggle(Page::kUpdates, "check_updates", "updater.check_on_startup"), Applies::kNextStart));
-  add(WithApplies(Pick(Page::kUpdates, "channel", "updater.channel",
-                       {{"val.stable", "stable"}, {"val.beta", "beta"}}),
-                  Applies::kNextStart));
-  add(WithApplies(Pick(Page::kUpdates, "interval", "updater.check_interval_hours",
-                       {{"=1 h", "1"}, {"=3 h", "3"}, {"=6 h", "6"}, {"=12 h", "12"},
-                        {"=24 h", "24"}, {"=72 h", "72"}, {"=168 h", "168"}}),
-                  Applies::kNextStart));
-  add(WithApplies(Toggle(Page::kUpdates, "keep_previous", "updater.keep_previous_version"),
-                  Applies::kNextStart));
-  add(Button(Page::kUpdates, "rollback", "updater.rollback_on_next_start", Action::kRollback));
+  // Updates and game files: the launcher reads these before the game starts. Under Recomp Launcher
+  // our updater is off: its rows give way to a note that the launcher updates the game.
+  add(ForUpdater(Button(Page::kUpdates, "launcher_updates", "", Action::kNone), Updater::kRecompLauncher));
+  add(ForUpdater(WithApplies(Toggle(Page::kUpdates, "check_updates", "updater.check_on_startup"), Applies::kNextStart),
+                 Updater::kOurs));
+  add(ForUpdater(WithApplies(Pick(Page::kUpdates, "channel", "updater.channel",
+                                  {{"val.stable", "stable"}, {"val.beta", "beta"}}),
+                             Applies::kNextStart),
+                 Updater::kOurs));
+  add(ForUpdater(WithApplies(Pick(Page::kUpdates, "interval", "updater.check_interval_hours",
+                                  {{"=1 h", "1"}, {"=3 h", "3"}, {"=6 h", "6"}, {"=12 h", "12"},
+                                   {"=24 h", "24"}, {"=72 h", "72"}, {"=168 h", "168"}}),
+                             Applies::kNextStart),
+                 Updater::kOurs));
+  add(ForUpdater(WithApplies(Toggle(Page::kUpdates, "keep_previous", "updater.keep_previous_version"),
+                             Applies::kNextStart),
+                 Updater::kOurs));
+  add(ForUpdater(Button(Page::kUpdates, "rollback", "updater.rollback_on_next_start", Action::kRollback),
+                 Updater::kOurs));
   add(Button(Page::kUpdates, "verify", "installer.verify_on_next_start", Action::kVerify));
   add(Button(Page::kUpdates, "wizard", "installer.run_wizard", Action::kWizard));
   // Opens its own dialog: no setting.

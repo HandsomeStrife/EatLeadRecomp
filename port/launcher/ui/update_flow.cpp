@@ -37,6 +37,7 @@ UpdaterContext MakeContext(const LauncherPaths& paths, Transport* transport) {
   context.key = ReleaseKey();
   context.transport = transport;
   context.current = CurrentVersion();
+  context.managed_elsewhere = paths.recomp_launcher;
   return context;
 }
 
@@ -221,6 +222,11 @@ static bool RunStartupUpdatesWith(rex::app::TitleApp& app, LauncherWindow& windo
 
 bool RunStartupUpdates(rex::app::TitleApp& app, LauncherWindow& window, const LauncherPaths& paths,
                        const rex::CLIArgList& args) {
+  if (paths.recomp_launcher) {
+    // No prompt, no rollback offer, and .update isn't even read: the launcher owns this folder.
+    REXLOG_INFO("updater: off, Recomp Launcher updates this copy");
+    return false;
+  }
   UpdateDialog dialog;
   rex::ScopeGuard listening = app.GetUI().AddEventListener(dialog);
   std::optional<rex::ScopeGuard> shown;
@@ -235,6 +241,7 @@ bool RunStartupUpdates(rex::app::TitleApp& app, LauncherWindow& window, const La
 }
 
 void StartBackgroundCheck(const LauncherPaths& paths) {
+  if (paths.recomp_launcher) return;
   UpdaterSettings& settings = GetUpdaterSettings();
   if (!settings.check_on_startup.Get()) return;
   auto transport = std::shared_ptr<Transport>(MakeTransport());
@@ -256,6 +263,7 @@ void StartBackgroundCheck(const LauncherPaths& paths) {
 }
 
 std::jthread StartHealthTimer(const LauncherPaths& paths) {
+  if (paths.recomp_launcher) return {};
   return std::jthread([paths](std::stop_token stop) {
     const auto deadline = std::chrono::steady_clock::now() + kHealthyAfter;
     while (std::chrono::steady_clock::now() < deadline) {

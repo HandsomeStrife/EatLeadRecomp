@@ -1,0 +1,28 @@
+# Run H (skips_suite.sh): one skip skips a chain. The suite has level 1 play Lvl1_Close_cine_00, 01
+# and 02 back to back where it plays its opening cutscene (eatlead_cutscenes.debug_play_instead, the
+# next one started as soon as the last ends, as a level script chains them). START, then Y once in
+# the first; the other two must skip by themselves, without a prompt.
+wait_for eatlead: loading maps.ce314ea5f3f1f99e\.map 180
+# The title screen pauses the front end; START there lets the menus run. Each press is repeated
+# until the game shows it took it, so a slow machine only makes the run slower.
+wait_for eatlead: game_state: paused 60
+wait 1
+press_until START 3 eatlead: game_state: unpaused 60
+wait 2
+# New game: A through the menu until the new-game map loads.
+press_until A 4 eatlead: loading maps.3e7adf58b645e78e\.map 120
+wait_for eatlead: playing movie Intro 120
+press_until A 2 eatlead: movie Intro returned 60
+wait_for eatlead: cutscenes: cinematic 6945538254665F0B is a cutscene 120
+wait 3
+marker H START
+press START
+wait_for eatlead: game_state: paused 30
+wait 2
+marker H Y
+press Y
+wait_for eatlead: cutscenes: skipping cinematic .*4EB788E54507A27E 60
+wait_for eatlead: cutscenes: chain ended 60
+marker H end
+wait 2
+quit

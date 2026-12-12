@@ -373,6 +373,13 @@ constexpr Text kTexts[] = {
       "In einer Zwischensequenz START, dann Y drücken, um sie zu überspringen. Aus behält die Originalregeln.",
       "Durante un filmato premi START, poi Y per saltarlo. No mantiene le regole originali.",
       "En una cinemática pulsa START y luego Y para omitirla. No mantiene las reglas originales."}},
+    {"row.auto_skip", {"Skip cutscenes automatically", "Passer les cinématiques automatiquement", "Zwischensequenzen automatisch überspringen", "Salta i filmati automaticamente", "Omitir cinemáticas automáticamente"}},
+    {"help.auto_skip",
+     {"Every cutscene skips by itself, with the ones that follow it. Fights with button prompts still play.",
+      "Chaque cinématique se passe d'elle-même, avec celles qui la suivent. Les combats à boutons se jouent toujours.",
+      "Jede Zwischensequenz wird von selbst übersprungen, samt den folgenden. Kämpfe mit Tastenanzeigen laufen weiter.",
+      "Ogni filmato si salta da solo, insieme a quelli che lo seguono. I combattimenti con i tasti a schermo restano.",
+      "Cada cinemática se omite sola, junto con las que la siguen. Los combates con botones en pantalla se siguen jugando."}},
     {"row.faster_loads", {"Faster level loads", "Chargements plus rapides", "Schnellere Ladezeiten", "Caricamenti più rapidi", "Cargas más rápidas"}},
     {"help.faster_loads",
      {"Drop the 2 second minimum the game holds every loading screen.",
@@ -498,6 +505,20 @@ constexpr Text kTexts[] = {
       "del juego (volúmenes, brillo, apuntado). Tus partidas no cambian."}},
 
     // Updates
+    {"row.launcher_updates",
+     {"Updates come from Recomp Launcher", "Mises à jour par Recomp Launcher", "Updates über Recomp Launcher",
+      "Aggiornamenti tramite Recomp Launcher", "Actualizaciones mediante Recomp Launcher"}},
+    {"help.launcher_updates",
+     {"Recomp Launcher started the game and keeps it up to date, so the game's own update checks, "
+      "update channel and rollback are off. Update or change version in Recomp Launcher.",
+      "Recomp Launcher a lancé le jeu et le tient à jour : les vérifications de mise à jour, le canal "
+      "et le retour en arrière du jeu sont désactivés. Mettez à jour ou changez de version dans Recomp Launcher.",
+      "Recomp Launcher hat das Spiel gestartet und hält es aktuell, daher sind die Update-Prüfung, der "
+      "Update-Kanal und das Zurückkehren des Spiels aus. Aktualisiere oder wechsle die Version in Recomp Launcher.",
+      "Recomp Launcher ha avviato il gioco e lo tiene aggiornato, quindi i controlli degli aggiornamenti, "
+      "il canale e il ritorno alla versione precedente del gioco sono disattivati. Aggiorna o cambia versione in Recomp Launcher.",
+      "Recomp Launcher inició el juego y lo mantiene actualizado, así que la búsqueda de actualizaciones, "
+      "el canal y la vuelta atrás del juego están desactivados. Actualiza o cambia de versión en Recomp Launcher."}},
     {"row.check_updates", {"Check for updates", "Rechercher les mises à jour", "Nach Updates suchen", "Cerca aggiornamenti", "Buscar actualizaciones"}},
     {"help.check_updates",
      {"Check GitHub for a new version when the game starts. Only GitHub is contacted.",
