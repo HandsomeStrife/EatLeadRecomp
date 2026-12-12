@@ -128,7 +128,7 @@ a few fixes to it in our fork, [HandsomeStrife/rexglue-sdk](https://github.com/H
    - The SDK's install registers itself in the CMake user package registry; the scripts remove that entry again.
    - Rerun this step whenever the submodule pin moves. Whoever moves the pin also sets `EATLEAD_SDK_BASE_VERSION` and
      `EATLEAD_SDK_MIN_PATCHES` in `port/cmake/EatleadSdkVersion.cmake` from `git describe --tags` of the new pin
-     (`v0.13.1-11-gf0c1a4a` is base 0.13.1 with 11 commits of ours).
+     (`v0.13.1-15-gaf22f27` is base 0.13.1 with 15 commits of ours).
 4. **Build:**
    ```
    cd port

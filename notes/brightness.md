@@ -269,23 +269,23 @@ earlier eatlead/* branches are):**
 | SDK: `VdGetCurrentDisplayGamma` answers 2 whatever the setting | SDK unit test red (3 assertions); suite S and B red (PC monitor 50.4) |
 | Port: the ramp-dirty flag not set on a change | suite S red (PC monitor 49.9 switched live); B still passes, as expected |
 | Port: TV's value 1, PC monitor's value 3, the choices swapped, a rebuild on first sight, never a rebuild, the row tagged Restart | unit test red for each |
-| Port (after review): the install state ignored, the 4451b66 rule (no rebuild on first sight), the setting going away counted as a change, the last frame not remembered | unit test red for each |
+| Port (after review): the install state ignored, so the first frame is the baseline (4451b66's behaviour); the setting going away counted as a change; the last frame never remembered | unit test red for each |
 | SDK (after review): `display_gamma_power` range widened to 0–3 | SDK unit test red |
 
-## What's needed to ship it (manager's call)
-- Merge `eatlead/display-gamma-type` into the fork's `eatlead/main` (it merges cleanly onto 306e250; tested as a local
-  merge, `v0.13.1-14-g5f85233`, not pushed), then move the port's submodule pin to the new `eatlead/main` and set
-  `EATLEAD_SDK_MIN_PATCHES` in `port/cmake/EatleadSdkVersion.cmake` to the new count (14 if nothing else lands first),
-  with its comment, and rebuild the shared SDK install.
-- Until then this branch builds against today's pinned SDK and simply shows no Display type row.
+## Landed with the SDK pin
+- The fork's `eatlead/main-next` is `eatlead/main` (306e250) plus a merge of `eatlead/display-gamma-type`: `af22f27`,
+  `git describe` `v0.13.1-15-gaf22f27`. The submodule points at it and `EATLEAD_SDK_MIN_PATCHES` is 15.
 
-## Merging with PR #43 (feat/one-settings-menu)
-- #43 adds **Brightness** at the same place (after Keep aspect ratio), so `eatlead_settings_menu_rows.cpp` has one small
-  conflict. Resolution: keep both, **Brightness first, then Display type** (the help text points at Brightness).
-- Everything else merges cleanly with #43 (the CMake source list and the test's `main()` were placed to avoid it). #43
-  has its own conflicts with main that are not from this branch.
-- The help mentions Brightness, which exists only once #43 is in. If this lands first, the game's own Options gamma is
-  the brightness control until then.
+## Who owns gamma (with Brightness, PR #43)
+- **The gamma value** `f32 [0x82411674]` has one owner: `eatlead_game_options.cpp`. It stores PC Settings > Brightness there
+  and overrides the game's own setter, or leaves the profile's value with `eatlead_game.use_game_options_screen`.
+- **The display type** has one owner: the SDK setting `kernel.display_gamma_type`. `eatlead_display_type.cpp` never writes
+  the gamma value.
+- **The dirty flag** `u8 [0x8244DDF7]` is shared. Either one only ever sets it to 1, on the game thread, and only the game
+  clears it. Its single rebuild reads the current gamma and the current type, so the order of changes does not matter and
+  two changes in one frame need one rebuild.
+- On the Display page, Brightness comes first, then Display type. Counting Up from the top, Brightness is now 4 presses
+  away on Linux and 5 on Windows (the disc icon row).
 
 ## To compare by eye on a real monitor (Dan's PC; not done here)
 1. D3D12, fullscreen, title screen: switch TV → PC monitor → TV in PC Settings. The picture must change at once, with no

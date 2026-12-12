@@ -5,6 +5,9 @@
 // hands it to D3D's SetGammaRamp, which converts it for the display type VdGetCurrentDisplayGamma
 // reports. Setting the flag after the type changes makes the game run that path again with its
 // own gamma value, the same two stores' second half as its Options screen (console op 14).
+//
+// This file never writes the gamma value f32 [0x82411674]: that belongs to eatlead_game_options.cpp
+// (Brightness). Both only raise the flag, on the game thread, and the game's one rebuild reads both.
 
 #include "eatlead_display_type.h"
 
