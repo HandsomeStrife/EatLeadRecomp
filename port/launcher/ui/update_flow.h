@@ -12,6 +12,9 @@
 
 namespace eatlead::launcher {
 
+// Under Recomp Launcher (paths.recomp_launcher) none of these touch the network or .update: the
+// launcher updates the game, and two updaters must never work on one folder.
+
 /**
  * Before the title: finishes or undoes an interrupted update, honours updater.rollback_on_next_start,
  * offers a rollback after repeated failed starts, and offers an update found by the last check.

@@ -35,6 +35,9 @@ enum class Applies : uint8_t {
 
 enum class Action : uint8_t { kNone, kResetPage, kResetAll, kRollback, kVerify, kWizard, kChooseSave, kReport };
 
+// Which updater a row belongs to: Recomp Launcher updates the copies it starts, and ours is off.
+enum class Updater : uint8_t { kAny, kOurs, kRecompLauncher };
+
 // How a slider's value is shown.
 enum class Number : uint8_t { kInt, kPercent, kDegrees, kTimes, kSensitivity };
 
@@ -65,9 +68,12 @@ struct Row {
   std::string visible_setting;
   std::vector<std::string> visible_values;
   Action action = Action::kNone;
+  Updater updater = Updater::kAny;
 
   // Every setting the row reads or writes.
   std::vector<std::string> Settings() const;
+  // False for a note (an action row with no action): A does nothing there, so no prompt offers it.
+  bool Selectable() const { return !(control == Control::kAction && action == Action::kNone); }
 };
 
 // The menu's rows, in page order. eatlead_settings_menu_rows.cpp.
@@ -187,6 +193,9 @@ class Menu {
   // False when the launcher knows no previous version is kept: the Rollback row is hidden (unless a
   // rollback is already scheduled, so it can still be taken back). Unknown stays true.
   void SetRollbackAvailable(bool available) { rollback_available_ = available; }
+  // Recomp Launcher started the game: our updater's rows are hidden (and left alone by Reset), its
+  // note is shown. Unknown stays false: our own updater's rows.
+  void SetUpdatesByRecompLauncher(bool launcher) { recomp_launcher_ = launcher; }
 
   Effect Handle(Command command);
   // The end of a key capture: the key's binding text, or empty when it was canceled.
@@ -231,6 +240,7 @@ class Menu {
   Effect ResetRow(const Row& row);
   Effect ResetRows(bool all_pages);
   Effect DoAction(const Row& row);
+  bool ForThisUpdater(const Row& row) const;
   Effect HandleReport(Command command);
   Effect Set(std::string_view name, std::string_view value);
   std::optional<size_t> CurrentChoice(const Row& row) const;
@@ -243,6 +253,7 @@ class Menu {
   size_t cursor_ = 0;
   bool in_level_ = false;
   bool rollback_available_ = true;
+  bool recomp_launcher_ = false;
   bool show_advanced_[static_cast<size_t>(Page::kCount)] = {};
   ReportPhase report_phase_ = ReportPhase::kEdit;
   ReportItem report_item_ = ReportItem::kKind;

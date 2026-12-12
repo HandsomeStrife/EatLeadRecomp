@@ -36,6 +36,11 @@ struct UpdaterContext {
   MinisignPublicKey key;
   Transport* transport = nullptr;
   Version current;
+  /**
+   * Recomp Launcher updates this copy (RECOMPLAUNCHER=1): nothing is fetched, read from or written
+   * to .update, and nothing is offered, swapped or rolled back. See notes/recomp-launcher.md.
+   */
+  bool managed_elsewhere = false;
   /** Tests only: called after each file move of a swap ("backup", "place", "remove"). */
   std::function<void(std::string_view what, const std::string& path)> after_move;
 

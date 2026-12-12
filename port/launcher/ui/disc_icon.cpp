@@ -31,7 +31,7 @@ rex::ui::IUISystem* g_ui = nullptr;
 // Set once in DiscIconOnTitleLaunch, before the worker and the watch start; read-only after.
 std::vector<uint8_t> g_png;
 std::vector<uint8_t> g_ico;
-fs::path g_ico_path;  // Empty in portable mode.
+fs::path g_ico_path;  // Empty in portable mode and under Recomp Launcher.
 fs::path g_exe;
 
 std::mutex g_mutex;
@@ -42,7 +42,7 @@ std::unique_ptr<rex::ScopeGuard> g_watch;
 
 /** Writes title.ico when it's missing or different, then points the shortcuts at it or back. */
 void ApplyToShortcuts(bool from_disc) {
-  if (g_ico_path.empty()) return;  // Portable.
+  if (g_ico_path.empty()) return;  // Portable, or Recomp Launcher.
   bool icon_file = false;
   std::string error;
   if (from_disc) {
@@ -137,11 +137,14 @@ void DiscIconOnTitleLaunch(rex::kernel::TitleRuntime& title, rex::ui::IUISystem&
   g_ui = &ui;
   g_png = std::move(png);
   g_ico = std::move(*ico);
-  // Portable mode keeps no file and leaves shortcuts alone (it has none of the installer's); the
-  // window still shows the disc icon.
-  g_ico_path = TitleIconPath(CurrentPaths());
+  // Portable mode and Recomp Launcher keep no file and leave shortcuts alone (they have none of the
+  // installer's); the window still shows the disc icon.
+  const LauncherPaths paths = CurrentPaths();
+  g_ico_path = TitleIconPath(paths);
   g_exe = CurrentExePath();
-  if (g_ico_path.empty()) REXLOG_INFO("launcher: disc icon: portable mode, the window only");
+  if (g_ico_path.empty()) {
+    REXLOG_INFO("launcher: disc icon: {}, the window only", paths.recomp_launcher ? "Recomp Launcher" : "portable mode");
+  }
   g_worker = std::make_unique<std::jthread>(Work);
   g_watch = std::make_unique<rex::ScopeGuard>(g_settings.from_disc.Bind(OnChange));
 #else
