@@ -37,6 +37,7 @@ saves, updates and fixing problems.**
 
 **Updating**
 - When a new version is out, the game offers to update itself when you start it. Click **Update**. Your saves and settings are kept.
+- If you start the game from Recomp Launcher, the launcher keeps it up to date instead, and the game doesn't offer its own updates.
 
 **Report a problem**
 - In the game: pause, then open **Options** (it opens PC Settings), the **Updates** page, and choose **Report a problem**. The game stays paused while it's open.
@@ -71,7 +72,7 @@ saves, updates and fixing problems.**
 | Improvement | What it means for you | Status |
 |-|-|-|
 | **Runs natively on Windows** | No emulator. The game's own code runs directly on your PC | ✅ Done |
-| **60 frames per second** | Twice as smooth as the original 30fps, using the engine's own built-in 60fps mode | ✅ Done (being play-tested) |
+| **60 frames per second** | Twice as smooth as the original 30fps, using the engine's own built-in 60fps mode. Button-prompt fights and slow motion should no longer run out in half the time (not yet timed in a real boss fight; the very slowest slow motion still runs fast) | ✅ Done (being play-tested) |
 | **Flickering labels fixed** | Labels and decals on objects no longer flicker in and out | ✅ Fixed (our fix to the graphics engine) |
 | **Fast startup** | No long black screen while graphics are prepared (56 seconds down to about 1) | ✅ Done |
 | **Sharper image** | The game renders at double resolution and scales down to your screen, smoothing jagged edges | ✅ Done (2x is the default) |
@@ -79,14 +80,18 @@ saves, updates and fixing problems.**
 | **Keyboard and mouse** | Proper mouse aim (1:1, no stick feel), every action on a key, rebindable | ✅ Done |
 | **Keyboard button prompts** | On-screen prompts show your keyboard keys instead of Xbox buttons | ✅ Done |
 | **Skip the intro logos** | Starts straight at the main menu | ✅ Done |
-| **Skip any cutscene** | Every cutscene can be skipped (START, then Y), and one skip skips the cutscenes that follow it. Optionally skip them all automatically. Button-prompt fights are never skipped | ✅ Done (chains, auto-skip and the fight fix waiting for a Windows check) |
+| **Skip any cutscene** | Every cutscene can be skipped (START, then Y), and one skip skips the cutscenes that follow it. Optionally skip them all automatically. Button-prompt fights are never skipped | ✅ Done (chains and auto-skip new in the third playtest) |
 | **Quit button** | A *Quit Game* option in the main menu and *Quit to Desktop* in the pause menu (the original had none) | ✅ Done |
 | **PC Settings menu** | Change every option here from inside the game, with no files to edit. One menu: the game's own options (volumes, brightness, aim speed, invert) are in it too, the same for every save slot. A page showing the controller's buttons comes later, as our own page | ✅ Done (**Options** opens it; the game's original Options screen is a setting away) |
-| **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates | ✅ Done (first playtest release out) |
+| **Easy installer and updater** | Setup.exe plus a guided "point it at your ISO" install, and automatic updates. Recomp Launcher takes over the updates when it starts the game | ✅ Done |
+| **Report a problem** | Saves a report zip to send us, from inside the game (Options, Updates page) or from the setup window | ✅ Done |
 | **Faster loading** | Removes artificial waits the original added to loading and saving | ✅ Done |
 | **Pause when you alt-tab** | The game pauses and goes quiet when you switch to another window | ✅ Done |
 | **Resume where you left off** | Optionally start straight back at your last checkpoint | ✅ Done (switch it on in PC Settings) |
-| **Save slots** | Keep several playthroughs side by side, so you can start a new game without losing your current one | ✅ Done, waiting for a Windows check (next playtest: **Switch save** in PC Settings; see PLAYTEST.md) |
+| **Save slots** | Keep several playthroughs side by side, so you can start a new game without losing your current one. A copy of your last good save is kept if a save looks damaged | ✅ Done (**Switch save** on the Game page of PC Settings; see PLAYTEST.md) |
+| **Display type** | A *PC monitor* setting, for when dark areas look too dark on a monitor | ✅ Done (in PC Settings, Display) |
+| **Pointer hides on the pad** | The mouse pointer goes when you use the controller or keyboard, and comes back when you move the mouse | ✅ Done |
+| **Your disc's icon** | The shortcuts and the game window use the icon from your own game disc | ✅ Done (can be turned off in PC Settings, Display) |
 | **No stutter on first play** | Graphics are prepared during install, so nothing pops in later | ✅ Done (the shader lists ship with the release) |
 | **Upscaling and sharpening (FSR1 / CAS)** | Extra sharpness options, and better performance on slower PCs | ✅ Done (in PC Settings) |
 | **Better shadows** | Softer, cleaner shadows, fixing some hard shadow lines on objects | 📋 Planned |

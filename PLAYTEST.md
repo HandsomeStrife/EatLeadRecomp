@@ -100,7 +100,8 @@ options are in it too: the four volumes on the **Audio** page, **Brightness** on
 game's picture of the controller (its Controller Layout screen) isn't in PC Settings yet: a page of our own showing what
 each button does comes in a later version. The first time you play this version, your sound, brightness, aim speed and invert are copied over from
 your save, so nothing changes. If you would rather have the game's original Options screen back, it is a setting on the
-**Game** page.
+**Game** page. If dark areas look too dark on your monitor, set **Display › Display type** to **PC monitor**, or raise
+**Brightness**.
 
 **The icon:** once the game has started, your shortcuts and the game window change to the icon on
 your Eat Lead disc. The taskbar button follows from the next start, not straight away. To keep the
@@ -165,6 +166,9 @@ shows what's new: click **Update**.
 It downloads the new version and restarts by itself. Your saves, settings and game files are kept. If an update ever fails to
 start properly, the game offers to go back to the previous version.
 
+If you start the game from **Recomp Launcher**, the launcher keeps it up to date instead: the game doesn't offer its own
+updates, and the **Updates** page says so.
+
 If your PC loses power in the middle of an update and the game won't start at all afterwards, run `EatLeadSetup.exe`
 again (download it from the Releases page if you need to). It repairs the program; your saves, settings and game files
 stay as they are.
@@ -204,11 +208,11 @@ selected: press **A** (or **Enter**, or click **Play**) to carry on. Each slot s
 last three, in the slot's `save-backups` folder (`1` is the newest): for Save 1 that is
 `%APPDATA%\EatLeadRecomp\user\save-backups`, for the others `%APPDATA%\EatLeadRecomp\user-slots\<number>\save-backups`. To go
 back to one, quit the game and copy the `B13EBABEBABEBABE` folder from inside a numbered backup over the one next to
-`save-backups`. These copies only last three changes: once the game saves again, the next starts copy that.
+`save-backups`. These copies only last three changes: once the game saves again, the next start copies that.
 
 **If the save looks damaged** (the wrong size, or not laid out the way the game writes saves, as a crash while saving can
-leave it), the game doesn't copy it, so it doesn't push out a good copy. It also puts a copy of your last good save in
-`save-backups\before-damage\<date and time>`, where the three-copy rotation never reaches: the game never replaces or
+leave it), the game doesn't copy it, so it doesn't push out a good copy. If it has a good backup of that slot, it also
+puts a copy of that last good save in `save-backups\before-damage\<date and time>`, where the three-copy rotation never reaches: the game never replaces or
 removes it, even after you start over and save many times. Before the game starts, a message says so, with a button
 that opens that folder. It shows until you press OK, also if you only have one slot, and comes back only if a different
 save goes bad later. To go back to that copy, quit the game and copy everything in its folder into the slot's folder
