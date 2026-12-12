@@ -16,6 +16,7 @@
 #include "eatlead_autoplay.h"
 #include "eatlead_cursor.h"
 #include "eatlead_cutscenes.h"
+#include "eatlead_display_type.h"
 #include "eatlead_focus.h"
 #include "eatlead_game_options.h"
 #include "eatlead_game_state.h"
@@ -110,6 +111,7 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::SetGraphics(&GetGraphics());
     eatlead::cutscenes::OnInit(GetUI());
     eatlead::load_waits::Install();
+    eatlead::display_type::Install();
     eatlead::script_rate::Install();
     eatlead::focus::Install(GetUI());
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());

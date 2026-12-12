@@ -426,7 +426,7 @@ release A
 wait_for settings_menu: opened 30
 wait 2
 marker main menu
-$(press_n UP 3)
+$(press_n UP 4)
 press RIGHT
 wait 1
 $(press_n RB 2)
@@ -545,7 +545,7 @@ wait 1
 release A
 wait_for settings_menu: opened 30
 wait 2
-$(press_n UP 3)
+$(press_n UP 4)
 press RIGHT
 wait 0.5
 $(press_n RB 2)

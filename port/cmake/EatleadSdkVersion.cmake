@@ -7,10 +7,11 @@
 #
 # When the submodule pin moves, update these to match `git describe --tags` of the pinned commit.
 set(EATLEAD_SDK_BASE_VERSION 0.13.1)
-# 11 (v0.13.1-11-gf0c1a4a, fork eatlead/main): the decal depth-bias fix, the pipeline precompile
-# hold and progress API with its getters, the input lock-order fix, the FidelityFX presenter effects,
-# and the three merges that brought them in.
-set(EATLEAD_SDK_MIN_PATCHES 11)
+# 15 (v0.13.1-15-gaf22f27, fork eatlead/main): the decal depth-bias fix, the pipeline precompile
+# hold and progress API with its getters, the input lock-order fix and its comment, the FidelityFX
+# presenter effects, the display gamma type and power settings with their test, and the four merges
+# that brought them in.
+set(EATLEAD_SDK_MIN_PATCHES 15)
 
 # eatlead_check_sdk_version(<version> <prefix> <out_var>)
 # Sets <out_var> to an empty string when <version> is the base plus at least the patches we need,

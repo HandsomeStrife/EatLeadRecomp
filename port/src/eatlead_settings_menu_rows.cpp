@@ -5,6 +5,8 @@
 
 #include "eatlead_settings_menu_logic.h"
 
+#include "eatlead_display_type_logic.h"
+
 #include <algorithm>
 #include <initializer_list>
 #include <string>
@@ -133,6 +135,11 @@ std::vector<Row> Build() {
   // The game's gamma: the next frame.
   add(GameOption(Slider(Page::kDisplay, "brightness", "eatlead_game.gamma", 0.0, 1.0, 0.05,
                         Number::kPercent)));
+  // The display type the game's gamma ramp is converted for (SDK kernel.display_gamma_type): the
+  // console's HDTV curve, or the sRGB one, which leaves the ramp as is. Applied the next frame by
+  // eatlead_display_type.cpp. Hidden with an SDK that has no such setting.
+  add(Pick(Page::kDisplay, "display_type", display_type::kSetting,
+           {{"val.display_tv", display_type::kTv}, {"val.display_pc", display_type::kPcMonitor}}));
   add(Pick(Page::kDisplay, "cursor", "ui.cursor_timeout",
            {{"val.off", "0"}, {"=3 s", "3"}, {"=10 s", "10"}}));
   // Windows only (registered there): the shortcuts' and the window's icon.
