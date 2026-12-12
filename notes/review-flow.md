@@ -499,3 +499,59 @@ no title settle, no YES settle, no title timeout, op 13 not required.
 - Damaged saves stay byte-identical and land on a working menu. Both bypasses work, and keys and pad buttons cancel.
 - No save or game data is committed. The suite passes 24/24 and the unit tests pass.
 - RL1 (the stick doesn't cancel) and RL2 (put the op 14 run in the suite, close two small pre-press gaps) are the useful follow-ups.
+
+# Review: fix/resume-rl1-rl2 at 0510881 (2026-12-08)
+
+**Scope:**
+- `IsPlayerInput`: sticks and triggers cancel the walk (RL1)
+- the load prompt's "closed without loading (NO?)" message
+- RL2's two pre-press gaps: a save op before our first A, and another dialog while the prompt settles
+- suite runs P (op 14) and Y (a stick on the prompt)
+- the new unit cases and the notes/savestate.md update
+
+**Method:**
+- Read the diff.
+- Built `resume_logic_test` from a scratch export, with ASan and UBSan.
+- 14 mutations of the new guards.
+- Ran the full `resume_suite.sh` (V O N C T P B S Y) on the author's up-to-date build in the `resume-rl` worktree. Only the binary was
+  run, with output in my scratch. The seed was a copy of a flow G user folder.
+- Checked how kbm feeds pad 0, since sticks now count.
+- No worktree changed, Dan's PC not touched, scratch deleted.
+
+## Results
+- **Unit tests pass** under ASan and UBSan.
+- **Suite 32/32 on the real game**, including:
+  - P: the save without its profile file stops at "a new profile (save op 14)", no `DG_Difficulty`, no level.
+  - Y: the stick push 0.5 s into the prompt's settle logs "cancelled" 220 ms later, with no op 6 and no level.
+- Y's "no op 6" pattern matches the real op 6 line in V's log, so it isn't vacuous.
+- V still resumes. So the two new give-ups (a save op before our A, and another dialog over the prompt) don't fire on the normal
+  path: no save op and no other dialog arrives there in practice.
+- **Mutations: 12 of 14 killed:**
+  - sticks, triggers, left stick or right stick ignored
+  - level instead of edge
+  - BACK counting as input
+  - no stick threshold
+  - the pre-YES dialog rule removed
+  - M9, M15 and M20 (from my dac828f review)
+  - `load_started_` never set
+- Two survive, both harmless:
+  - op 6 counting before YES is pressed (only changes which give-up message is logged)
+  - `load_started_` not reset (the walk runs once per launch)
+- **kbm and the new rule:**
+  - Mouse aim writes the guest's element table directly, outside the pad filter, so moving the mouse at start-up can't cancel the walk.
+  - Movement keys give a stick at full length, so WASD counts as input, which is the intent.
+  - A resting real pad stays far below a quarter deflection.
+
+## Findings
+**RR1. Low: `pushed()` overflows `int` at the stick's exact corner.**
+- `x*x + y*y` with lx = ly = -32768 is 2^31. UBSan: "signed integer overflow". It wraps negative, so that one reading doesn't count.
+- A real stick crosses the quarter threshold long before the corner, so it has no practical effect. But it's UB.
+- **Fix:** compute in `int64_t`, and add a unit case for the corner.
+
+**RR2. Info: the cancel message still says "the player pressed a button" for a stick or trigger.**
+- "the player took over" would be accurate.
+
+## Verdict: fix/resume-rl1-rl2 at 0510881 - **merge**
+- RL1 is fixed and proven on the real game (Y). RL2's op 14 run is in the suite (P), and both pre-press gaps are closed without
+  breaking the normal walk (V).
+- M9, M15 and M20 are now killed. RR1 is a one-line follow-up.

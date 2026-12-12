@@ -621,3 +621,245 @@ Boots of this build on Vulkan (lavapipe), quitting by autoplay 5 s after the fro
   `update.toml`'s own fields.
 - Launcher tests 131/131, and the branch merges cleanly onto main `2925971`.
 - SQ1 (a `##page` suffix) and SQ2 are small.
+
+# Review: feature/ship-shader-lists at 1a8c080 (2026-12-08)
+
+**Scope:**
+- the shipped pipeline lists (`release/shaders/*.xpso`) and `recipes.bin`
+- `shader_lists.cpp`: `FindShaderRecipes`, `RebuildShader`, `ParseRecipes`, `AuditShippedShaders`
+- `disc_tool audit-stage`, and the release.ps1 steps that run it and check the xpso versions
+- release/shaders/README.md and the make_notices.py FidelityFX entries
+- 1a8c080 on top of 9e41a9d: `$version` → `$listVersion`
+
+**Method:**
+- Read the diff and parsed the shipped `recipes.bin` with my own reader.
+- Built the disc tool and the launcher tests from a scratch export (-j4).
+- Ran `audit-stage --game` on the shipped files and on hand-made stages.
+- Wrote a forged `recipes.bin` that carries one whole pixel shader's microcode, then audited it.
+- Regenerated the notices.
+- Scratch, and every `.xsh` it produced, deleted afterwards. No worktree touched, Dan's PC not touched.
+
+## What ships is lists, offsets and deltas
+- The shipped files are three `.xpso` lists (4594 RTV, 838 ROV and 77 Vulkan pipelines) and `recipes.bin`, nothing else.
+  - The `.xpso` files hold hashes and render state.
+  - `recipes.bin` ('ELSR' v1) is a path table, then 572 records. Each record is hash, type, source, delta count, dword count, path
+    index, offset, then `(dword, xor)` pairs.
+  - My reader ends exactly at the end of the file.
+- 116 vertex shaders and 456 pixel shaders. Every pixel shader has 0 deltas. The vertex shaders have 1563 deltas in total, at most 20
+  in one recipe, over 50712 microcode dwords.
+- No `.xsh` ships. The audit refuses an `.xsh` anywhere in the stage, and requires `data/shaders` to be exactly the lists plus
+  recipes, each re-serialized byte for byte.
+- It fails closed:
+  - `audit-stage` returns 1 if it can't open the game.
+  - release.ps1 always runs `audit-stage $Stage --game game\disc`, with no switch to skip it.
+  - The xpso version check compares against the SDK headers.
+- Launcher tests 135/135. History is clean (no microcode in any commit). make_notices.py regenerates the committed notices
+  byte for byte.
+- **1a8c080 is right.** PowerShell variable names ignore case, so `$version` in the version loop overwrote the `-Version` parameter.
+  - Every later use (the setup name, `make-update`, the URL, the signatures) would have carried the last list's version number.
+  - The other case-only pairs in release.ps1 (`$Text`/`$text`, `$File`/`$file`, `$Exe`/`$exe`) are each local to their own
+    function, so they're harmless.
+  - Nothing tests release.ps1 (no pwsh here). The shaders worker's dry run is what caught this one.
+
+## RS1. High (the guard): the audit can be bypassed through recipe deltas
+- The writer limits deltas: only vertex shaders get them, at most dwords/2 (`shader_lists.cpp:155`). But `ParseRecipes` and the audit
+  enforce none of that.
+- A record may carry any number of deltas, on any shader type, for a hash no list uses.
+  - The audit rebuilds it: disc bytes XOR deltas. The hash matches, so the recipe passes.
+  - It then scans the staged files for 32-byte runs of rebuilt shaders. It doesn't find any, because the microcode is stored XORed
+    against the disc, not verbatim.
+- **Proof:** I took a 111-dword pixel shader from an `.xsh`, pointed its recipe at a run of zeros in a `.map`, and stored all 107
+  non-zero dwords as deltas. Over zeros, each delta *is* the microcode dword.
+  - `audit-stage --game` printed `OK (shader recipes rebuilt, no microcode)`, exit 0, the same as for the real file.
+- So the audit doesn't enforce decision 9. It checks that the recipes rebuild, not that they hold only deltas. A bug in a future
+  generator, or a hand edit, could ship a shader in plain sight.
+- **Fix:** in `ParseRecipes`, or in the audit, refuse:
+  - deltas on pixel shaders
+  - more than about 32 deltas, or more than 25% of the shader's dwords (today's maximum is 20)
+  - a recipe whose hash no shipped list uses
+  - an offset run that is all zeros
+  - Add the forged file as a test case. It must fail.
+
+## RS2. Dan's decision: about a third of the shipped deltas are microcode verbatim
+- Decision 9 says the XOR deltas "are meaningless without the player's file". That holds when the disc dword under the delta is
+  non-zero.
+- But **555 of the 1563 deltas lie over a zero dword on the disc**, so the delta equals the game's microcode dword there (the
+  patched vertex-fetch fields).
+  - These are 555 dwords out of 50712, scattered over 116 shaders. That is under 1.1%, and no 32-byte run.
+  - They're fetch constants (stream, offset, stride, format) that the 360's D3D patches in at bind time. They aren't shader logic.
+- My view: this is defensible, but decision 9 as written is false for these dwords, and Dan confirmed it on that premise. Either:
+  - Dan re-confirms with the accurate statement ("deltas reveal the patched fetch fields, about 1% of vertex microcode"), or
+  - the format stores those fields as data (stream, offset, stride, format), not as raw dwords. The installer re-encodes them.
+
+## RS3. Low: shaders without a recipe aren't scanned
+- The `--game` scan only looks for runs from shaders the recipes rebuild. Microcode of a shader with no recipe (one the generator
+  couldn't place) could sit in a staged file, and the scan would miss it.
+- The exact allow-list for `data/shaders`, and the `.xsh` refusal, make this hard today. The gap would open as soon as anything else
+  game-derived is staged.
+- **Fix:** also scan for the generator's input `.xsh` contents when it's at hand, or document the limit next to the audit.
+
+## Verdict: feature/ship-shader-lists at 1a8c080 - **not yet**
+- What ships today is clean. It's lists, offsets and small vertex-fetch deltas, with no `.xsh` and no microcode runs. 1a8c080 fixes a
+  real release-breaking bug.
+- But the audit is meant to make that a guarantee, and today it can be bypassed (RS1).
+- RS2 needs Dan's explicit yes on the corrected statement before any release ships these recipes.
+- Merge after RS1 (with the forged file as a failing test case) and RS2's decision. RS3 can follow.
+
+# Re-review: PR #24 feature/ship-shader-lists at 21ab088 (2026-12-08)
+
+**Scope:**
+- the RS1 fix:
+  - `RecipeDeltaProblem` in `ParseRecipes`: no pixel-shader deltas, at most 32, at most a quarter of the dwords
+  - the audit: unused hashes; zero runs with `--game`
+  - the generator using the same limits
+- the synthetic forged-file test, and RS3's documentation
+
+**Method:**
+- Built the launcher tests and the disc tool from a scratch export (-j4).
+- Ran `audit-stage --game` on the shipped `release/shaders` files, and on four forged `recipes.bin` variants made from them.
+- Measured the shipped recipes against the limits.
+- Scratch deleted, with every byte rebuilt from the disc. No worktree touched, Dan's PC not touched.
+
+## What's right
+- **Launcher tests 137/137.** The new tests cover each limit at its boundary (10 of 40 passes and 11 refuses; 32 passes and 33
+  refuses; 0 pixel-shader deltas passes and 1 refuses), the forged file, a mostly-zero shader caught only by the zero-run check,
+  and the unused-hash refusal. The forged shader is a synthetic pattern, not game data, which is right.
+- **The shipped files still pass:** `audit-stage --game` says OK, exit 0. They're unchanged since 1a8c080.
+- **My earlier forgeries are refused** on the real files:
+  - a real vertex shader re-pointed at zeros ("37 deltas, more than 32")
+  - a pixel shader with one delta ("deltas on a pixel shader")
+- **A legitimate regenerated file can't be refused:**
+  - The generator applies the same `RecipeDeltaProblem` to each candidate.
+  - It keeps only recipes a shipped pipeline uses.
+  - It drops pipelines whose shaders have no recipe, before the audit sees them.
+  - A real recipe can't sit on an all-zero run (its first 4 dwords must match, and at most a quarter differ).
+  - So a shader over the limit costs coverage, never a failed audit.
+- The RS3 limit is documented clearly in `shader_lists.h` and the README.
+
+## RS4. High (the guard): two ways round the new limits, both pass the audit on the real shipped files
+The limits rest on "each delta is the true dword XOR the disc dword". Two things break that:
+
+1. **Repeated indices.**
+   - Nothing requires the delta indices to be distinct. `ApplyDeltas` XORs each pair in turn, so pairs on the same dword can carry
+     arbitrary values as long as their XOR is the real patch.
+   - **Proof:** I added 11 arbitrary dwords (plus one compensating dword) to a real 402-dword vertex shader's recipe, at index 0,
+     staying within 32 deltas and a quarter.
+   - Result: `audit-stage --game` printed OK, exit 0. The shader still rebuilds and hash-checks.
+   - The values sit 8 bytes apart in `(index, value)` pairs, so the 32-byte scan can't see them.
+2. **The type field is trusted.**
+   - The "no deltas on a pixel shader" rule reads the recipe's own `type`. The audit never checks it against how the lists use the
+     hash (`PixelShader()` or `VertexShader()`).
+   - **Proof:** a pixel shader labelled type 0, with two cancelling deltas, passed the audit (OK, exit 0).
+
+- **Together:** every recipe can carry up to min(32, dwords/4) dwords of anything. On the shipped file that's 964 dwords in
+  vertex-shader recipes, plus 8479 in relabelled pixel-shader recipes: **about 37 KB**, enough for around a hundred whole shaders'
+  microcode.
+- It needs a deliberate forger or a badly broken generator, not today's generator. But the purpose of RS1 was that the audit
+  *proves* decision 9, and it doesn't yet.
+- **Fix** (both fit every file the generator writes: it emits ascending unique indices, non-zero values, and type from the
+  storage):
+  - `ParseRecipes`: delta indices strictly increasing (so unique, and `< dword_count` already holds), and no zero values.
+  - The audit: a recipe's type must match its use. Type 0 for a hash in a `VertexShader()` slot, type 1 for `PixelShader()`.
+    Refuse a hash used both ways.
+  - Add both forgeries as synthetic tests, beside the existing one.
+- With those in place the bound does hold: each delta can only be (true dword XOR disc dword), at most 32 of them, on vertex
+  shaders, with at least 75% of each shader verbatim on the player's disc. That is RS2's level, which waits on Dan.
+
+## RS5. Low: tight headroom, and a silent coverage cost when the limit drops a shader
+- The shipped recipes reach 22.2% (20 deltas over 90 dwords), and 14 vertex shaders are already over 20%. The old generator
+  allowed up to half.
+- A regeneration after more play-testing can meet a vertex shader between 25% and 50%. It would now be dropped, with its pipelines.
+- disc_tool counts such a shader under "not found" (`shaders_not_found`, documented as "nowhere in the game files"), so the cause
+  is invisible.
+- **Fix:** count the shaders dropped for exceeding the delta limits separately in `BuildShippedLists`, and print it in
+  `make-lists`.
+
+## Verdict: PR #24 at 21ab088 - **not yet**
+- RS1 as reported is closed. The shipped files pass, and a legitimate regeneration can't be refused.
+- But the audit can still be bypassed with repeated delta indices and a relabelled type (RS4): about 37 KB of arbitrary data passes
+  on the real files.
+- The fix is two small checks plus two tests. Re-review after that.
+- RS5 can follow. RS2 waits on Dan.
+
+# Re-review: PR #24 feature/ship-shader-lists at f235d83 (2026-12-09)
+
+**Scope:** f235d83 on 21ab088, the RS4 and RS5 fixes:
+- `RecipeDeltaProblem`: delta indices strictly increasing, no zero deltas
+- the audit: recipe type against vertex or pixel use, refusing a hash used both ways
+- `shaders_over_limit` in `FindShaderRecipes`, `BuildShippedLists` and `shader-lists`
+- the two forgeries as synthetic tests, and the README and header notes
+
+**Method:**
+- Built the launcher tests and the disc tool from a scratch export (-j4).
+- Ran `audit-stage --game` on the shipped files, and on six forged variants of the real `recipes.bin`.
+- Regenerated the lists with `shader-lists` from the caches on this host, then audited the result.
+- Mutated each new check, 8 mutations in all.
+- Read the SDK's `PipelineCache::LoadShader` for the both-slots question.
+- Scratch deleted afterwards. No worktree touched, Dan's PC not touched.
+
+## What's right
+- **Launcher tests 137/137.**
+- **The shipped files still pass:** `audit-stage --game` OK, exit 0.
+- **Every forgery is refused on the real files**, exit 1:
+
+| Forgery | Refused with |
+|---|---|
+| 11 arbitrary dwords plus a cancel, stacked on dword 0 (my RS4 proof) | not strictly increasing |
+| Two pairs on one dword, otherwise in order | not strictly increasing |
+| A pixel shader relabelled type 0, no deltas | used as a pixel shader but its recipe says vertex |
+| The same with two cancelling deltas | not strictly increasing |
+| A vertex shader relabelled type 1 | used as a vertex shader but its recipe says pixel |
+| A zero delta appended | a zero delta at dword 359 |
+
+- **The generator matches the new parse rules.** `FindShaderRecipes` walks dwords in ascending order and emits a delta only when the
+  disc and stored dwords differ. So its indices are strictly increasing and its values are non-zero by construction.
+- **Can a real shader be used in both slots? No.**
+  - The SDK hashes microcode only (`XXH3_64bits(host_address, ...)`), and `LoadShader` keeps one map for both types.
+  - A hash seen as both a vertex and a pixel shader would get back the first `D3D12Shader`, with the wrong type. The vertex path then
+    hits `REX_ASSERT(shader.GetType() == kVertex)`.
+  - So a hash can't legitimately be used both ways. The `.xsh` records the type the emulator gave it, which is the slot it was loaded
+    for.
+  - The generator doesn't apply the type check itself. So a corrupt cache would fail the audit rather than be dropped. That fails
+    closed, which is acceptable.
+- **A regeneration on real inputs passes.** I ran `shader-lists` on this host's runtime `.xsh` plus the three shipped lists:
+  - 47 recipes were written, with 0 not found and 0 over the delta limits.
+  - `audit-stage --game` on the output: OK.
+  - Only 47 of the 572 shaders are still in a local `.xsh`. The play-test caches aren't here, so this is a partial run, not the full
+    one.
+- **RS5 is done.**
+  - `shaders_over_limit` is now separate from not-found, and only for hashes with no in-limit candidate.
+  - `shader-lists` prints the count and each hash.
+  - The header records the 22.2% and 20% headroom.
+- **Mutations: all 8 go red.**
+
+| Mutation | Tests failing |
+|---|---|
+| Increasing check removed | 3 |
+| Equal indices allowed (`<` for `<=`) | 2 |
+| Zero check removed | 1 |
+| Both-slots branch removed | 1 |
+| Vertex-type branch removed | 1 |
+| Pixel-type branch removed | 2 |
+| Over-limit counted as not found | 4 |
+| Pixel uses merged into the vertex set | 11 |
+
+## RS6. Nit: a parse refusal adds two misleading lines
+- When `ParseRecipes` refuses the file, the audit also prints "data/shaders: no recipes.bin" and "5509 pipelines name a shader with no
+  recipe".
+- The first line is the real reason, and the exit code is right. The extra lines could send someone looking for a missing file.
+- Skip the coverage check, and say "unreadable" rather than "no", when the file exists but doesn't parse.
+
+## Residual (no action, under RS3)
+- The slot check moves trust from the recipe's type field to the lists. A forger who also adds fake pipeline records could name a
+  made-up hash.
+- Each recipe still holds at most min(32, dwords/4) distinct, non-zero deltas over non-zero disc bytes. So every rebuilt blob is at
+  least 75% verbatim on the player's disc.
+- The audit can't tell a fake pipeline from a real one without the play-test `.xsh`. That is RS3's documented limit, and the bound
+  is RS2's level, which waits on Dan.
+
+## Verdict: PR #24 at f235d83 - **merge** (as code; shipping the recipes still waits on Dan's RS2 decision)
+- RS4 is closed: both bypasses are refused in `ParseRecipes` and in the audit, on the real files and in tests.
+- RS5 is done.
+- The new rules fit everything the generator emits. The both-slots refusal can't fire on a legitimate shader, because the emulator
+  itself can't hold one hash as two types.
+- RS6 is a nit and can follow.
