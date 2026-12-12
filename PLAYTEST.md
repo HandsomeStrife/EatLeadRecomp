@@ -211,8 +211,8 @@ back to one, quit the game and copy the `B13EBABEBABEBABE` folder from inside a 
 `save-backups`. These copies only last three changes: once the game saves again, the next start copies that.
 
 **If the save looks damaged** (the wrong size, or not laid out the way the game writes saves, as a crash while saving can
-leave it), the game doesn't copy it, so it doesn't push out a good copy. It also puts a copy of your last good save in
-`save-backups\before-damage\<date and time>`, where the three-copy rotation never reaches: the game never replaces or
+leave it), the game doesn't copy it, so it doesn't push out a good copy. If it has a good backup of that slot, it also
+puts a copy of that last good save in `save-backups\before-damage\<date and time>`, where the three-copy rotation never reaches: the game never replaces or
 removes it, even after you start over and save many times. Before the game starts, a message says so, with a button
 that opens that folder. It shows until you press OK, also if you only have one slot, and comes back only if a different
 save goes bad later. To go back to that copy, quit the game and copy everything in its folder into the slot's folder
