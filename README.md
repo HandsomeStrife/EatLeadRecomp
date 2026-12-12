@@ -72,7 +72,7 @@ saves, updates and fixing problems.**
 | Improvement | What it means for you | Status |
 |-|-|-|
 | **Runs natively on Windows** | No emulator. The game's own code runs directly on your PC | ✅ Done |
-| **60 frames per second** | Twice as smooth as the original 30fps, using the engine's own built-in 60fps mode. Button-prompt fights and slow motion no longer run out in half the time (boss fights not timed yet; the very slowest slow motion still runs fast) | ✅ Done (being play-tested) |
+| **60 frames per second** | Twice as smooth as the original 30fps, using the engine's own built-in 60fps mode. Button-prompt fights and slow motion should no longer run out in half the time (not yet timed in a real boss fight; the very slowest slow motion still runs fast) | ✅ Done (being play-tested) |
 | **Flickering labels fixed** | Labels and decals on objects no longer flicker in and out | ✅ Fixed (our fix to the graphics engine) |
 | **Fast startup** | No long black screen while graphics are prepared (56 seconds down to about 1) | ✅ Done |
 | **Sharper image** | The game renders at double resolution and scales down to your screen, smoothing jagged edges | ✅ Done (2x is the default) |

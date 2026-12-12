@@ -13,7 +13,7 @@ Save slots, one settings menu, and fixes from the second round of playtesting.
 - One skip now skips the whole run of cutscenes, up to the moment you can move again.
 - You can have every cutscene skipped for you: turn on "Skip cutscenes automatically" on the Game page. It is off unless you choose it.
 - The skip hint no longer shows up in button-prompt fights or while you are playing, and those fights can't be skipped by accident.
-- At 60 frames per second, button-prompt fights and slow motion no longer run out in half the time. Boss fights haven't been timed yet, and the very slowest slow motion still runs twice as fast as on the Xbox 360.
+- At 60 frames per second, button-prompt fights and slow motion should no longer run out in half the time (not yet timed in a real boss fight), and the very slowest slow motion still runs twice as fast as on the Xbox 360.
 - The mouse pointer hides when you use the controller or keyboard, and comes back when you move the mouse.
 - You can report a problem from inside the game: open Options, go to the Updates page and choose "Report a problem". It saves a zip on your Desktop to send us.
 - The shortcuts and the game window now use the icon from your own game disc. You can turn this off on the Display page.
