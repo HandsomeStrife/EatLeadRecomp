@@ -1377,3 +1377,63 @@ root here). Ran the two mutations below, both restored.
 - The journal and marker are now kept in more cases, not fewer.
 
 ### Verdict: PR #13 at 148d4df - **merge**
+
+# Review: PR #30 feature/release-pubkey at 2d8d8cd (2026-12-09)
+
+**Scope:** one commit on main.
+- `release/minisign.pub`.
+- The signing step's message in `release.ps1`.
+- `RELEASING.md` step 2.
+- Launcher test `release_key_compiled_in_is_release_minisign_pub`, plus `EATLEAD_RELEASE_KEY_FILE` for the standalone test target.
+- The no-password choice is Dan's and was not re-examined.
+
+**The key file.**
+- It decodes to 42 bytes: `Ed` (the legacy Ed25519 algorithm the updater reads), then key ID `7AD2E2C355502E59` (bytes 2–9, shown little-endian as minisign shows it), then the 32-byte public key.
+- It matches the commit message and RELEASING.md.
+- `release.ps1` still refuses a non-Ed25519 or missing `minisign.pub` (lines 86–94), and checks its own signatures against it with `eatlead-disc-tool verify-sig` (lines 180, 340).
+
+**The embedded key is the only one the updater verifies against.**
+- `ReleaseKey()` parses the bytes embedded from `release/minisign.pub`.
+  - `embed_bytes.cmake` runs before the standalone/SDK split, so the shipped Windows launcher embeds the same file.
+  - A missing or unparsable file gives the all-zero key, and `CheckForUpdate` then refuses with "this build has no release key". So the fallback can't accept anything.
+- `MakeContext` sets `context.key = ReleaseKey()`. It is the only `UpdaterContext` built (update_flow.cpp:117, 236, 260).
+- `MinisignVerify` is called in exactly two places:
+  - `CheckForUpdate`, with `context.key`, before the manifest is parsed.
+  - The `eatlead-disc-tool verify-sig` CLI, which takes a key file argument and has nothing to do with the update path.
+- No setting, environment variable, debug or dev key, or skip-verification switch exists. Searched launcher/ and src/ for `insecure|skip_sig|no_verify|unsigned|dev_key|test_key|EATLEAD_*KEY`; the only hits are the CMake lines above.
+- A custom `feed_url` still needs a signature from this key.
+- The cached check (`check.toml`) only shows a version and notes. Accepting it runs `CheckFeeds` again (fetch and verify) before any download. A tampered cache can show a fake offer but can't install anything.
+
+**Test, and mutations.**
+- Built in scratch from `git archive` of 2d8d8cd: standalone launcher, clang-20, Release, -j4. Result: 139 tests, 0 failures, the new test ok.
+
+| mutation | result |
+|---|---|
+| a valid key with a different key ID embedded | FAIL (line 151) |
+| the same key ID with a different key embedded | FAIL (line 151) |
+| `ReleaseKey()` returns the all-zero fallback | FAIL (lines 151, 152) |
+| `release/minisign.pub` absent (embeds `0x00`) | FAIL (lines 147, 149) |
+| restored | 139 / 0 failures |
+
+- The worktree was never touched.
+
+**RELEASING.md: accurate.**
+- It says the key has no password, by Dan's choice, and gives the cost in bold: anyone who can use Dan's Windows account can sign an update every install accepts.
+- It says the backup is Dan's job, and that the backup can sign too.
+- Loss and leak: builds trust only their compiled-in key.
+- `-W` is minisign's "don't encrypt the secret key" flag. `.gitignore` has `*.key` and `release/out/`.
+
+Nits, none blocking:
+- **RK1: name SSH in the trade-off.** "Anyone who can use Dan's Windows account" includes every SSH login to that account on the build PC, and the agents on this server use that login. Say so in one clause, so the reader knows the signing surface is wider than the keyboard. Also add, under "if it leaks", that copies already installed keep trusting the leaked key until each player reinstalls by hand: there is no revocation.
+- **RK2: `notes/installer.md:495–496` is now wrong.** It still says the key is password-protected and that the script asks for the password, so a release can't be cut unattended. Update it, or point it at RELEASING.md.
+- **RK3: the keygen command writes the public key to `%USERPROFILE%\.minisign\minisign.pub`,** while the text says it's committed as `release\minisign.pub`. Add the copy step, or `-p release\minisign.pub` as before, so it reads correctly if the key is ever remade.
+
+**Secrets: none.**
+- The diff adds only the public key.
+- Every path in the history: no `*.key`, `.sec` or secret-key file was ever committed. Only `release/minisign.pub` and the test vectors (`test.pub`, key `95536BC397189985`, whose secret was documented as not kept).
+- The content of every commit (`git log --all -p`): no "secret key" header and no secret-key base64 (`RWQAA…`).
+- The only "minisign public key" IDs anywhere are 7AD2E2C355502E59 and 95536BC397189985.
+
+**Not checked here:** the Windows signing run (no prompt, `minisign -V`, verification of the tampered copy) described in the commit. I didn't touch Dan's PC.
+
+**Verdict: merge.** RK1–RK3 are doc nits for a follow-up.

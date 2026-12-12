@@ -92,3 +92,6 @@
 - **Next:** ASan (or a Debug SDK) on lavapipe, to find the first bad free. It probably belongs in the SDK, upstream after Dan's yes.
 - **In the tests:** `vulkan_exit_suite.sh` prints the device, and reports this abort as `KNOWN` instead of failing, only when
   every part of the description above matches.
+
+## Flaky once: quit suite run K (2026-12-08)
+- On the #22 build, "main menu B keeps running" exited 5 instead of timing out (124), once, at load ~9. The same binary passed 30/30 earlier, and the #25 build passed 3/3 straight after. Not investigated; record any repeat here.
