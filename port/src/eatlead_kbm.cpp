@@ -37,6 +37,9 @@
 #include <rex/ui/ui_event.h>
 #include <rex/ui/ui_system.h>
 
+#include "eatlead_cursor.h"
+#include "eatlead_cursor_logic.h"
+#include "eatlead_game_options.h"
 #include "eatlead_game_state.h"
 #include "eatlead_glyph_sheet.h"
 #include "eatlead_glyphs.h"
@@ -594,6 +597,17 @@ TransitionCarry g_carry_pitch;
 bool g_last_zoom = false;
 int64_t g_last_carry_log_ms = 0;
 
+// Debug (eatlead_kbm.debug_log): which way a vertical mouse move turns, at most four times a second.
+void LogAim(const char* path, double dy, double vertical, bool invert) {
+  static int64_t last_ms = 0;
+  if (!g_settings.debug_log.Get() || dy == 0.0 || NowMs() - last_ms < 250) {
+    return;
+  }
+  last_ms = NowMs();
+  REXLOG_INFO("eatlead_kbm: {} dy {:+.0f} -> vertical {:+.4f} (inverted here: {})", path, dy,
+              vertical, invert);
+}
+
 void ApplyRawAim(u8* base, const Frame& frame) {
   u32 state = CameraState(base);
   // Only into a committed, writable state block (the camera manager pointer can outlive a level).
@@ -628,9 +642,13 @@ void ApplyRawAim(u8* base, const Frame& frame) {
   if (state == 0) {
     return;
   }
+  // Raw aim bypasses the game's Invert Aim Pitch, so it applies it itself (the one PC Settings row
+  // eatlead_game.invert_aim, or the profile's with the game's own Options screen).
+  const bool invert = game_options::InvertPitch(base);
   const Turn turn =
       MouseToTurn(frame.dx, frame.dy, g_settings.sensitivity.Get(), ZoomHeld(),
-                  g_settings.zoom_sensitivity.Get(), g_settings.invert_y.Get());
+                  g_settings.zoom_sensitivity.Get(), invert);
+  LogAim("raw aim", frame.dy, turn.pitch, invert);
   const f32 heading_now = LoadF32(base, state + kCamHeading);
   const f32 pitch_now = LoadF32(base, state + kCamPitch);
   // Log when the camera script threw last frame's turn away (the angle is back where it was
@@ -803,9 +821,13 @@ void BuildFrame(u8* base, u32 ticks) {
   if (pointer != g_pointer_mode) {
     g_pointer_mode = pointer;
     g_input->SetPointerMode(pointer);
+    // Leaving mouse look the SDK shows the pointer; it hides again if a key or the pad was last.
+    cursor::Reassert();
     REXLOG_INFO("eatlead_kbm: {} (pointer {})", frame.kbm_active ? "keyboard+mouse" : "pad",
                 pointer == rex::PointerMode::kLocked ? "locked" : "free");
   }
+
+  cursor::Tick();
 
   const u32 record_state = CameraState(base);
   FrameRecord record;
@@ -886,6 +908,7 @@ Frame CurrentFrame() {
 
 std::atomic<bool> g_zoom_held{false};
 Gamepad g_previous_pad;  // polling thread
+cursor::PadUse g_pad_use;  // polling thread
 
 // The pad filter (eatlead_pad.h) for every XInputGetState: user 0 gets the keys merged in, and the
 // real pad's use takes the game back from keyboard and mouse.
@@ -897,8 +920,14 @@ void PadFilter(uint32_t user, Gamepad& pad, bool& connected) {
     return;
   }
   if (IsPadInUse(g_previous_pad, pad)) {
-    std::lock_guard lock(g_switch_mutex);
-    g_switch.OnPadInput(NowMs());
+    {
+      std::lock_guard lock(g_switch_mutex);
+      g_switch.OnPadInput(NowMs());
+    }
+  }
+  // The pointer: only a change on the pad, so one that reads "in use" at rest can't keep hiding it.
+  if (g_pad_use.Update(pad.buttons, pad.left_trigger, pad.right_trigger, pad.lx, pad.ly, pad.rx, pad.ry)) {
+    cursor::NotePad();
   }
   g_previous_pad = pad;
   const Frame frame = CurrentFrame();
@@ -925,11 +954,15 @@ void ApplyStickAim(u8* base) {
   // Raw aim turns the camera itself, so the right stick is held at rest: a pad lying on the desk
   // must not drift the view, and the game's stick curve, acceleration and stick-driven aim assist
   // then have nothing to work on.
+  // Stick aim goes through the game's camera script, which applies the game's Invert Aim Pitch (ours
+  // through the read override), so it is not inverted here as well.
   const Stick stick =
       RawAim() || settings_menu::IsOpen() ? Stick{}
                : MouseToStick(frame.dx, frame.dy, g_settings.sensitivity.Get(),
-                              g_settings.stick_turn_rate.Get(), frame.ticks,
-                              g_settings.invert_y.Get());
+                              g_settings.stick_turn_rate.Get(), frame.ticks, false);
+  if (!RawAim()) {
+    LogAim("stick aim", frame.dy, stick.y, false);
+  }
   auto element = [](u32 index) { return kElementTable + index * kElementSize; };
   auto raw = [](f32 v) { return static_cast<u8>(std::lround(128.0f + v * 127.0f)); };
   StoreF32(base, element(kElemRX), stick.x);

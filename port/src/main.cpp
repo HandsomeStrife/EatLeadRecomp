@@ -14,9 +14,11 @@
 #include <rex/settings_registry.h>
 
 #include "eatlead_autoplay.h"
+#include "eatlead_cursor.h"
 #include "eatlead_cutscenes.h"
 #include "eatlead_display_type.h"
 #include "eatlead_focus.h"
+#include "eatlead_game_options.h"
 #include "eatlead_game_state.h"
 #include "eatlead_glyphs.h"
 #include "eatlead_kbm.h"
@@ -24,6 +26,7 @@
 #include "eatlead_pad_inject.h"
 #include "eatlead_quit.h"
 #include "eatlead_resume.h"
+#include "eatlead_script_rate.h"
 #include "eatlead_settings.h"
 #include "eatlead_settings_menu.h"
 #include "eatlead_title_defaults.h"
@@ -83,6 +86,8 @@ class EatleadApp : public rex::app::TitleApp {
     REX_TRY_VOID(settings.Register(eatlead::pad_inject::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::game_state::Settings()));
     REX_TRY_VOID(settings.Register(eatlead::focus::DebugSettings()));
+    REX_TRY_VOID(settings.Register(eatlead::game_options::Settings()));
+    REX_TRY_VOID(settings.Register(eatlead::script_rate::DebugSettings()));
     eatlead::focus::OnConfigure(GetAudio());
     REX_TRY_VOID(eatlead::launcher::Configure(*this, settings));
     return settings.Register(eatlead::Settings());
@@ -107,11 +112,13 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::cutscenes::OnInit(GetUI());
     eatlead::load_waits::Install();
     eatlead::display_type::Install();
+    eatlead::script_rate::Install();
     eatlead::focus::Install(GetUI());
     eatlead::autoplay::Init(GetInput(), GetUI(), log_root.Get());
     eatlead::resume::Init(GetInput());
     eatlead::glyphs::InitUi(GetUI());
     eatlead::settings_menu::InitUi(GetUI(), GetInput());
+    eatlead::cursor::Init(GetUI(), GetInput());
     return eatlead::kbm::Init(GetInput(), GetUI());
   }
 
@@ -121,9 +128,11 @@ class EatleadApp : public rex::app::TitleApp {
     eatlead::resume::OnTitleLaunch(REX_PATHS().user_root.Get());
     REX_TRY_VOID(eatlead::glyphs::OnTitleLaunch(title));
     eatlead::kbm::OnTitleLaunch(title);
+    eatlead::game_options::OnTitleLaunch(title);
     // Last pad filter: it isolates the game's input while the PC Settings menu is open.
     eatlead::settings_menu::SetSaveSlot(eatlead::launcher::ConfiguredSaveSlot());
     eatlead::settings_menu::SetRollbackAvailable(eatlead::launcher::PreviousVersionKept());
+    eatlead::settings_menu::SetUpdatesByRecompLauncher(eatlead::launcher::StartedByRecompLauncher());
     // "Report a problem" in PC Settings writes the launcher's report (port/launcher/core/report).
     eatlead::settings_menu::SetReportHooks({
         [this](const std::string& description, const std::string& folder) {
@@ -150,6 +159,7 @@ class EatleadApp : public rex::app::TitleApp {
   void OnShutdown() override {
     eatlead::autoplay::Stop();
     eatlead::kbm::Shutdown();
+    eatlead::cursor::Shutdown();
     eatlead::launcher::DiscIconShutdown();
     TitleApp::OnShutdown();
   }

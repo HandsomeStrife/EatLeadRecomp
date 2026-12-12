@@ -7,10 +7,12 @@
 #include "eatlead_settings_menu_logic.h"
 #include "eatlead_strings.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace eatlead;
 using namespace eatlead::settings_menu;
@@ -101,7 +103,7 @@ void TestStrings() {
       if (!choice.label.empty() && choice.label[0] != '=') needed.insert(choice.label);
     }
   }
-  for (const char* key : {"title", "page.display", "page.graphics", "page.controls", "page.keys",
+  for (const char* key : {"title", "page.display", "page.graphics", "page.audio", "page.controls", "page.keys",
                           "page.gameplay", "page.updates", "prompt.select", "prompt.change",
                           "prompt.back", "prompt.default", "prompt.page", "prompt.restart",
                           "prompt.add_key", "prompt.remove_key", "prompt.yes", "prompt.no",
@@ -126,6 +128,10 @@ void TestStrings() {
   std::set<std::string_view> seen;
   for (std::string_view key : StringKeys()) {
     Check(seen.insert(key).second, "string key unique: " + std::string(key));
+    // No dead row text: every row's label and help belongs to a row.
+    if (key.rfind("row.", 0) == 0 || key.rfind("help.", 0) == 0) {
+      Check(needed.count(std::string(key)) > 0, "string used by a row: " + std::string(key));
+    }
   }
   Check(Tr(Lang::kGerman, "title") == "PC-Einstellungen", "German title");
   Check(Tr(Lang::kFrench, "no.such.key") == "no.such.key", "unknown key comes back as itself");
@@ -520,6 +526,69 @@ void TestPadNav() {
         "a held direction at open waits for release");
 }
 
+
+// The game's own options (eatlead_game_options.h): their rows, the switch back to the game's
+// Options screen.
+void TestGameOptionRows() {
+  FakeBackend backend;
+  backend.entries["eatlead_game.use_game_options_screen"] = {"false", "false", "false"};
+  Menu menu(backend, Rows());
+  menu.Open();
+  const struct {
+    Page page;
+    const char* label;
+  } kRows[] = {{Page::kDisplay, "row.brightness"},     {Page::kAudio, "row.effects_volume"},
+               {Page::kAudio, "row.music_volume"},     {Page::kAudio, "row.voice_volume"},
+               {Page::kAudio, "row.interface_volume"}, {Page::kControls, "row.invert_aim"},
+               {Page::kControls, "row.aim_speed"}};
+  for (const auto& row : kRows) {
+    menu.SetPage(row.page);
+    Check(GoTo(menu, row.label), std::string(row.label) + " shown");
+  }
+  menu.SetPage(Page::kControls);
+  Check(!GoTo(menu, "row.invert_y"), "the mouse's own invert row is gone (one row for both)");
+  bool layout_row = false;
+  for (const Row& row : Rows()) {
+    layout_row = layout_row || row.label == "row.controller_layout";
+  }
+  Check(!layout_row, "no Controller layout row on any page (a pad layout page of our own comes later)");
+
+  // The volumes step by 5% and stay in 0-100%.
+  menu.SetPage(Page::kAudio);
+  backend.entries["eatlead_game.music_volume"].value = "0.75";
+  Check(GoTo(menu, "row.music_volume"), "music row");
+  Effect e = menu.Handle(Command::kRight);
+  Check(e.kind == Effect::kChanged && SameValue(backend.Get("eatlead_game.music_volume"), "0.8"),
+        "music 75% -> 80%");
+  Check(menu.ValueText(*menu.Current(), Lang::kEnglish) == "80%", "shown as a percentage");
+  backend.entries["eatlead_game.music_volume"].value = "1";
+  menu.Handle(Command::kRight);
+  Check(SameValue(backend.Get("eatlead_game.music_volume"), "1"), "music stops at 100%");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish).empty(), "volumes apply now (no tag)");
+
+  // Aim speed: the game's slider, 0.25-1.25.
+  menu.SetPage(Page::kControls);
+  backend.entries["eatlead_game.aim_speed"].value = "1.25";
+  Check(GoTo(menu, "row.aim_speed"), "aim speed row");
+  menu.Handle(Command::kRight);
+  Check(SameValue(backend.Get("eatlead_game.aim_speed"), "1.25"), "aim speed stops at 1.25");
+  backend.entries["eatlead_game.aim_speed"].value = "0.25";
+  menu.Handle(Command::kLeft);
+  Check(SameValue(backend.Get("eatlead_game.aim_speed"), "0.25"), "aim speed stops at 0.25");
+
+  // The game's own Options screen: the rows leave PC Settings (the screen holds them).
+  backend.entries["eatlead_game.use_game_options_screen"].value = "true";
+  for (const auto& row : kRows) {
+    menu.SetPage(row.page);
+    Check(!GoTo(menu, row.label), std::string(row.label) + " hidden with the game's own screen");
+  }
+  menu.SetPage(Page::kGameplay);
+  Check(GoTo(menu, "row.game_options_screen"), "the switch itself stays, to turn it back off");
+  e = menu.Handle(Command::kAccept);
+  Check(e.kind == Effect::kChanged && SameValue(backend.Get("eatlead_game.use_game_options_screen"), "false"),
+        "and turns it off");
+}
+
 // Opens the report dialog from its row on the Updates page.
 bool OpenReport(Menu& menu) {
   menu.SetPage(Page::kUpdates);
@@ -747,7 +816,82 @@ void TestDisplayType() {
         "not registered: nothing to do");
 }
 
+// Under Recomp Launcher our updater is off: its rows give way to a note, Reset leaves their settings
+// alone, and verify, the wizard and Report a problem still work. Without it, the page is as before.
+void TestRecompLauncher() {
+  const auto labels = [](const Menu& menu) {
+    std::vector<std::string> out;
+    for (const Row* row : menu.Visible()) out.push_back(row->label);
+    return out;
+  };
+  const std::vector<std::string> ours = {"row.check_updates", "row.channel", "row.interval", "row.keep_previous",
+                                         "row.rollback"};
+  const auto shows = [&](const Menu& menu, const std::string& label) {
+    const auto visible = labels(menu);
+    return std::find(visible.begin(), visible.end(), label) != visible.end();
+  };
+
+  FakeBackend usual;
+  Menu before(usual, Rows());
+  before.Open();
+  before.SetPage(Page::kUpdates);
+  Check(labels(before) == std::vector<std::string>({"row.check_updates", "row.channel", "row.interval",
+                                                    "row.keep_previous", "row.rollback", "row.verify", "row.wizard",
+                                                    "row.report", "row.reset_page"}),
+        "without the launcher: the Updates page as before, no launcher note");
+
+  FakeBackend backend;
+  Menu menu(backend, Rows());
+  menu.SetUpdatesByRecompLauncher(true);
+  menu.Open();
+  menu.SetPage(Page::kUpdates);
+  for (const std::string& label : ours) Check(!shows(menu, label), "launcher: hides " + label);
+  // Even a rollback scheduled before (which would otherwise keep its row).
+  backend.Set("updater.rollback_on_next_start", "true");
+  Check(!shows(menu, "row.rollback"), "launcher: hides a scheduled rollback too");
+  backend.Set("updater.rollback_on_next_start", "false");
+  Check(labels(menu) == std::vector<std::string>({"row.launcher_updates", "row.verify", "row.wizard", "row.report",
+                                                  "row.reset_page"}),
+        "launcher: the note first, then verify, wizard, report, reset");
+  Check(GoTo(menu, "row.launcher_updates"), "launcher note row");
+  Check(menu.AppliesText(*menu.Current(), Lang::kEnglish).empty() &&
+            menu.ValueText(*menu.Current(), Lang::kEnglish).empty(),
+        "launcher note: no tag, no value");
+  Check(!menu.Current()->Selectable(), "launcher note: the help bar offers no Select");
+  const int writes = backend.writes;
+  Check(menu.Handle(Command::kAccept).kind == Effect::kNone && menu.GetState() == State::kBrowse &&
+            backend.writes == writes,
+        "launcher note: A does nothing");
+  Check(OpenReport(menu), "launcher: Report a problem still opens");
+  menu.Handle(Command::kBack);
+
+  // Reset on this page leaves the hidden updater settings as they were.
+  backend.Set("updater.check_on_startup", "true");
+  backend.entries["updater.check_on_startup"].ours = "false";
+  backend.Set("installer.run_wizard", "true");
+  GoTo(menu, "row.reset_page");
+  menu.Handle(Command::kAccept);
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("updater.check_on_startup") == "true", "launcher: reset page leaves updater settings");
+  Check(backend.Get("installer.run_wizard") == "false", "launcher: reset page still resets the shown rows");
+  // Reset all too.
+  menu.SetPage(Page::kGameplay);
+  GoTo(menu, "row.reset_all");
+  menu.Handle(Command::kAccept);
+  menu.Handle(Command::kAccept);
+  Check(backend.Get("updater.check_on_startup") == "true", "launcher: reset all leaves updater settings");
+
+  // The same reset without the launcher resets them, as before.
+  usual.Set("updater.check_on_startup", "true");
+  usual.entries["updater.check_on_startup"].ours = "false";
+  GoTo(before, "row.reset_page");
+  before.Handle(Command::kAccept);
+  before.Handle(Command::kAccept);
+  Check(usual.Get("updater.check_on_startup") == "false", "without the launcher: reset page resets updater settings");
+}
+
 int main() {
+  TestGameOptionRows();
   TestStrings();
   TestValues();
   TestNavigation();
@@ -760,6 +904,7 @@ int main() {
   TestPadNav();
   TestReport();
   TestDisplayType();
+  TestRecompLauncher();
   if (g_failures == 0) {
     std::printf("settings_menu_logic_test: all passed\n");
   }

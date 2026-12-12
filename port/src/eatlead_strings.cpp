@@ -285,13 +285,13 @@ constexpr Text kTexts[] = {
       "Die Mausgeschwindigkeit, die einem voll gedrückten Stick entspricht. Schnellere Bewegung wird begrenzt.",
       "La velocità del mouse pari allo stick spinto al massimo. Oltre viene limitata.",
       "La velocidad del ratón que equivale al stick a fondo. Lo que pase de ahí se recorta."}},
-    {"row.invert_y", {"Invert mouse Y", "Inverser l'axe Y de la souris", "Maus-Y-Achse umkehren", "Inverti asse Y del mouse", "Invertir eje Y del ratón"}},
-    {"help.invert_y",
-     {"Direct aim ignores the game's Camera Invert option, so use this one.",
-      "La visée directe ignore l'option d'inversion de la caméra du jeu" NB ": utilisez celle-ci.",
-      "Direktes Zielen ignoriert die Kamera-Umkehrung des Spiels, daher diese verwenden.",
-      "La mira diretta ignora l'inversione della telecamera del gioco: usa questa.",
-      "El apuntado directo ignora la opción de invertir cámara del juego: usa esta."}},
+    {"row.invert_aim", {"Invert vertical aim", "Inverser la visée verticale", "Vertikales Zielen umkehren", "Inverti mira verticale", "Invertir apuntado vertical"}},
+    {"help.invert_aim",
+     {"Up looks down, with the controller and the mouse alike.",
+      "Haut regarde vers le bas, à la manette comme à la souris.",
+      "Nach oben schaut nach unten, mit Controller und Maus.",
+      "Su guarda in basso, sia col controller sia col mouse.",
+      "Arriba mira hacia abajo, con el mando y con el ratón."}},
     {"row.aim_assist", {"Aim assist with mouse", "Aide à la visée à la souris", "Zielhilfe mit Maus", "Mira assistita col mouse", "Ayuda al apuntado con ratón"}},
     {"help.aim_assist",
      {"Keep the game's aim assist while aiming with the mouse.",
@@ -382,6 +382,13 @@ constexpr Text kTexts[] = {
       "In einer Zwischensequenz START, dann Y drücken, um sie zu überspringen. Aus behält die Originalregeln.",
       "Durante un filmato premi START, poi Y per saltarlo. No mantiene le regole originali.",
       "En una cinemática pulsa START y luego Y para omitirla. No mantiene las reglas originales."}},
+    {"row.auto_skip", {"Skip cutscenes automatically", "Passer les cinématiques automatiquement", "Zwischensequenzen automatisch überspringen", "Salta i filmati automaticamente", "Omitir cinemáticas automáticamente"}},
+    {"help.auto_skip",
+     {"Every cutscene skips by itself, with the ones that follow it. Fights with button prompts still play.",
+      "Chaque cinématique se passe d'elle-même, avec celles qui la suivent. Les combats à boutons se jouent toujours.",
+      "Jede Zwischensequenz wird von selbst übersprungen, samt den folgenden. Kämpfe mit Tastenanzeigen laufen weiter.",
+      "Ogni filmato si salta da solo, insieme a quelli che lo seguono. I combattimenti con i tasti a schermo restano.",
+      "Cada cinemática se omite sola, junto con las que la siguen. Los combates con botones en pantalla se siguen jugando."}},
     {"row.faster_loads", {"Faster level loads", "Chargements plus rapides", "Schnellere Ladezeiten", "Caricamenti più rapidi", "Cargas más rápidas"}},
     {"help.faster_loads",
      {"Drop the 2 second minimum the game holds every loading screen.",
@@ -403,6 +410,63 @@ constexpr Text kTexts[] = {
       "Öffnet das Pausenmenü, wenn du während des Spiels in ein anderes Fenster wechselst.",
       "Apre il menu di pausa quando passi a un'altra finestra durante il gioco.",
       "Abre el menú de pausa cuando cambias a otra ventana mientras juegas."}},
+    // The game's own options (eatlead_game_options.h), now in PC Settings.
+    {"page.audio", {"Audio", "Audio", "Audio", "Audio", "Audio"}},
+    {"row.effects_volume", {"Effects volume", "Volume des effets", "Effektlautstärke", "Volume effetti", "Volumen de efectos"}},
+    {"help.effects_volume",
+     {"Gunfire, explosions and the world's sounds. Applies at once (from the pause menu: when you go back to the game).",
+      "Tirs, explosions et bruits du monde. S'applique immédiatement (depuis le menu pause, au retour en jeu).",
+      "Schüsse, Explosionen und Umgebungsgeräusche. Gilt sofort (aus dem Pausenmenü: wenn das Spiel weitergeht).",
+      "Spari, esplosioni e suoni del mondo. Si applica subito (dal menu di pausa: quando torni a giocare).",
+      "Disparos, explosiones y sonidos del mundo. Se aplica al momento (desde el menú de pausa: al volver a jugar)."}},
+    {"row.music_volume", {"Music volume", "Volume de la musique", "Musiklautstärke", "Volume musica", "Volumen de la música"}},
+    {"help.music_volume",
+     {"The soundtrack. Applies at once (from the pause menu: when you go back to the game).", "La bande-son. S'applique immédiatement (depuis le menu pause, au retour en jeu).",
+      "Die Musik. Gilt sofort (aus dem Pausenmenü: wenn das Spiel weitergeht).", "La colonna sonora. Si applica subito (dal menu di pausa: quando torni a giocare).",
+      "La banda sonora. Se aplica al momento (desde el menú de pausa: al volver a jugar)."}},
+    {"row.voice_volume", {"Voice volume", "Volume des voix", "Sprachlautstärke", "Volume voci", "Volumen de las voces"}},
+    {"help.voice_volume",
+     {"Dialogue and Matt's lines. Applies at once (from the pause menu: when you go back to the game).",
+      "Les dialogues et les répliques de Matt. S'applique immédiatement (depuis le menu pause, au retour en jeu).",
+      "Dialoge und Matts Sprüche. Gilt sofort (aus dem Pausenmenü: wenn das Spiel weitergeht).",
+      "Dialoghi e battute di Matt. Si applica subito (dal menu di pausa: quando torni a giocare).",
+      "Diálogos y frases de Matt. Se aplica al momento (desde el menú de pausa: al volver a jugar)."}},
+    {"row.interface_volume", {"Interface volume", "Volume de l'interface", "Menülautstärke", "Volume interfaccia", "Volumen de la interfaz"}},
+    {"help.interface_volume",
+     {"Menu sounds. Applies at once (from the pause menu: when you go back to the game).", "Les sons des menus. S'applique immédiatement (depuis le menu pause, au retour en jeu).",
+      "Menügeräusche. Gilt sofort (aus dem Pausenmenü: wenn das Spiel weitergeht).", "I suoni dei menu. Si applica subito (dal menu di pausa: quando torni a giocare).",
+      "Los sonidos de los menús. Se aplica al momento (desde el menú de pausa: al volver a jugar)."}},
+    {"row.brightness", {"Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"}},
+    {"help.brightness",
+     {"The game's gamma: higher is brighter. 40% is the game's default.",
+      "Le gamma du jeu" NB ": plus haut, plus clair. 40" NB "% est la valeur du jeu.",
+      "Das Gamma des Spiels: höher ist heller. 40 % ist der Standard des Spiels.",
+      "Il gamma del gioco: più alto è più chiaro. 40% è il valore del gioco.",
+      "La gamma del juego: más alto es más claro. 40 % es el valor del juego."}},
+    {"row.aim_speed", {"Controller aim speed", "Vitesse de visée (manette)", "Zielgeschwindigkeit (Controller)", "Velocità mira (controller)", "Velocidad de apuntado (mando)"}},
+    {"help.aim_speed",
+     {"How fast the right stick turns the camera. The mouse has its own sensitivity.",
+      "La vitesse à laquelle le stick droit tourne la caméra. La souris a sa propre sensibilité.",
+      "Wie schnell der rechte Stick die Kamera dreht. Die Maus hat ihre eigene Empfindlichkeit.",
+      "Quanto velocemente lo stick destro gira la telecamera. Il mouse ha la sua sensibilità.",
+      "La rapidez con que el stick derecho gira la cámara. El ratón tiene su propia sensibilidad."}},
+    {"row.game_options_screen", {"Use the game's own Options screen", "Utiliser l'écran Options du jeu", "Optionen-Bildschirm des Spiels verwenden", "Usa la schermata Opzioni del gioco", "Usar la pantalla Opciones del juego"}},
+    {"help.game_options_screen",
+     {"Options in the menus opens the game's original screen again, with PC Settings at its bottom. "
+      "Volume, brightness, aim speed and invert then come from that screen, are kept in each save "
+      "slot, and leave PC Settings.",
+      "Options dans les menus rouvre l'écran d'origine du jeu, avec Paramètres PC en bas. Volume, "
+      "luminosité, vitesse de visée et inversion viennent alors de cet écran, sont gardés dans "
+      "chaque emplacement de sauvegarde et quittent Paramètres PC.",
+      "Optionen in den Menüs öffnet wieder den Originalbildschirm des Spiels, mit PC-Einstellungen "
+      "ganz unten. Lautstärke, Helligkeit, Zielgeschwindigkeit und Umkehrung kommen dann von dort, "
+      "gelten je Spielstand und verschwinden aus den PC-Einstellungen.",
+      "Opzioni nei menu riapre la schermata originale del gioco, con Impostazioni PC in fondo. "
+      "Volume, luminosità, velocità di mira e inversione vengono allora da lì, restano in ogni "
+      "slot di salvataggio e spariscono da Impostazioni PC.",
+      "Opciones en los menús vuelve a abrir la pantalla original del juego, con Ajustes de PC al "
+      "final. Volumen, brillo, velocidad de apuntado e inversión vienen entonces de esa pantalla, "
+      "se guardan en cada ranura y salen de Ajustes de PC."}},
     {"row.mute_focus", {"Mute in the background", "Muet en arrière-plan", "Stumm im Hintergrund", "Muto in background", "Silenciar en segundo plano"}},
     {"help.mute_focus",
      {"No sound while another window has focus.", "Pas de son quand une autre fenêtre est active.",
@@ -438,13 +502,32 @@ constexpr Text kTexts[] = {
       "Devuelve cada ajuste de esta página a su valor predeterminado."}},
     {"row.reset_all", {"Reset all PC settings", "Rétablir tous les paramètres PC", "Alle PC-Einstellungen zurücksetzen", "Ripristina tutte le impostazioni PC", "Restablecer todos los ajustes de PC"}},
     {"help.reset_all",
-     {"Every PC setting back to its default. The game's own options are not changed.",
-      "Remet tous les paramètres PC par défaut. Les options du jeu ne changent pas.",
-      "Setzt alle PC-Einstellungen zurück. Die Optionen des Spiels bleiben.",
-      "Riporta tutte le impostazioni PC ai valori predefiniti. Le opzioni del gioco non cambiano.",
-      "Devuelve todos los ajustes de PC a sus valores predeterminados. Las opciones del juego no cambian."}},
+     {"Every setting in this menu back to its default, the game's own options (volumes, brightness, aim) "
+      "included. Your saves are not changed.",
+      "Remet tous les réglages de ce menu par défaut, options du jeu comprises (volumes, luminosité, "
+      "visée). Vos sauvegardes ne changent pas.",
+      "Setzt alle Einstellungen dieses Menüs zurück, auch die Optionen des Spiels (Lautstärke, "
+      "Helligkeit, Zielen). Spielstände bleiben.",
+      "Riporta ai valori predefiniti tutte le impostazioni di questo menu, comprese le opzioni del "
+      "gioco (volumi, luminosità, mira). I salvataggi non cambiano.",
+      "Devuelve a sus valores predeterminados todos los ajustes de este menú, incluidas las opciones "
+      "del juego (volúmenes, brillo, apuntado). Tus partidas no cambian."}},
 
     // Updates
+    {"row.launcher_updates",
+     {"Updates come from Recomp Launcher", "Mises à jour par Recomp Launcher", "Updates über Recomp Launcher",
+      "Aggiornamenti tramite Recomp Launcher", "Actualizaciones mediante Recomp Launcher"}},
+    {"help.launcher_updates",
+     {"Recomp Launcher started the game and keeps it up to date, so the game's own update checks, "
+      "update channel and rollback are off. Update or change version in Recomp Launcher.",
+      "Recomp Launcher a lancé le jeu et le tient à jour : les vérifications de mise à jour, le canal "
+      "et le retour en arrière du jeu sont désactivés. Mettez à jour ou changez de version dans Recomp Launcher.",
+      "Recomp Launcher hat das Spiel gestartet und hält es aktuell, daher sind die Update-Prüfung, der "
+      "Update-Kanal und das Zurückkehren des Spiels aus. Aktualisiere oder wechsle die Version in Recomp Launcher.",
+      "Recomp Launcher ha avviato il gioco e lo tiene aggiornato, quindi i controlli degli aggiornamenti, "
+      "il canale e il ritorno alla versione precedente del gioco sono disattivati. Aggiorna o cambia versione in Recomp Launcher.",
+      "Recomp Launcher inició el juego y lo mantiene actualizado, así que la búsqueda de actualizaciones, "
+      "el canal y la vuelta atrás del juego están desactivados. Actualiza o cambia de versión en Recomp Launcher."}},
     {"row.check_updates", {"Check for updates", "Rechercher les mises à jour", "Nach Updates suchen", "Cerca aggiornamenti", "Buscar actualizaciones"}},
     {"help.check_updates",
      {"Check GitHub for a new version when the game starts. Only GitHub is contacted.",

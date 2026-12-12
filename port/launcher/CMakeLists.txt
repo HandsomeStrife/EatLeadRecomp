@@ -149,7 +149,8 @@ if (EATLEAD_LAUNCHER_STANDALONE)
     tests/test_progress.cpp
     tests/test_save_slots.cpp
     tests/test_slot_picker.cpp
-    tests/test_title_icon.cpp)
+    tests/test_title_icon.cpp
+    tests/test_recomp_launcher.cpp)
   target_include_directories(eatlead-launcher-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests
                              ${EATLEAD_THIRDPARTY}/monocypher)
   # toml++ too: test_shaders.cpp reads prepared.toml the way the runtime does.

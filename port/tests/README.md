@@ -7,10 +7,15 @@ port/tests/run_unit_tests.sh
 Builds every `port/tests/*_test.cpp` against the header-only logic in `port/src` with `c++ -std=c++20` and runs it.
 Exit code = number of failing test binaries. `cutscenes_logic_test.cpp` covers the cutscene skip state machine
 (`eatlead_cutscenes_logic.h`): START alone never forces the skip, Y in the pause menu does, and the timeouts,
-setting changes, hitches and hint rules from the feature/skips review. `autoplay_script_test.cpp` covers the autoplay
+setting changes, hitches and hint rules from the feature/skips review; and the second playtest's rules: what counts as a
+cutscene (`Classify`: QTEs and background dialogue never do), chains, auto-skip, and START where the game opens no pause menu. `autoplay_script_test.cpp` covers the autoplay
 script parser and runner (fake backend and clock) and `frame_capture_test.cpp` the screenshot decode and PNG writer
-(notes/autoplay.md). `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
-gameplay-camera gate, the zoom carry) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
+(notes/autoplay.md). `script_rate_logic_test.cpp` covers which script reads of `UPDATES_PER_SEC` get the real rate
+(`eatlead_script_rate_logic.h`): all 26 references in the game's data by their runtime owner and expression, e.g.
+`CoverLeanStart`'s `6 / UPS` still gets 30 at 60 fps. `kbm_logic_test.cpp` covers the keyboard and mouse decisions (device switch, aim maths, the
+gameplay-camera gate, the zoom carry), `cursor_logic_test.cpp` when the mouse pointer shows (a key or the controller
+hides it, the mouse shows it, desk bumps and window moves don't, mouse look keeps it hidden, a pad held at rest
+counts once) and `glyph_sheet_test.cpp` the button-prompt sheet (the 512x512 texture and its mips,
 texel order, the fetch constant and its guard, drawing at 2x and not scaled up, labels); it needs `imstb_truetype.h` from the SDK's ImGui (`EATLEAD_IMGUI_DIR`, default the
 submodule's `thirdparty/imgui`, or `<SDK prefix>/include`). A test that needs a port `.cpp` lists it on a
 `// test-sources:` line.
@@ -38,7 +43,7 @@ isn't needed. Building one target alone (`--target eatlead`) skips it.
 Needs the Linux Release build (`port/out/build/linux-amd64/Release/eatlead`, see notes/codegen.md), Xvfb, and the
 disc at `<repo>/game/disc` (or `EATLEAD_GAME_ROOT`). Logs go to `${EATLEAD_TEST_OUT:-/tmp/eatlead-tests}/<run>/all.log`.
 ```
-port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E K
+port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D E K H Q U V G
 ```
 | Run | What it boots | Checks |
 |-|-|-|
@@ -48,6 +53,11 @@ port/tests/headless/skips_suite.sh          # all runs, or pass some of: A B C D
 | D | new game into level 1 (`autoplay/skips_D.txt`: START, A x3, Intro skipped with A, each step waiting for the game), then START and Y in the opening cutscene | START pauses without skipping, CinematicSkip's gate stays shut until Y, Y closes the menu and skips with the game's own skip (windows bounded by the script's markers) |
 | E | same (`autoplay/skips_E.txt`), Y without pausing | the cutscene is reached, nothing happens |
 | K | run D on the keyboard only (`autoplay/skips_K.txt`: Return, Space, Escape, Q) | the skip prompts name the bound keys ("Space / Esc  Skip", "Q  Skip cutscene"), none names a pad button, and Q skips; D checks the pad prompt says Y |
+| H | level 1 plays Lvl1_Close_cine_00, 01, 02 back to back where it plays its opening (`eatlead_cutscenes.debug_play_instead`), START and Y once in the first | the first skips with Y, the other two by themselves (chain), no second Y and no prompt after it, the chain ends when the player has control |
+| Q | Lvl1_mid1_Cine_00, 01 and the QTE 02 back to back, Y once, then START, Y, B and START twice in the QTE | 01 skips by the chain, 02 is classified a QTE and ends the chain, nothing skips it and no prompt shows in it |
+| U | `auto_skip_cutscenes=true`, new game into level 1 | the opening skips with no input and no prompt, the chain ends at the tutorial popup, which still shows |
+| V | auto-skip on, the QTE played as the opening | not skipped, no prompt |
+| G | VO_levelIntro with its skip byte off (a cinematic the game's own skip cannot run in) as the opening, START, Y, B, START twice | not taken for a cutscene, no prompt, nothing skips it |
 
 ```
 port/tests/headless/flow_suite.sh           # all runs, or pass some of: L O F P T G
@@ -121,6 +131,21 @@ the launcher's unit tests, `port/launcher/tests/test_save_slots.cpp` and `test_s
 build of `port/launcher`, see its CMakeLists.txt).
 
 ```
+port/tests/headless/recomp_launcher_suite.sh   # all runs, or pass some of: N L B P R M F
+```
+Running under Recomp Launcher (notes/recomp-launcher.md). Like slots_suite.sh it runs an installed copy the way a player's
+does (an `install.toml`, no `--title.game_root`), so the launcher's startup and updater run; each run gets a fresh copy of
+the build as its program folder and fresh `XDG_*` folders, and `--updater.feed_url` points at a feed on disk. N runs first:
+L reads the version from it.
+| Run | What it boots | Checks |
+|-|-|-|
+| N | no variables | our updater runs at startup and its background check reads the feed (`.update/check.toml` written); logs and saves in the usual folders; no Recomp Launcher line |
+| L | `RECOMPLAUNCHER=1`, `RECOMPLAUNCHER_DATA=<program>/recompdata`, `portable.txt` beside the exe, a failed-boot rollback and a cached update planted in `.update` | the title starts (no dialog holds it), "updater: off", no startup updater, rollback or background check; nothing in the program folder changes; no usual folders made; logs, saves and cache in the data folder |
+| B | `RECOMPLAUNCHER=1` alone | the usual folders; updater off; the program folder unchanged |
+| P | `RECOMPLAUNCHER=1` with `portable.txt`, as the release zip ships it | portable mode: saves and logs in the program folder; updater off, no `.update` made, no usual folders |
+| R / M / F | `RECOMPLAUNCHER_DATA` relative / missing / a file | exit code 78 and the reason on stderr; nothing written in the program folder, no usual folders, no data folder made |
+
+```
 port/tests/headless/prompts_suite.sh        # all runs, or pass some of: K R O P E M X
 ```
 K, R and O drive `port/tests/autoplay/prompts.txt` (Enter on the title; main menu: a pad press, a key, a pad press and a key
@@ -136,8 +161,41 @@ at once, Enter). Headless runs have no controller.
 | X | keys only (`autoplay/prompts_back.txt`): Escape on the title, on the front end's Options, then in level 1's cutscene, Q in its pause menu | Escape is START on the title, B (back) on Options, which closes; New Game works after; in the level Escape is never B, pauses, and Q skips |
 
 ```
+port/tests/headless/cursor_suite.sh         # all runs, or pass some of: F C D S G; needs xdotool
+```
+The mouse pointer (`eatlead_cursor`): autoplay's pad presses are the controller, and xdotool moves the X pointer and presses
+keys on the suite's own Xvfb display, so mouse and keys take SDL's real path. Each `eatlead_cursor:` line gives what SDL shows
+after the change.
+| Run | What it boots | Checks |
+|-|-|-|
+| F | the title and main menu | the pointer starts shown; a pad press hides it, a two-pixel bump doesn't show it, moving the mouse does, a key hides it, the mouse shows it again |
+| C | the title and main menu | the pad hides it, a left click shows it; the pad hides it again, the wheel shows it |
+| D | the title and main menu | pulling a trigger hides it, the mouse shows it, the trigger left down doesn't hide it again (a pad that reads "in use" at rest), letting go does |
+| S | PC Settings open (`debug_open_after_s`) | the pad hides it over the menu, the mouse shows it, the pad hides it again |
+| G | level 1 gameplay (fov.txt's path) | the pad hid it; the mouse shows it and takes over (pointer locked); in mouse look a key hides it and the mouse never shows it (SDL keeps it hidden); Escape hides it, pauses, and once the SDK frees and shows the pointer it is hidden again |
+
+```
 port/tests/headless/fov_suite.sh            # V (fov=90) and D (default), both on autoplay/fov.txt; see notes/fov-subtitles.md
 ```
+
+```
+port/tests/headless/script_rate_suite.sh    # all runs, or pass some of: T S O
+```
+The game's scripts use `UPDATES_PER_SEC` (30 on the disc; notes/60fps.md section 9) two ways: 14 references count seconds in
+updates and get the real rate, 12 turn a 30 Hz frame count into seconds and keep 30. The hook decides per reference from an
+allow-list (owner path and expression). All three runs drive `autoplay/script_rate.txt` into level 1's opening cutscene with
+`eatlead_debug.script_rate_census`, which logs every reference in memory with the value it gets: the suite checks the split
+(13 of the .gam's 25 allow-listed, 14 of 26 in level 1), that `CHAR_Biped.CoverLeanStart` `6 / UPS`, the aim assist's
+deadstick check and all three of the camera's `Reorient` references keep 30, and what the boss meter, slow motion and
+level 1's music fade get. It then checks the value a
+material fade at the cutscene's start reads, and reports its updates / `UPDATES_PER_SEC` per second of game time. That ratio
+is fps / the value given (1.0 when the script gets the frame rate): a wiring check, not a timing of any countdown. It does not
+depend on the machine's load.
+| Run | What it boots | Checks |
+|-|-|-|
+| T | `eatlead.fps=30` | census split; everything gets 30; the fade gets 30, ratio 1.0 +-5% |
+| S | 60 fps (default) | census split; the frames-to-seconds uses get 30, the boss meter and slow motion 60; the fade gets 60, ratio 1.0 |
+| O | 60 fps, `eatlead_debug.script_rate_fix=false` | the disc's behaviour: everything gets 30, the fade's ratio is 2.0 |
 
 ```
 port/tests/headless/vulkan_exit_suite.sh    # R then W; needs a Vulkan device (a GPU, or Mesa's lavapipe)

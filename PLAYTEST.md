@@ -94,10 +94,34 @@ When it says **All set!**, click **Play**. If you want the disk space back, you 
 
 From now on, just use the **Eat Lead** shortcut on your desktop.
 
+**Settings:** **Options** (on the main menu or the pause menu) opens **PC Settings**, the one settings menu. The game's own
+options are in it too: the four volumes on the **Audio** page, **Brightness** on **Display**, and **Invert vertical aim**
+(controller and mouse together) and **Controller aim speed** on **Controls**. They are the same in every save slot. The
+game's picture of the controller (its Controller Layout screen) isn't in PC Settings yet: a page of our own showing what
+each button does comes in a later version. The first time you play this version, your sound, brightness, aim speed and invert are copied over from
+your save, so nothing changes. If you would rather have the game's original Options screen back, it is a setting on the
+**Game** page.
+
 **The icon:** once the game has started, your shortcuts and the game window change to the icon on
 your Eat Lead disc. The taskbar button follows from the next start, not straight away. To keep the
 port's own icon, turn off **PC Settings › Display › Game icon from your disc**; the taskbar button
 changes back at the next start there too.
+
+### Skipping cutscenes
+
+- In a cutscene, press **START**, then **Y** (on keyboard and mouse: **Esc**, then **Q**). The game's pause menu opens on
+  START, and a small prompt under it says which button skips.
+- **One skip covers the whole scene.** When several cutscenes play one after another, they are all skipped, up to the
+  moment you can move again.
+- Where the game doesn't open its pause menu on START, the prompt changes to **START  Skip cutscene**: press START again
+  to skip.
+- Fights with button prompts (the boss "press the button" sections) are part of the game: there is no skip prompt in them,
+  and they can't be skipped.
+- To skip every cutscene without pressing anything, turn on **PC Settings › Game › Skip cutscenes automatically**. The
+  intro logos follow **Skip intro movies**, and story movies still skip with A or START.
+
+If a cutscene can't be skipped, or the prompt shows up while you are playing, please report it (section 7) and say which
+level you were in and what was happening.
 
 ## 6. If something goes wrong
 
@@ -150,7 +174,7 @@ The original game keeps one save. On PC you can keep several, each one a separat
 achievements. Your existing save is **Save 1**, and it stays exactly where it always was.
 
 **To start a new game without losing your current one:**
-1. In the game, open **Options**, then **PC Settings**, go to the **Game** page, choose **Switch save** and press **A**. It
+1. In the game, open **Options** (it opens **PC Settings**), go to the **Game** page, choose **Switch save** and press **A**. It
    now says *Scheduled*.
 2. Press **X** to restart now, or just play on: it happens the next time you start the game. In a level, restarting loses
    what you did since your last checkpoint, so the game asks first.

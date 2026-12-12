@@ -58,6 +58,8 @@ class SettingsMenuSettings final : public rex::SettingOwner {
 
 SettingsMenuSettings& Settings();
 
+// Saves the config file as the menu does (with the values kept for the next start). Any thread.
+void SaveSettings();
 // "Report a problem" (a row on the Updates page) asks these to do the work. main.cpp connects them
 // to the launcher's report code before the title launches; unset, the dialog says it failed.
 struct ReportHooks {
@@ -77,6 +79,10 @@ void SetSaveSlot(int slot);
 // Without one, the Rollback row is hidden.
 void SetRollbackAvailable(bool available);
 
+// Whether Recomp Launcher started the game (launcher::StartedByRecompLauncher). Then the Updates page
+// shows that the launcher updates the game instead of our updater's rows.
+void SetUpdatesByRecompLauncher(bool launcher);
+
 // TitleApp::OnInit (UI thread): the panel's font, and the input system for key capture.
 void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 
@@ -84,11 +90,12 @@ void InitUi(rex::ui::IUISystem& ui, rex::hid::IInputSystem& input);
 // game's language and the input isolation filter.
 rex::Result<void> OnTitleLaunch(rex::kernel::TitleRuntime& title);
 
-enum class Origin { kDebug, kOptionsRow };
+enum class Origin { kDebug, kOptionsRow, kGameOptions };
 
-// Opens the panel. Any thread. The "PC Settings" row in the game's Options opens it through a
-// dialog-op listener that consumes the row's ShowDialog op; eatlead_settings_menu.debug_open_after_s
-// opens it for tests.
+// Opens the panel. Any thread. The main menu's and the pause menu's Options rows open it through a
+// dialog-op listener that consumes their ShowDialog(DG_Options) op (kGameOptions), as does the "PC
+// Settings" row when the game's own Options screen is in use (kOptionsRow);
+// eatlead_settings_menu.debug_open_after_s opens it for tests.
 void Open(Origin origin);
 
 // Any thread. While open, the game sees no pad input (buttons, triggers, sticks) and the keyboard
