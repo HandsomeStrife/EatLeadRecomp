@@ -110,7 +110,7 @@ Full vs Limited, and the display's "HDMI black level".
 ## 3. Measurements (headless Vulkan, lavapipe)
 
 **Method.**
-- The build was main's Release (`2b13a5a`, in matt-hazard-wt/main-verify), run with `--gpu.driver=vulkan` on lavapipe
+- The build was main's Release (`2b13a5a`), run with `--gpu.driver=vulkan` on lavapipe
   under its own Xvfb, under `flock /tmp/eatlead-game.lock`, from a fresh profile.
 - Two images per scene:
   1. **The game's own frame**: the autoplay `screenshot`, read from guest memory *before* the gamma table and presenter.
