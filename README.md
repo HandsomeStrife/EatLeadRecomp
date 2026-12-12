@@ -16,7 +16,7 @@ add things the original never had: 60fps, sharper graphics, keyboard and mouse, 
 **Need help? The [wiki](https://github.com/HandsomeStrife/EatLeadRecomp/wiki) has step-by-step pages for installing, controls, PC Settings,
 saves, updates and fixing problems.**
 
-> **Status: second playtest release out.** Download [v0.1.0-playtest.2](https://github.com/HandsomeStrife/EatLeadRecomp/releases/tag/v0.1.0-playtest.2) (a test build: expect rough edges, and please report problems).
+> **Status: third playtest release out.** Download [v0.1.0-playtest.3](https://github.com/HandsomeStrife/EatLeadRecomp/releases/tag/v0.1.0-playtest.3) (a test build: expect rough edges, and please report problems).
 
 **What you need**
 - A Windows 10 or 11 PC (64-bit) with a reasonably modern graphics card (anything from the last ~8 years should be fine).

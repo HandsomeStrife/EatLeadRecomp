@@ -146,8 +146,9 @@ The setup explains what's wrong in plain words. Here are the common ones:
 
 ## 7. Report a problem
 
-Whenever something goes wrong (a crash, a glitch, a confusing message), click **Report a problem** at the bottom of the
-setup window. The in-game menu will get the same button later.
+Whenever something goes wrong (a crash, a glitch, a confusing message), use **Report a problem**. In the game, open
+**Options**, go to the **Updates** page and choose **Report a problem**. If the game won't start, the same button is at the
+bottom of the setup window.
 
 It saves a file called **`EatLead-problem-report-....zip`** on your **Desktop**. Send that zip, plus a sentence about what
 happened, to the person who invited you to the playtest.
