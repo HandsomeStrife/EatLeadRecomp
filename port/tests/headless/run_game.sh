@@ -17,10 +17,15 @@ out=${EATLEAD_TEST_OUT:-${TMPDIR:-/tmp}/eatlead-tests}/$label
 rm -rf "$out"; mkdir -p "$out"
 if [ -n "${EATLEAD_SEED_USER:-}" ]; then cp -a "$EATLEAD_SEED_USER" "$out/user"; fi
 cd "$exe_dir"
-SDL_AUDIODRIVER=dummy xvfb-run -a -s '-screen 0 1280x720x24' timeout -s INT -k "${EATLEAD_KILL_AFTER_S:-60}" "$secs" ./eatlead \
+# The exit code is written inside xvfb-run: xvfb-run's own can be another one (5 when it could not
+# remove its temporary folder, after the game has ended), which says nothing about the game.
+SDL_AUDIODRIVER=dummy xvfb-run -a -s '-screen 0 1280x720x24' bash -c 'code=$1; shift; "$@"; echo $? > "$code"' \
+  run_game "$out/exit_code" timeout -s INT -k "${EATLEAD_KILL_AFTER_S:-60}" "$secs" ./eatlead \
   --title.game_root="$game_root" --gpu.driver=null --kernel.headless=true \
   --eatlead_cutscenes.debug_log_hooks_s=2 \
   --app.user_root="$out/user" --app.cache_root="$out/cache" --app.log_root="$out/logs" "$@" \
   > "$out/stdout.txt" 2>&1
-echo $? > "$out/exit_code"
+xvfb=$?
+# No code: the game never started (no X server). xvfb-run's code then stands in for it.
+[ -s "$out/exit_code" ] || echo "xvfb-run $xvfb" > "$out/exit_code"
 cat "$out"/logs/*.log > "$out/all.log" 2>/dev/null

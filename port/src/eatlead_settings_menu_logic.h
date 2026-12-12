@@ -14,7 +14,7 @@
 
 namespace eatlead::settings_menu {
 
-enum class Page : uint8_t { kDisplay, kGraphics, kControls, kKeys, kGameplay, kUpdates, kCount };
+enum class Page : uint8_t { kDisplay, kGraphics, kAudio, kControls, kKeys, kGameplay, kUpdates, kCount };
 
 enum class Control : uint8_t {
   kToggle,    // a bool setting
