@@ -519,3 +519,15 @@ later.
     0 failures.
   - The intercept removed at its call (`OnOptionsRow` lets `DG_Options` through): the game's Options showed (its OnShow
     read options 0, 1 and 9 and set gamma), PC Settings never opened, and the script failed twice. Red, as it should be.
+
+## Suite failures at 13ad5c2: both were the tests (2026-12-12)
+
+- **Run G, "the game reads Invert Aim Pitch as inverted" and "Aim Speed 0.8":** the camera script first reads both
+  options when the player gets control, after the level's opening. The run quit 10 s after the pause menu closed. On
+  Windows with one or two games running the read came about 8 s after it; with three games starting together 18 to 24 s.
+  Pausing 6 s after the load instead of 12 failed exactly these two checks, on 88e227e and 13ad5c2 alike, so the
+  removed Controller layout row is not the cause. The run now waits for the read (up to 120 s). With the read override
+  broken on purpose for these two options, the wait times out and the checks are red.
+- **`quit_suite.sh` N, exit 5:** that is `xvfb-run`'s code for "problem while cleaning up temporary directory", not the
+  game's (the game was still running and `timeout` gave 124). `run_game.sh` now writes the code from inside `xvfb-run`.
+  On Windows the game keeps running after NO on both commits.

@@ -412,7 +412,9 @@ quit")
   G) # Each option from PC Settings, on a new profile: brightness and the effects volume on the
      # main menu (live there), then in level 1's pause menu the music volume (applied when play
      # resumes: nothing runs the game's scripts while its pause menu sits idle), invert and aim
-     # speed, which the camera reads once play resumes.
+     # speed, which the camera reads once the player has control: the level's opening plays first, so
+     # that is seconds after play resumes, and later the slower the level loaded before the pause.
+     # Wait for the read itself (aim speed, then invert in the same frame), not a fixed time.
      rm -f "$out/G.toml"
      f=$(script G "$TO_MENU
 wait 6
@@ -465,7 +467,8 @@ press B
 wait 3
 marker resume
 press B
-wait 10
+wait_for eatlead_game: read option 1 .*-> ours 0\\.80 120
+wait 2
 quit")
      run G 400 "$f" --eatlead_game.debug_log=true
      log=$out/G/all.log
